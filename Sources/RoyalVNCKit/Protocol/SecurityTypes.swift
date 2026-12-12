@@ -101,3 +101,17 @@ extension VNCProtocol.SecurityTypes {
 		})
 	}
 }
+
+extension VNCProtocol.SecurityTypes {
+    // RFC 6143 A.1: the server selects a 32-bit type. No client selection byte.
+    static func receiveLegacy(connection: NetworkConnectionReading) async throws -> VNCProtocol.SecurityType {
+        switch try await connection.readUInt32() {
+        case 0:
+            let reason = try? await VNCProtocol.NumberOfSecurityTypes.receiveFailureReason(connection: connection)
+            throw VNCError.authentication(.serverOfferedNoAuthTypes(reason: reason))
+        case 1: return .none
+        case 2: return .vnc
+        default: throw VNCError.authentication(.clientCouldNotDecideOnSecurityType)
+        }
+    }
+}

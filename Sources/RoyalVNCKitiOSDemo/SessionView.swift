@@ -26,10 +26,13 @@ struct SessionView: View {
     @Environment(\.dismiss) private var dismiss
 
     // Viewport state
-    @State private var zoomScale: CGFloat = 1.0
+    @State private var viewport = DesktopViewport()
+    private var zoomScale: CGFloat { viewport.zoom }
     @State private var dragging = false
     @State private var holdStart: CGPoint = .zero
-    @State private var panOffset: CGSize = .zero
+    @State private var validHold = false
+    @State private var mouseDown: VNCMouseButton?
+    private var panOffset: CGSize { viewport.offset }
 
     // Cursor position (normalized 0-1)
     @State private var cursorX: CGFloat = 0.5
@@ -93,6 +96,8 @@ struct SessionView: View {
                     VStack(spacing: 16) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.largeTitle)
+                        Text(verbatim: "\(hostname):\(port) · \(options.transportLabel)")
+                            .font(.caption).foregroundStyle(.white)
                         Text(error)
                             .font(.headline)
                             .multilineTextAlignment(.center)
@@ -101,6 +106,7 @@ struct SessionView: View {
                         Button("Dismiss") { dismiss() }
                             .buttonStyle(.bordered)
                     }
+                    .padding(.horizontal, 20)
                     .foregroundStyle(.red)
                 }
 
@@ -150,7 +156,7 @@ struct SessionView: View {
             KeyboardInputView(session: session)
         }
         .sheet(isPresented: $showingActions) {
-            ActionsSheet(session: session, showingKeyboard: $showingKeyboard)
+            ActionsSheet(session: session)
                 .presentationDetents([.medium])
         }
         .onAppear {
@@ -162,6 +168,7 @@ struct SessionView: View {
                 scheduleToolbarHide()
             } else {
                 dragging = false
+                mouseDown = nil
                 showingActions = false
                 showingKeyboard = false
             }
@@ -179,7 +186,7 @@ struct SessionView: View {
             Button { dismiss() } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.title2)
-            }
+            }.accessibilityLabel("Disconnect")
 
             Spacer()
 
@@ -192,17 +199,19 @@ struct SessionView: View {
                     Image(systemName: inputMode == .direct ? "hand.tap" : "cursorarrow")
                         .font(.title3)
                 }
+                .accessibilityLabel(inputMode == .direct ? "Switch to trackpad" : "Switch to direct touch")
 
                 Button { showingKeyboard = true } label: {
                     Image(systemName: "keyboard")
                         .font(.title3)
                 }
+                .accessibilityLabel("Keyboard")
 
                 // More actions
                 Button { showingActions = true } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.title3)
-                }
+                }.accessibilityLabel("More actions")
             }
         }
         .foregroundStyle(.white)
@@ -240,28 +249,9 @@ struct SessionView: View {
     // MARK: - Cursor Overlay
 
     private func cursorOverlay(viewSize: CGSize, frameSize: CGSize) -> some View {
-        let imageAspect = frameSize.width / frameSize.height
-        let viewAspect = viewSize.width / viewSize.height
-
-        var displayWidth: CGFloat
-        var displayHeight: CGFloat
-
-        if imageAspect > viewAspect {
-            displayWidth = viewSize.width
-            displayHeight = viewSize.width / imageAspect
-        } else {
-            displayHeight = viewSize.height
-            displayWidth = viewSize.height * imageAspect
-        }
-
-        displayWidth *= zoomScale
-        displayHeight *= zoomScale
-
-        let originX = (viewSize.width - displayWidth) / 2 + panOffset.width
-        let originY = (viewSize.height - displayHeight) / 2 + panOffset.height
-
-        let screenX = originX + cursorX * displayWidth
-        let screenY = originY + cursorY * displayHeight
+        let bounds = viewport.rect(view: viewSize, frame: frameSize)
+        let screenX = bounds.minX + cursorX * bounds.width
+        let screenY = bounds.minY + cursorY * bounds.height
 
         return Circle()
             .fill(.white)
@@ -282,7 +272,10 @@ struct SessionView: View {
             } else if count == 2 && inputMode == .direct {
                 withAnimation { zoom(to: zoomScale > 1 ? 1 : 2.5, at: location, view: view, frame: frame) }
             } else if !options.viewOnly {
-                if inputMode == .direct { position(location, view: view, frame: frame) }
+                if inputMode == .direct {
+                    guard viewport.location(location, view: view, frame: frame) != nil else { return }
+                    position(location, view: view, frame: frame)
+                }
                 let p = cursorPoint(frame)
                 for _ in 0..<count {
                     session.connection?.mouseButtonDown(.left, x: p.x, y: p.y)
@@ -291,7 +284,7 @@ struct SessionView: View {
             }
         } move: { delta in
             if zoomScale > 1 && inputMode == .direct {
-                panOffset = bounded(CGSize(width: panOffset.width + delta.x, height: panOffset.height + delta.y),
+                viewport.pan(to: CGSize(width: panOffset.width + delta.x, height: panOffset.height + delta.y),
                                     view: view, frame: frame)
             } else if !options.viewOnly {
                 moveCursor(delta, view: view, frame: frame)
@@ -308,9 +301,12 @@ struct SessionView: View {
             guard !options.viewOnly else { return }
             switch state {
             case .began:
+                validHold = inputMode == .trackpad || viewport.location(location, view: view, frame: frame) != nil
+                guard validHold else { return }
                 holdStart = location
                 if inputMode == .direct { position(location, view: view, frame: frame) }
             case .changed:
+                guard validHold else { return }
                 let delta = CGPoint(x: location.x - holdStart.x, y: location.y - holdStart.y)
                 if !dragging {
                     guard hypot(delta.x, delta.y) >= 5 else { return }
@@ -324,6 +320,8 @@ struct SessionView: View {
                 let p = cursorPoint(frame)
                 session.connection?.mouseMove(x: p.x, y: p.y)
             case .ended, .cancelled, .failed:
+                guard validHold else { return }
+                validHold = false
                 let p = cursorPoint(frame)
                 if dragging {
                     session.connection?.mouseButtonUp(.left, x: p.x, y: p.y)
@@ -334,29 +332,34 @@ struct SessionView: View {
                 }
             default: break
             }
+        } pointer: { location, button, down in
+            guard !options.viewOnly else { return }
+            let inside = viewport.location(location, view: view, frame: frame) != nil
+            guard inside || mouseDown != nil else { return }
+            position(location, view: view, frame: frame)
+            let p = cursorPoint(frame)
+            if let button {
+                if down {
+                    mouseDown = button
+                    session.connection?.mouseButtonDown(button, x: p.x, y: p.y)
+                } else if let pressed = mouseDown {
+                    session.connection?.mouseButtonUp(pressed, x: p.x, y: p.y)
+                    mouseDown = nil
+                }
+            } else {
+                session.connection?.mouseMove(x: p.x, y: p.y)
+            }
         }
-        .onChange(of: view) { size in panOffset = bounded(panOffset, view: size, frame: frame) }
-        .onChange(of: frame) { size in panOffset = bounded(panOffset, view: view, frame: size) }
+        .onChange(of: view) { size in viewport.pan(to: panOffset, view: size, frame: frame) }
+        .onChange(of: frame) { size in viewport.pan(to: panOffset, view: view, frame: size) }
     }
 
     private func scale(_ view: CGSize, _ frame: CGSize) -> CGFloat {
         min(view.width / frame.width, view.height / frame.height) * zoomScale
     }
 
-    private func bounded(_ offset: CGSize, view: CGSize, frame: CGSize) -> CGSize {
-        let factor = scale(view, frame)
-        let x = max(0, (frame.width * factor - view.width) / 2)
-        let y = max(0, (frame.height * factor - view.height) / 2)
-        return CGSize(width: min(x, max(-x, offset.width)), height: min(y, max(-y, offset.height)))
-    }
-
     private func zoom(to target: CGFloat, at point: CGPoint, view: CGSize, frame: CGSize) {
-        let next = min(5, max(1, target))
-        let ratio = next / zoomScale
-        zoomScale = next
-        panOffset = bounded(CGSize(width: panOffset.width * ratio + (point.x - view.width / 2) * (1 - ratio),
-                                   height: panOffset.height * ratio + (point.y - view.height / 2) * (1 - ratio)),
-                            view: view, frame: frame)
+        viewport.resize(to: target, around: point, view: view, frame: frame)
     }
 
     private func moveCursor(_ delta: CGPoint, view: CGSize, frame: CGSize) {
@@ -373,33 +376,25 @@ struct SessionView: View {
         cursorY = min(1, max(0, 0.5 + (point.y - view.height / 2 - panOffset.height) / (frame.height * factor)))
     }
 
-    // MARK: - Key Sending
-
-    private func sendKey(_ key: VNCKeyCode) {
-        session.connection?.keyDown(key)
-        session.connection?.keyUp(key)
-    }
-
-    private func sendCtrlAltDel() {
-        session.connection?.keyDown(.control)
-        session.connection?.keyDown(.option)
-        session.connection?.keyDown(.forwardDelete)
-        session.connection?.keyUp(.forwardDelete)
-        session.connection?.keyUp(.option)
-        session.connection?.keyUp(.control)
-    }
 }
 
 // MARK: - Actions Sheet
 
 struct ActionsSheet: View {
     @ObservedObject var session: VNCSession
-    @Binding var showingKeyboard: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
+                Section("Connection") {
+                    LabeledContent("Server", value: session.connectHostname)
+                    LabeledContent("Port", value: String(session.connectPort))
+                    LabeledContent("Transport", value: session.transport.label)
+                    if let frame = session.currentFrame {
+                        LabeledContent("Desktop", value: "\(frame.width) × \(frame.height)")
+                    }
+                }
                 Section("Special Keys") {
                     actionRow(icon: "escape", title: "Escape") {
                         sendKey(.escape)
@@ -428,6 +423,18 @@ struct ActionsSheet: View {
                 }
 
                 Section("Combinations") {
+                    actionRow(icon: "rectangle.on.rectangle", title: "Alt + Tab") {
+                        session.connection?.keyDown(.option)
+                        sendKey(.tab)
+                        session.connection?.keyUp(.option)
+                        dismiss()
+                    }
+                    actionRow(icon: "command", title: "Command + Tab") {
+                        session.connection?.keyDown(.command)
+                        sendKey(.tab)
+                        session.connection?.keyUp(.command)
+                        dismiss()
+                    }
                     actionRow(icon: "power", title: "Ctrl + Alt + Del") {
                         sendCtrlAltDel()
                         dismiss()
@@ -485,33 +492,44 @@ struct KeyboardInputView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 20) {
-                Text("Type text to send to the remote computer")
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
+            ScrollView {
+                VStack(spacing: 12) {
+                    Text("Type text to send to the remote computer")
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
 
-                TextField("Type here...", text: $text)
-                    .focused($isFocused)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .onChange(of: text) { newValue in
-                        handleTextChange(from: previousText, to: newValue)
-                        previousText = newValue
-                    }
-                    .onSubmit {
-                        sendSpecialKey(.return)
-                    }
+                    TextField("Type here...", text: $text)
+                        .focused($isFocused)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onChange(of: text) { newValue in
+                            handleTextChange(from: previousText, to: newValue)
+                            previousText = newValue
+                        }
+                        .onSubmit {
+                            sendSpecialKey(.return)
+                        }
 
-                HStack(spacing: 12) {
-                    Button("Esc") { sendSpecialKey(.escape) }
-                        .buttonStyle(.bordered)
-                    Button("Tab") { sendSpecialKey(.tab) }
-                        .buttonStyle(.bordered)
-                    Button("Del") { sendSpecialKey(.delete) }
-                        .buttonStyle(.bordered)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            Button("Esc") { sendSpecialKey(.escape) }
+                            Button("Tab") { sendSpecialKey(.tab) }
+                            Button("⌫") { sendSpecialKey(.delete) }.accessibilityLabel("Backspace")
+                            Button("Del") { sendSpecialKey(.forwardDelete) }
+                            Button("↵") { sendSpecialKey(.return) }.accessibilityLabel("Return")
+                        }
+                    }
+                    HStack {
+                        Button("←") { sendSpecialKey(.leftArrow) }.accessibilityLabel("Left arrow")
+                        Button("↑") { sendSpecialKey(.upArrow) }.accessibilityLabel("Up arrow")
+                        Button("↓") { sendSpecialKey(.downArrow) }.accessibilityLabel("Down arrow")
+                        Button("→") { sendSpecialKey(.rightArrow) }.accessibilityLabel("Right arrow")
+                    }
                 }
+                .buttonStyle(.bordered)
+                .padding()
             }
-            .padding()
+            .navigationBarTitleDisplayMode(.inline)
             .navigationTitle("Keyboard")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -531,6 +549,7 @@ struct KeyboardInputView: View {
         previousText = ""
         text = ""
         sendKey(key)
+        isFocused = true
     }
 
     private func sendKey(_ key: VNCKeyCode) {

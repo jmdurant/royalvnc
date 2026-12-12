@@ -44,19 +44,7 @@ private extension VNCConnection {
 
 	func sendProtocolVersion(serverProtocolVersion: VNCProtocol.ProtocolVersion) async throws {
 		do {
-			let clientProtocolVersion: VNCProtocol.ProtocolVersion
-			let maxSupportedProtocolVersion = maxSupportedProtocolVersion
-
-			// The max. protocol version we currently support is 3.8, so check if the server is within those limits, otherwise downgrade to 3.8
-			if serverProtocolVersion.majorVersion <= maxSupportedProtocolVersion.majorVersion,
-			   serverProtocolVersion.minorVersion <= maxSupportedProtocolVersion.minorVersion {
-				// Server reported a protocol version equal or lower to 3.8, use it
-				clientProtocolVersion = serverProtocolVersion
-			} else {
-				// Server reported a protocol version higher than 3.8, so make sure we use 3.8 and not any higher protocol version that the server offered
-				clientProtocolVersion = .init(majorVersion: maxSupportedProtocolVersion.majorVersion,
-											  minorVersion: maxSupportedProtocolVersion.minorVersion)
-			}
+            let clientProtocolVersion = try serverProtocolVersion.clientVersion()
 
 			try await VNCProtocol.ProtocolVersion.send(connection: connection,
 													   protocolVersion: clientProtocolVersion)
@@ -69,7 +57,12 @@ private extension VNCConnection {
 																 underlyingError: error)
 		}
 
-		try await receiveNumberOfSecurityTypes()
+        if state.agreedProtocolVersion?.minorVersion == 3 {
+            let selected = try await VNCProtocol.SecurityTypes.receiveLegacy(connection: connection)
+            try await authenticate(securityType: selected)
+        } else {
+            try await receiveNumberOfSecurityTypes()
+        }
 	}
 
 	func receiveNumberOfSecurityTypes() async throws {
@@ -123,8 +116,6 @@ private extension VNCConnection {
 			chosenSecurityType = .ultraVNCMSLogonII
 		} else if supportedSecurityTypes.contains(.vnc) {
 			chosenSecurityType = .vnc
-		} else if supportedSecurityTypes.contains(.tight) {
-			chosenSecurityType = .tight
 		} else {
 			chosenSecurityType = .invalid
 		}
@@ -148,6 +139,10 @@ private extension VNCConnection {
 
 		logger.logDebug("Sent Security Type: \(securityType)")
 
+        try await authenticate(securityType: securityType)
+    }
+
+    func authenticate(securityType: VNCProtocol.SecurityType) async throws {
 		let shouldRequestSecurityTypeResult: Bool
 
 		switch securityType {
@@ -170,13 +165,8 @@ private extension VNCConnection {
 				shouldRequestSecurityTypeResult = true
 
 				try await performUltraVNCMSLogonIIAuthentication()
-//			case .tight:
-//				shouldRequestSecurityTypeResult = true
-//				isTightSecurityEnabled = true
-//
-//				// TODO: Implement
-			default:
-				shouldRequestSecurityTypeResult = true
+            default:
+                throw VNCError.authentication(.clientCouldNotDecideOnSecurityType)
 		}
 
 		if shouldRequestSecurityTypeResult {

@@ -24,7 +24,6 @@ struct SettingsView: View {
             Section("Connection") {
                 Toggle("Shared Session", isOn: $settings.isShared)
                 Toggle("Server Scaling", isOn: $settings.isScalingEnabled)
-                Toggle("Clipboard Sync", isOn: $settings.isClipboardRedirectionEnabled)
             }
 
             Section {
@@ -32,7 +31,6 @@ struct SettingsView: View {
                     settings.colorDepth = .depth16Bit
                     settings.isShared = true
                     settings.isScalingEnabled = true
-                    settings.isClipboardRedirectionEnabled = false
                     settings.frameEncodings = .default
                 }
             }

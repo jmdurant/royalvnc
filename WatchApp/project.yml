@@ -43,3 +43,24 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
+
+  WatchControlsTests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources: [UITests]
+    dependencies:
+      - target: RoyalVNCWatch
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RoyalVNCWatch
+        SWIFT_VERSION: "5.0"
+
+schemes:
+  RoyalVNCWatch:
+    build:
+      targets:
+        RoyalVNCWatch: all
+    test:
+      targets:
+        - WatchControlsTests

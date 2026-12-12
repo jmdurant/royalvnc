@@ -5,7 +5,15 @@ import SwiftUI
 struct RoyalVNCWatchApp: App {
     var body: some Scene {
         WindowGroup {
+#if DEBUG && targetEnvironment(simulator)
+            if CommandLine.arguments.contains("-practice") {
+                NavigationStack { SessionView(hostname: nil, port: 0) }
+            } else {
+                ConnectView()
+            }
+#else
             ConnectView()
+#endif
         }
     }
 }

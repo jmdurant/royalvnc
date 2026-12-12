@@ -23,8 +23,8 @@ extension VNCProtocol.NumberOfSecurityTypes {
 	}
 
 	static func receiveFailureReason(connection: NetworkConnectionReading) async throws -> String {
-		let reason = try await connection.readString(encoding: .utf8)
-
-		return reason
+        let length = try await connection.readUInt32()
+        guard length <= 65536 else { throw VNCError.protocol(.invalidData) }
+        return try await connection.readString(encoding: .utf8, length: Int(length))
 	}
 }

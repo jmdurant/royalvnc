@@ -168,6 +168,14 @@ open class ClientSession: ObservableObject {
             switch Self.networkFailure(error) {
             case .posix(.EPROTONOSUPPORT) where transport == .veNCrypt:
                 errorMessage = "This server did not accept RFB 3.8 with VeNCrypt 0.2 and X509Vnc."
+            case .dns:
+                errorMessage = "Couldn’t find the server. Check the hostname and your network or VPN."
+            case .posix(.ECONNREFUSED):
+                errorMessage = "Connection refused. Check the port and whether the VNC server is running."
+            case .posix(.ETIMEDOUT):
+                errorMessage = "Connection timed out. Check the address and network connection."
+            case .posix(.ENETDOWN), .posix(.ENETUNREACH), .posix(.EHOSTUNREACH):
+                errorMessage = "Server unreachable. Check Wi-Fi, local network access and your VPN."
             case .tls:
                 errorMessage = "TLS failed. Check the server’s transport, certificate and hostname. The client did not fall back to plain VNC."
             default:

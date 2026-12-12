@@ -1,11 +1,13 @@
 #if os(watchOS)
 import RoyalVNCClientCore
 import SwiftUI
+import RoyalVNCKit
 
 struct CreateConnectionView: View {
     var onSaved: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var options = SessionOptions()
     @State private var name = ""
     @State private var hostname = ""
     @State private var port = "5900"
@@ -13,6 +15,7 @@ struct CreateConnectionView: View {
     @State private var password = ""
     @State private var navigateToSession = false
 
+    private var host: String { hostname.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var portNumber: UInt16? { RemoteInput.port(port) }
 
     var body: some View {
@@ -27,10 +30,20 @@ struct CreateConnectionView: View {
                 TextField("Port", text: $port)
             }
 
+            Section {
+                Picker("Transport", selection: $options.transport) {
+                    ForEach([VNCTransport.plain, .directTLS, .veNCrypt], id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }.pickerStyle(.navigationLink)
+                Toggle("View Only", isOn: $options.viewOnly)
+            }
             Section("Authentication") {
-                TextField("Username", text: $username)
-                    .textInputAutocapitalization(.never)
-                    .disableAutocorrection(true)
+                if options.transport != .veNCrypt {
+                    TextField("Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .disableAutocorrection(true)
+                }
 
                 SecureField("Password", text: $password)
             }
@@ -40,15 +53,15 @@ struct CreateConnectionView: View {
                     Button("Save Profile") {
                         saveProfile(portValue)
                     }
-                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(host.isEmpty)
 
                     Button("Connect") {
                         if !username.isEmpty || !password.isEmpty {
-                            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                            CredentialStore.stage(host: host, port: portValue, username: username, password: password, transport: options.transport)
                         }
                         navigateToSession = true
                     }
-                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(host.isEmpty)
                 }
             } else {
                 Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
@@ -57,42 +70,36 @@ struct CreateConnectionView: View {
         .navigationTitle("New Connection")
         .navigationDestination(isPresented: $navigateToSession) {
             if let portNumber {
-                SessionView(hostname: hostname, port: portNumber)
+                SessionView(hostname: host, port: portNumber, options: options)
             }
         }
-        .onChange(of: hostname) { newValue in
-            if name.isEmpty || name == previousHostname(newValue) {
-                name = newValue
-            }
+        .onChange(of: options.transport) {
+            username = ""
+            password = ""
         }
     }
 
     private func saveProfile(_ portValue: UInt16) {
-        let profile = ServerProfile(
-            name: name.isEmpty ? hostname : name,
-            hostname: hostname,
+        var profile = ServerProfile(
+            name: name.isEmpty ? host : name,
+            hostname: host,
             port: portValue
         )
+        profile.options = options
         ProfileStore.add(profile)
 
         // Keep credentials in memory until authentication succeeds
         if !username.isEmpty || !password.isEmpty {
             CredentialStore.stage(
-                host: hostname,
+                host: host,
                 port: portValue,
                 username: username,
-                password: password
+                password: password, transport: options.transport
             )
         }
 
         onSaved()
         dismiss()
-    }
-
-    private func previousHostname(_ current: String) -> String {
-        // When hostname changes character by character, the name tracks it
-        // unless the user has manually edited the name
-        String(current.dropLast())
     }
 }
 #endif

@@ -5,6 +5,17 @@ import Network
 @testable import RoyalVNCClientCore
 
 final class SessionLifecycleTests: XCTestCase {
+    func testConnectionDiagnostics() async {
+        await MainActor.run {
+            let session = ClientSession(settings: { _, _ in fatalError("No connection expected") })
+            for (code, message): (POSIXErrorCode, String) in [(.ETIMEDOUT, "timed out"), (.ECONNREFUSED, "refused"), (.ENETDOWN, "unreachable")] {
+                let error = VNCError.connection(.failed(NWError.posix(code)))
+                session.handleStateChange(.disconnected(error: error))
+                XCTAssertTrue(session.errorMessage?.contains(message) == true)
+            }
+        }
+    }
+
     func testReconnectAfterLossOnlyAndCancel() async {
         await MainActor.run {
             let session = ClientSession(settings: { _, _ in fatalError("Unexpected retry") })

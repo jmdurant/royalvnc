@@ -21,13 +21,15 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
-	<string>25</string>
+	<string>26</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_rfb._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>DesktopOnDemand uses the local network to discover VNC servers nearby.</string>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

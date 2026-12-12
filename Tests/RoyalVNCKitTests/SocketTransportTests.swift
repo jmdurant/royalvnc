@@ -78,6 +78,31 @@ final class SocketTransportTests: XCTestCase {
     }
 #endif
 
+    func testLegacyServerReceivesClientInitWithoutSelectionOrSecurityResult() async throws {
+        let server = try LoopbackServer()
+        let initialized = expectation(description: "RFB 3.3 client init")
+        server.accept { client in
+            let banner = Array("RFB 003.003\n".utf8)
+            guard send(client, banner, banner.count, 0) == banner.count else { return }
+            var reply = [UInt8](repeating: 0, count: 12)
+            guard recv(client, &reply, 12, MSG_WAITALL) == 12 else { return }
+            XCTAssertEqual(reply, banner)
+            let selection: [UInt8] = [0, 0, 0, 1]
+            guard send(client, selection, 4, 0) == 4 else { return }
+            var shared: UInt8 = 255
+            guard recv(client, &shared, 1, 0) == 1 else { return }
+            XCTAssertEqual(shared, 0, "Exclusive ClientInit must be first, without a type selection byte")
+            initialized.fulfill()
+        }
+        let client = VNCConnection(settings: .init(isDebugLoggingEnabled: false, hostname: "127.0.0.1",
+            port: server.port, isShared: false, isScalingEnabled: false, useDisplayLink: false,
+            inputMode: .none, isClipboardRedirectionEnabled: false, colorDepth: .depth24Bit, frameEncodings: .default),
+            logger: VNCPrintLogger())
+        client.connect()
+        defer { client.disconnect() }
+        await fulfillment(of: [initialized], timeout: 4)
+    }
+
     func testCallbacksRemainOrderedOnConcurrentTargetQueue() async throws {
         let server = try LoopbackServer()
         let release = DispatchSemaphore(value: 0)

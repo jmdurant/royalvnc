@@ -14,9 +14,6 @@ final class ConnectionSettings: ObservableObject {
     @Published var isScalingEnabled: Bool {
         didSet { save() }
     }
-    @Published var isClipboardRedirectionEnabled: Bool {
-        didSet { save() }
-    }
     @Published var frameEncodings: [VNCFrameEncodingType] {
         didSet { save() }
     }
@@ -29,7 +26,6 @@ final class ConnectionSettings: ObservableObject {
         self.colorDepth = VNCConnection.Settings.ColorDepth(rawValue: UInt8(depth)) ?? .depth16Bit
         self.isShared = defaults.object(forKey: prefix + "isShared") as? Bool ?? true
         self.isScalingEnabled = defaults.object(forKey: prefix + "isScalingEnabled") as? Bool ?? true
-        self.isClipboardRedirectionEnabled = defaults.object(forKey: prefix + "clipboard") as? Bool ?? false
 
         if let saved = defaults.stringArray(forKey: prefix + "frameEncodings") {
             self.frameEncodings = [VNCFrameEncodingType].decode(saved)
@@ -42,7 +38,6 @@ final class ConnectionSettings: ObservableObject {
         defaults.set(Int(colorDepth.rawValue), forKey: prefix + "colorDepth")
         defaults.set(isShared, forKey: prefix + "isShared")
         defaults.set(isScalingEnabled, forKey: prefix + "isScalingEnabled")
-        defaults.set(isClipboardRedirectionEnabled, forKey: prefix + "clipboard")
         defaults.set(frameEncodings.encode(), forKey: prefix + "frameEncodings")
     }
 }

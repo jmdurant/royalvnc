@@ -3,429 +3,320 @@ import RoyalVNCClientCore
 import SwiftUI
 import RoyalVNCKit
 
-enum InputMode: String {
-    case interact = "Interact"
-    case navigate = "Navigate"
-}
-
 struct SessionView: View {
-    let hostname: String
+    let hostname: String?
     let port: UInt16
+    let options: SessionOptions
+    @StateObject private var session: VNCSession
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @State private var pointer = false
+    @State private var viewport = DesktopViewport()
+    @State private var dragStart: CGSize?
+    @State private var cursor = CGPoint(x: 0.5, y: 0.5)
+    @State private var crown: Double = 0
+    @State private var wheelRemainder: Double = 0
+    @State private var controls = false
+    @GestureState private var touching = false
+    @State private var touchStart: Date?
+    @State private var feedback = "Double-tap to zoom"
+    @State private var scrollPosition = 0
+    @FocusState private var crownFocused: Bool
 
-    @StateObject private var session = VNCSession()
-    @State private var inputMode: InputMode = .navigate
-    @State private var zoomScale: CGFloat = 1.0
-    @State private var panOffset: CGSize = .zero
-    @State private var lastDragPosition: CGPoint?
-    @State private var crownValue: CGFloat = 0.0
-    @State private var lastCrownValue: CGFloat = 0.0
-    @State private var lastMousePosition: (x: UInt16, y: UInt16) = (0, 0)
-    @State private var isZoomedIn = false
-    @State private var showingToolbar = false
-    @State private var showingKeyboard = false
-    @State private var keyboardText = ""
-    @State private var lastKeyboardText = ""
+    init(hostname: String?, port: UInt16, options: SessionOptions = SessionOptions()) {
+        self.hostname = hostname
+        self.port = port
+        self.options = options
+        _session = StateObject(wrappedValue: VNCSession(options: options))
+#if DEBUG && targetEnvironment(simulator)
+        _controls = State(initialValue: CommandLine.arguments.contains("-controls"))
+        if CommandLine.arguments.contains("-pointer") {
+            _pointer = State(initialValue: true)
+            _feedback = State(initialValue: "Tap to click")
+        }
+#endif
+    }
+
+    private var practice: Bool { hostname == nil }
+    private var mode: String { options.viewOnly ? "View Only" : pointer ? "Pointer" : "Pan" }
 
     var body: some View {
-        GeometryReader { geometry in
-            ZStack {
-                Color.black
-
-                if let cgImage = session.currentFrame {
-                    let frameSize = CGSize(width: cgImage.width, height: cgImage.height)
-
-                    Image(cgImage, scale: 1.0, label: Text("VNC"))
-                        .resizable()
-                        .interpolation(.medium)
-                        .aspectRatio(contentMode: .fit)
-                        .scaleEffect(zoomScale)
-                        .offset(panOffset)
-                        .gesture(doubleTapGesture(in: geometry, frameSize: frameSize))
-                        .gesture(singleTapGesture(in: geometry, frameSize: frameSize))
-                        .gesture(longPressGesture(in: geometry, frameSize: frameSize))
-                        .gesture(dragGesture(in: geometry, frameSize: frameSize))
-                }
-
-                if session.status == .connecting {
-                    ProgressView("Connecting...")
-                }
-
-                if let error = session.errorMessage {
-                    VStack {
-                        Image(systemName: "exclamationmark.triangle")
-                            .font(.title2)
-                        Text(error)
-                            .font(.caption2)
-                            .multilineTextAlignment(.center)
+        Group {
+            if practice || session.status == .connected {
+                VStack(spacing: 2) {
+                    if practice {
+                        Text(feedback).font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
                     }
-                    .foregroundStyle(.red)
-                }
-
-                // Mode indicator (bottom right)
-                if session.status == .connected {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            Label(
-                                inputMode == .interact ? "Pointer" : "Pan",
-                                systemImage: inputMode == .interact ? "cursorarrow" : "hand.draw"
-                            )
-                            .font(.system(size: 10))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.ultraThinMaterial)
-                            .clipShape(Capsule())
+                    if let image = session.currentFrame {
+                        desktop(CGSize(width: image.width, height: image.height)) {
+                            Image(image, scale: 1, label: Text("Remote desktop")).resizable()
                         }
-                    }
-                    .padding(4)
-                    .allowsHitTesting(false)
-                }
-
-                // Swipe-up hint (bottom center)
-                if session.status == .connected && !showingToolbar {
-                    VStack {
+                    } else if practice {
+                        desktop(CGSize(width: 320, height: 200)) { practiceDesktop }
+                    } else {
                         Spacer()
-                        Capsule()
-                            .fill(.white.opacity(0.3))
-                            .frame(width: 36, height: 4)
-                            .padding(.bottom, 2)
+                        ProgressView("Waiting for screen").font(.caption2)
+                        Spacer()
                     }
-                    .allowsHitTesting(false)
-                }
-
-                // Swipe-up toolbar overlay
-                if showingToolbar {
-                    toolbarOverlay
-                }
-            }
-            .gesture(swipeUpGesture)
-        }
-        .sheet(isPresented: $session.showingCredentialPrompt, onDismiss: {
-            session.cancelAuthentication()
-        }) {
-            CredentialPromptView(session: session)
-        }
-        .sheet(isPresented: $showingKeyboard) {
-            KeyboardInputView(session: session)
-        }
-        .focusable()
-        .digitalCrownRotation(
-            $crownValue,
-            from: -1000,
-            through: 1000,
-            sensitivity: inputMode == .interact ? .medium : .low,
-            isContinuous: true,
-            isHapticFeedbackEnabled: true
-        )
-        .onChange(of: crownValue) { newValue in
-            let delta = newValue - lastCrownValue
-            lastCrownValue = newValue
-
-            if inputMode == .interact {
-                if abs(delta) > 0.5 {
-                    let wheel: VNCMouseWheel = delta > 0 ? .down : .up
-                    session.connection?.mouseWheel(wheel, x: lastMousePosition.x, y: lastMousePosition.y, steps: 1)
+                    Button { controls = true } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: pointer ? "cursorarrow" : "hand.draw")
+                            Text(mode)
+                            Image(systemName: "ellipsis.circle")
+                        }.font(.caption.bold())
+                    }
+                    .accessibilityLabel("\(mode), open controls")
+                    .controlSize(.small)
+                    .padding(.top, 3)
                 }
             } else {
-                let newZoom = max(0.5, min(5.0, zoomScale + delta * 0.05))
-                zoomScale = newZoom
-                if newZoom <= 1.0 {
-                    panOffset = .zero
+                ScrollView {
+                    VStack(spacing: 8) {
+                        if session.status == .connecting || session.status == .disconnecting {
+                            ProgressView("Connecting…")
+                        } else {
+                            Text(session.errorMessage ?? "Disconnected").font(.caption)
+                            Button("Retry", action: connect)
+                        }
+                        Text(options.transportLabel).font(.caption2).foregroundStyle(.secondary)
+                        Button("Back") { dismiss() }
+                    }
                 }
             }
         }
         .navigationBarHidden(true)
-        .onAppear {
-            session.connect(hostname: hostname, port: port)
-        }
-        .onDisappear {
-            session.disconnect()
+        .overlay { if dimmed || phase != .active { Color.black.ignoresSafeArea() } }
+        .sheet(isPresented: $session.showingCredentialPrompt, onDismiss: {
+            session.cancelAuthentication()
+        }) { CredentialPromptView(session: session) }
+        .sheet(isPresented: $controls, onDismiss: {
+            crownFocused = true
+        }) { controlList }
+        .onAppear { if session.connection == nil { connect() } }
+        .onDisappear { session.disconnect() }
+        .onChange(of: session.status) {
+            if session.status == .disconnected { controls = false }
         }
     }
 
-    // MARK: - Toolbar Overlay
+    private func connect() {
+        if let hostname { session.connect(hostname: hostname, port: port) }
+    }
 
-    private var toolbarOverlay: some View {
+    private var practiceDesktop: some View {
         ZStack {
-            // Dismiss background
-            Color.black.opacity(0.5)
-                .onTapGesture { showingToolbar = false }
+            LinearGradient(colors: [.indigo, .teal], startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 4) {
+                HStack {
+                    Image(systemName: "folder.fill")
+                    Spacer()
+                    Image(systemName: "doc.fill")
+                }
+                Text(pointer ? " " : "Practice").font(.caption.bold())
+                HStack {
+                    Image(systemName: "photo.fill")
+                    Spacer()
+                    Image(systemName: "trash.fill")
+                }
+            }.font(.caption).padding(7)
+        }
+    }
 
-            VStack(spacing: 8) {
-                Spacer()
+    private func desktop<Content: View>(_ frame: CGSize, @ViewBuilder content: @escaping () -> Content) -> some View {
+        GeometryReader { geometry in
+            let view = geometry.size
+            let image = viewport.rect(view: view, frame: frame)
+            ZStack {
+                Color.black
+                content()
+                    .frame(width: image.width / viewport.zoom, height: image.height / viewport.zoom)
+                    .scaleEffect(viewport.zoom)
+                    .offset(viewport.offset)
+                if pointer {
+                    Circle().fill(.white).frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(.black, lineWidth: 1.5))
+                        .position(x: image.minX + cursor.x * image.width, y: image.minY + cursor.y * image.height)
+                }
+            }
+            .frame(width: view.width, height: view.height)
+            .clipped()
+            .contentShape(Rectangle())
+            .gesture(taps(view, frame))
+            .simultaneousGesture(drag(view, frame))
+            .onChange(of: touching) {
+                if !touching { dragStart = nil; touchStart = nil }
+            }
+            .focusable()
+            .focused($crownFocused)
+            .digitalCrownRotation($crown, from: -1000000, through: 1000000, sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: false)
+            .onAppear { crownFocused = true }
+            .onChange(of: crown) { old, new in
+                guard !controls, phase == .active else { return }
+                let delta = new - old
+                if pointer {
+                    wheelRemainder += delta
+                    let steps = Int(wheelRemainder)
+                    guard steps != 0 else { return }
+                    wheelRemainder -= Double(steps)
+                    let p = pixel(cursor, frame)
+                    session.connection?.mouseWheel(steps > 0 ? .down : .up, x: p.0, y: p.1, steps: UInt32(min(20, abs(steps))))
+                    scrollPosition += steps
+                    feedback = "Scroll \(scrollPosition)"
+                } else {
+                    viewport.resize(to: viewport.zoom + CGFloat(delta) * 0.12,
+                                    around: CGPoint(x: view.width / 2, y: view.height / 2), view: view, frame: frame)
+                    feedback = "Zoom \(Int(viewport.zoom * 100))%"
+                }
+            }
+            .onChange(of: frame) { viewport = DesktopViewport() }
+            .onChange(of: view) { viewport.pan(to: viewport.offset, view: view, frame: frame) }
+        }
+    }
 
-                // Toolbar buttons
-                VStack(spacing: 6) {
-                    HStack(spacing: 8) {
-                        toolbarButton(
-                            icon: inputMode == .interact ? "hand.draw" : "cursorarrow",
-                            label: inputMode == .interact ? "Pan" : "Pointer"
-                        ) {
-                            inputMode = inputMode == .interact ? .navigate : .interact
-                            showingToolbar = false
-                        }
+    private func pixel(_ point: CGPoint, _ frame: CGSize) -> (UInt16, UInt16) {
+        (RemoteInput.pixel(point.x, extent: frame.width), RemoteInput.pixel(point.y, extent: frame.height))
+    }
 
-                        toolbarButton(icon: "keyboard", label: "Keyboard") {
-                            showingToolbar = false
-                            showingKeyboard = true
-                        }
+    private func taps(_ view: CGSize, _ frame: CGSize) -> some Gesture {
+        SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { event in
+            let point: CGPoint
+            let count: Int
+            switch event {
+            case .first(let double): point = double.location; count = 2
+            case .second(let single): point = single.location; count = 1
+            }
+            guard let location = viewport.location(point, view: view, frame: frame) else { return }
+            if !pointer {
+                if count == 2 {
+                    viewport.resize(to: viewport.zoom > 1 ? 1 : 2.5, around: point, view: view, frame: frame)
+                    feedback = "Zoom \(Int(viewport.zoom * 100))%"
+                } else { controls = true }
+                return
+            }
+            cursor = location
+            click(location, frame, right: false, count: count)
+        }
+    }
+
+    private func click(_ location: CGPoint, _ frame: CGSize, right: Bool, count: Int) {
+        let p = pixel(location, frame)
+        let button: VNCMouseButton = right ? .right : .left
+        for _ in 0..<count {
+            session.connection?.mouseButtonDown(button, x: p.0, y: p.1)
+            session.connection?.mouseButtonUp(button, x: p.0, y: p.1)
+        }
+        feedback = right ? "Right click" : count == 2 ? "Double click" : "Click"
+    }
+
+    private func drag(_ view: CGSize, _ frame: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($touching) { _, active, _ in active = true }
+            .onChanged { value in
+                if touchStart == nil { touchStart = value.time }
+                if pointer {
+                    guard let location = viewport.location(value.location, view: view, frame: frame) else { return }
+                    cursor = location
+                    let p = pixel(location, frame)
+                    session.connection?.mouseMove(x: p.0, y: p.1)
+                } else {
+                    let start = dragStart ?? viewport.offset
+                    dragStart = start
+                    viewport.pan(to: CGSize(width: start.width + value.translation.width,
+                                            height: start.height + value.translation.height), view: view, frame: frame)
+                }
+            }
+            .onEnded { value in
+                dragStart = nil
+                defer { touchStart = nil }
+                guard pointer, let start = touchStart, value.time.timeIntervalSince(start) >= 0.5,
+                      let location = viewport.location(value.location, view: view, frame: frame) else { return }
+                if hypot(value.translation.width, value.translation.height) < 6 {
+                    click(location, frame, right: true, count: 1)
+                }
+            }
+    }
+
+    private var controlList: some View {
+        NavigationStack {
+            List {
+                if !options.viewOnly {
+                    Button {
+                        pointer.toggle()
+                        wheelRemainder = 0
+                        feedback = pointer ? "Tap to click" : "Double-tap to zoom"
+                        controls = false
+                    } label: {
+                        Label(pointer ? "Pan" : "Pointer", systemImage: pointer ? "hand.draw" : "cursorarrow")
                     }
-
-                    HStack(spacing: 8) {
-                        toolbarButton(icon: "escape", label: "Esc") {
-                            sendKey(.escape)
-                            showingToolbar = false
+                    NavigationLink {
+                        KeyboardInputView { text in
+                            RemoteInput.edit(from: "", to: text).forEach(sendKey)
+                            feedback = "Sent \(text.count) characters"
+                            controls = false
                         }
-
-                        toolbarButton(icon: "return.left", label: "Return") {
-                            sendKey(.return)
-                            showingToolbar = false
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        toolbarButton(icon: "delete.backward", label: "Delete") {
-                            sendKey(.delete)
-                            showingToolbar = false
-                        }
-
-                        toolbarButton(icon: "tab", label: "Tab") {
-                            sendKey(.tab)
-                            showingToolbar = false
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        toolbarButton(icon: "power", label: "Ctrl+Alt+Del") {
-                            sendCtrlAltDel()
-                            showingToolbar = false
-                        }
-
-                        toolbarButton(icon: "xmark.circle", label: "Disconnect") {
-                            showingToolbar = false
-                            session.disconnect()
+                    } label: { Label("Keyboard", systemImage: "keyboard") }
+                }
+                Button {
+                    viewport = DesktopViewport()
+                    cursor = CGPoint(x: 0.5, y: 0.5)
+                    feedback = "Zoom 100%"
+                    controls = false
+                } label: { Label("Fit Screen", systemImage: "arrow.down.right.and.arrow.up.left") }
+                Button(role: .destructive) {
+                    session.disconnect()
+                    controls = false
+                    dismiss()
+                } label: { Label(practice ? "End Practice" : "Disconnect", systemImage: "xmark.circle") }
+                if !options.viewOnly {
+                    Section("Keys") {
+                        keyButton("Esc", .escape)
+                        keyButton("Return", .return)
+                        keyButton("Backspace", .delete)
+                        keyButton("Tab", .tab)
+                        Button("Ctrl + Alt + Del") {
+                            session.connection?.keyDown(.control)
+                            session.connection?.keyDown(.option)
+                            sendKey(.forwardDelete)
+                            session.connection?.keyUp(.option)
+                            session.connection?.keyUp(.control)
+                            feedback = "Ctrl + Alt + Del"
+                            controls = false
                         }
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                Text(practice ? "Offline practice" : options.transportLabel).font(.caption2)
             }
+            .navigationTitle("Controls")
         }
     }
 
-    private func toolbarButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon)
-                    .font(.body)
-                Text(label)
-                    .font(.system(size: 9))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .background(.ultraThinMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+    private func keyButton(_ name: String, _ key: VNCKeyCode) -> some View {
+        Button(name) {
+            sendKey(key)
+            feedback = name
+            controls = false
         }
-        .buttonStyle(.plain)
     }
-
-    // MARK: - Key Sending
 
     private func sendKey(_ key: VNCKeyCode) {
         session.connection?.keyDown(key)
         session.connection?.keyUp(key)
-    }
-
-    private func sendCtrlAltDel() {
-        session.connection?.keyDown(.control)
-        session.connection?.keyDown(.option)
-        session.connection?.keyDown(.forwardDelete)
-        session.connection?.keyUp(.forwardDelete)
-        session.connection?.keyUp(.option)
-        session.connection?.keyUp(.control)
-    }
-
-    // MARK: - Gestures
-
-    private var swipeUpGesture: some Gesture {
-        DragGesture(minimumDistance: 20)
-            .onEnded { value in
-                if value.translation.height < -30 && abs(value.translation.width) < 50 {
-                    showingToolbar = true
-                }
-            }
-    }
-
-    private func doubleTapGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 2)
-            .onEnded { value in
-                if inputMode == .interact {
-                    let vncPoint = viewToVNC(point: value.location, viewSize: geometry.size, frameSize: frameSize)
-                    lastMousePosition = vncPoint
-                    session.connection?.mouseButtonDown(.left, x: vncPoint.x, y: vncPoint.y)
-                    session.connection?.mouseButtonUp(.left, x: vncPoint.x, y: vncPoint.y)
-                    session.connection?.mouseButtonDown(.left, x: vncPoint.x, y: vncPoint.y)
-                    session.connection?.mouseButtonUp(.left, x: vncPoint.x, y: vncPoint.y)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        if isZoomedIn {
-                            zoomScale = 1.0
-                            panOffset = .zero
-                            isZoomedIn = false
-                        } else {
-                            zoomScale = 2.5
-                            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                            panOffset.width = (center.x - value.location.x) * 1.5
-                            panOffset.height = (center.y - value.location.y) * 1.5
-                            isZoomedIn = true
-                        }
-                    }
-                }
-            }
-    }
-
-    private func singleTapGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 1)
-            .onEnded { value in
-                let vncPoint = viewToVNC(point: value.location, viewSize: geometry.size, frameSize: frameSize)
-                lastMousePosition = vncPoint
-                session.connection?.mouseButtonDown(.left, x: vncPoint.x, y: vncPoint.y)
-                session.connection?.mouseButtonUp(.left, x: vncPoint.x, y: vncPoint.y)
-            }
-    }
-
-    private func longPressGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.5)
-            .sequenced(before: SpatialTapGesture())
-            .onEnded { value in
-                guard inputMode == .interact else { return }
-                switch value {
-                case .second(true, let tap):
-                    if let tap {
-                        let vncPoint = viewToVNC(point: tap.location, viewSize: geometry.size, frameSize: frameSize)
-                        lastMousePosition = vncPoint
-                        session.connection?.mouseButtonDown(.right, x: vncPoint.x, y: vncPoint.y)
-                        session.connection?.mouseButtonUp(.right, x: vncPoint.x, y: vncPoint.y)
-                    }
-                default:
-                    break
-                }
-            }
-    }
-
-    private func dragGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 3)
-            .onChanged { value in
-                if inputMode == .interact {
-                    let vncPoint = viewToVNC(point: value.location, viewSize: geometry.size, frameSize: frameSize)
-                    lastMousePosition = vncPoint
-                    session.connection?.mouseMove(x: vncPoint.x, y: vncPoint.y)
-                } else {
-                    if let lastPos = lastDragPosition {
-                        let dx = value.location.x - lastPos.x
-                        let dy = value.location.y - lastPos.y
-                        panOffset.width += dx
-                        panOffset.height += dy
-                    }
-                }
-                lastDragPosition = value.location
-            }
-            .onEnded { _ in
-                lastDragPosition = nil
-            }
-    }
-
-    // MARK: - Coordinate Mapping
-
-    private func viewToVNC(point: CGPoint, viewSize: CGSize, frameSize: CGSize) -> (x: UInt16, y: UInt16) {
-        let imageAspect = frameSize.width / frameSize.height
-        let viewAspect = viewSize.width / viewSize.height
-
-        var displayWidth: CGFloat
-        var displayHeight: CGFloat
-
-        if imageAspect > viewAspect {
-            displayWidth = viewSize.width
-            displayHeight = viewSize.width / imageAspect
-        } else {
-            displayHeight = viewSize.height
-            displayWidth = viewSize.height * imageAspect
-        }
-
-        displayWidth *= zoomScale
-        displayHeight *= zoomScale
-
-        let originX = (viewSize.width - displayWidth) / 2 + panOffset.width
-        let originY = (viewSize.height - displayHeight) / 2 + panOffset.height
-
-        let normalizedX = (point.x - originX) / displayWidth
-        let normalizedY = (point.y - originY) / displayHeight
-
-        let vncX = UInt16(max(0, min(frameSize.width - 1, normalizedX * frameSize.width)))
-        let vncY = UInt16(max(0, min(frameSize.height - 1, normalizedY * frameSize.height)))
-
-        return (vncX, vncY)
     }
 }
 
-// MARK: - Keyboard Input
-
 struct KeyboardInputView: View {
-    @ObservedObject var session: VNCSession
+    let send: (String) -> Void
     @State private var text = ""
-    @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(spacing: 8) {
-            TextField("Type here...", text: $text)
-                .focused($isFocused)
+        Form {
+            TextField("Type or dictate", text: $text)
+                .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
-                .onChange(of: text) { newValue in
-                    sendNewCharacters(old: String(text.dropLast(max(0, newValue.count - text.count + 1))), new: newValue)
-                }
-                .onSubmit {
-                    sendKey(.return)
-                }
-
-            HStack(spacing: 8) {
-                Button("Esc") { sendKey(.escape) }
-                    .font(.caption)
-                Button("Tab") { sendKey(.tab) }
-                    .font(.caption)
-                Button("Del") { sendKey(.delete) }
-                    .font(.caption)
-            }
+            Button("Send") { send(text) }.disabled(text.isEmpty)
         }
-        .padding()
-        .onAppear {
-            isFocused = true
-        }
-    }
-
-    private func sendNewCharacters(old: String, new: String) {
-        if new.count < old.count {
-            // Characters were deleted
-            let deletions = old.count - new.count
-            for _ in 0..<deletions {
-                sendKey(.delete)
-            }
-        } else if new.count > old.count {
-            // Characters were added
-            let addedChars = new.suffix(new.count - old.count)
-            for char in addedChars {
-                let keyCodes = VNCKeyCode.withCharacter(char)
-                for keyCode in keyCodes {
-                    session.connection?.keyDown(keyCode)
-                    session.connection?.keyUp(keyCode)
-                }
-            }
-        }
-    }
-
-    private func sendKey(_ key: VNCKeyCode) {
-        session.connection?.keyDown(key)
-        session.connection?.keyUp(key)
+        .navigationTitle("Keyboard")
     }
 }
 
@@ -457,7 +348,7 @@ struct CredentialPromptView: View {
         }
         .navigationTitle("Sign In")
         .onAppear {
-            if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort) {
+            if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort, transport: session.transport) {
                 username = saved.username
             }
         }

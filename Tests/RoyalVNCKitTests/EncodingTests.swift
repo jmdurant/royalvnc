@@ -19,6 +19,30 @@ final class EncodingTests: XCTestCase {
                            allocator: VNCFramebufferMallocAllocator())
     }
 
+    func testLegacySecuritySelectionAndFailureReason() async throws {
+        let selection = try await VNCProtocol.SecurityTypes.receiveLegacy(connection: FragmentedEncodingReader([0, 0, 0, 2]))
+        XCTAssertEqual(selection, .vnc)
+        do {
+            _ = try await VNCProtocol.SecurityTypes.receiveLegacy(connection: FragmentedEncodingReader(
+                [0, 0, 0, 0, 0, 0, 0, 4] + Array("busy".utf8)))
+            XCTFail("Accepted a rejected session")
+        } catch VNCError.authentication(.serverOfferedNoAuthTypes(let reason)) {
+            XCTAssertEqual(reason, "busy")
+        }
+        do {
+            _ = try await VNCProtocol.SecurityTypes.receiveLegacy(connection: FragmentedEncodingReader([0, 1, 0, 2]))
+            XCTFail("Truncated an unsupported type to a byte")
+        } catch VNCError.authentication(.clientCouldNotDecideOnSecurityType) {}
+    }
+
+    func testProtocolVersionSelection() throws {
+        for (advertised, expected): (UInt32, UInt32) in [(3, 3), (6, 3), (7, 7), (8, 8), (889, 8)] {
+            let version = VNCProtocol.ProtocolVersion(majorVersion: 3, minorVersion: advertised)
+            XCTAssertEqual(try version.clientVersion().minorVersion, expected)
+        }
+        XCTAssertThrowsError(try VNCProtocol.ProtocolVersion(majorVersion: 3, minorVersion: 2).clientVersion())
+    }
+
     func testRegistryMatchesWireEncodingIdentifiers() throws {
         let connection = connection()
         for (identifier, decoder) in connection.encodings {

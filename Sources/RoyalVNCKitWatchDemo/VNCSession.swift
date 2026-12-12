@@ -4,8 +4,8 @@ import RoyalVNCClientCore
 
 @MainActor
 final class VNCSession: ClientSession {
-    init() {
-        super.init(frameRate: 15) { hostname, port in
+    init(options: SessionOptions) {
+        super.init(frameRate: 15, transport: options.transport) { hostname, port in
             let appSettings = ConnectionSettings.shared
             return VNCConnection.Settings(
                 isDebugLoggingEnabled: false,
@@ -14,8 +14,8 @@ final class VNCSession: ClientSession {
                 isShared: appSettings.isShared,
                 isScalingEnabled: appSettings.isScalingEnabled,
                 useDisplayLink: false,
-                inputMode: RemoteInput.mode,
-                isClipboardRedirectionEnabled: appSettings.isClipboardRedirectionEnabled,
+                inputMode: options.viewOnly ? .none : RemoteInput.mode,
+                isClipboardRedirectionEnabled: false,
                 colorDepth: appSettings.colorDepth,
                 frameEncodings: appSettings.frameEncodings
             )

@@ -57,9 +57,6 @@ public final class VNCConnection: NSObjectOrAnyObject {
 	var receiveTask: Task<(), Error>?
 	var sendTask: Task<(), Error>?
 
-	let maxSupportedProtocolVersion = VNCProtocol.ProtocolVersion(majorVersion: 3,
-																  minorVersion: 8)
-
 	let state = State()
 	let systemSound = VNCSystemSound()
 

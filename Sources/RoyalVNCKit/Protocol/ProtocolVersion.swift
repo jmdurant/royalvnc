@@ -180,3 +180,12 @@ private extension VNCProtocol.ProtocolVersion {
 		return (majorVersion, minorVersion)
 	}
 }
+
+extension VNCProtocol.ProtocolVersion {
+    func clientVersion() throws -> Self {
+        guard majorVersion == 3, minorVersion >= 3 else { throw VNCError.protocol(.invalidData) }
+        // Keep the original server banner for ARD (3.889) detection.
+        let minor: UInt32 = minorVersion >= 8 ? 8 : minorVersion == 7 ? 7 : 3
+        return Self(majorVersion: 3, minorVersion: minor)
+    }
+}

@@ -167,3 +167,9 @@ Build 25 was checked with the iOS simulator client and TigerVNC 1.15.0 on Debian
 | Unencrypted VNC | Isolated TigerVNC VncAuth endpoint | The first desktop frame appears |
 
 Run `swift test` on macOS for the negotiation, loopback, migration and credential isolation tests. The live server checks are separate.
+
+## Watch controls regression test
+
+Generate the project with `xcodegen generate --spec WatchApp/project.yml`. In the RoyalVNCWatch scheme, run WatchControlsTests on a 40 mm SE and a 49 mm Ultra simulator. The test uses an offline desktop and needs no VNC server. It checks mode switching, single and double click, right click, Crown scrolling, zoom and Fit Screen.
+
+For manual checks, start Practice from the home screen. Verify that upward pans keep the menu closed and that a tap in the black margin sends no click. Use Keyboard to edit a multiword draft and tap Send once. In practice, the feedback shows the character count. On a device, confirm Crown focus returns after closing the menu, the desktop hides when the wrist lowers and End Practice returns to the home screen.

@@ -29,9 +29,7 @@ extension VNCProtocol.SecurityResult {
 	}
 
 	static func receiveFailureReason(connection: NetworkConnectionReading) async throws -> String {
-		let reason = try await connection.readString(encoding: .utf8)
-
-		return reason
+        try await VNCProtocol.NumberOfSecurityTypes.receiveFailureReason(connection: connection)
 	}
 
 	var result: Result? {
