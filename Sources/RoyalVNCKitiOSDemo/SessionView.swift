@@ -12,7 +12,17 @@ struct SessionView: View {
     let hostname: String
     let port: UInt16
 
-    @StateObject private var session = VNCSession()
+    let options: SessionOptions
+    @StateObject private var session: VNCSession
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(hostname: String, port: UInt16, options: SessionOptions = SessionOptions()) {
+        self.hostname = hostname
+        self.port = port
+        self.options = options
+        _session = StateObject(wrappedValue: VNCSession(options: options))
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     // Viewport state
@@ -52,7 +62,9 @@ struct SessionView: View {
                         .scaleEffect(zoomScale)
                         .offset(panOffset)
                     gestures(view: geometry.size, frame: frameSize)
-                    cursorOverlay(viewSize: geometry.size, frameSize: frameSize)
+                    if !options.viewOnly {
+                        cursorOverlay(viewSize: geometry.size, frameSize: frameSize)
+                    }
                 }
 
                 if session.status != .connected && session.errorMessage == nil {
@@ -121,6 +133,9 @@ struct SessionView: View {
             }
         }
         .ignoresSafeArea()
+        .overlay {
+            if scenePhase != .active { Color.black.ignoresSafeArea() }
+        }
         .navigationBarHidden(true)
         .statusBarHidden(true)
         .sheet(isPresented: $session.showingCredentialPrompt, onDismiss: {
@@ -168,23 +183,26 @@ struct SessionView: View {
 
             Spacer()
 
-            // Input mode toggle
-            Button {
-                inputMode = inputMode == .direct ? .trackpad : .direct
-            } label: {
-                Image(systemName: inputMode == .direct ? "hand.tap" : "cursorarrow")
-                    .font(.title3)
-            }
+            Text(options.transportLabel).font(.caption)
+            if !options.viewOnly {
+                // Input mode toggle
+                Button {
+                    inputMode = inputMode == .direct ? .trackpad : .direct
+                } label: {
+                    Image(systemName: inputMode == .direct ? "hand.tap" : "cursorarrow")
+                        .font(.title3)
+                }
 
-            Button { showingKeyboard = true } label: {
-                Image(systemName: "keyboard")
-                    .font(.title3)
-            }
+                Button { showingKeyboard = true } label: {
+                    Image(systemName: "keyboard")
+                        .font(.title3)
+                }
 
-            // More actions
-            Button { showingActions = true } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.title3)
+                // More actions
+                Button { showingActions = true } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.title3)
+                }
             }
         }
         .foregroundStyle(.white)
@@ -198,7 +216,7 @@ struct SessionView: View {
     }
 
     private var modeIndicator: some View {
-        Text(inputMode == .direct ? "Direct Touch" : "Trackpad")
+        Text(options.viewOnly ? "View Only" : (inputMode == .direct ? "Direct Touch" : "Trackpad"))
             .font(.caption)
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
@@ -263,7 +281,7 @@ struct SessionView: View {
                 scheduleToolbarHide()
             } else if count == 2 && inputMode == .direct {
                 withAnimation { zoom(to: zoomScale > 1 ? 1 : 2.5, at: location, view: view, frame: frame) }
-            } else {
+            } else if !options.viewOnly {
                 if inputMode == .direct { position(location, view: view, frame: frame) }
                 let p = cursorPoint(frame)
                 for _ in 0..<count {
@@ -275,7 +293,7 @@ struct SessionView: View {
             if zoomScale > 1 && inputMode == .direct {
                 panOffset = bounded(CGSize(width: panOffset.width + delta.x, height: panOffset.height + delta.y),
                                     view: view, frame: frame)
-            } else {
+            } else if !options.viewOnly {
                 moveCursor(delta, view: view, frame: frame)
                 let p = cursorPoint(frame)
                 session.connection?.mouseMove(x: p.x, y: p.y)
@@ -283,9 +301,11 @@ struct SessionView: View {
         } pinch: { factor, center in
             zoom(to: zoomScale * factor, at: center, view: view, frame: frame)
         } scroll: { steps in
+            guard !options.viewOnly else { return }
             let p = cursorPoint(frame)
             session.connection?.mouseWheel(steps > 0 ? .up : .down, x: p.x, y: p.y, steps: UInt32(abs(steps)))
         } hold: { state, location in
+            guard !options.viewOnly else { return }
             switch state {
             case .began:
                 holdStart = location
@@ -529,6 +549,7 @@ struct CredentialPromptView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Text(session.requiresTLS ? "Direct TLS" : "Unencrypted VNC")
                 if session.needsUsername {
                     Section("Username") {
                         TextField("Username", text: $username)
@@ -550,7 +571,7 @@ struct CredentialPromptView: View {
             }
             .navigationTitle("Sign In")
             .onAppear {
-                if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort) {
+                if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort, requiresTLS: session.requiresTLS) {
                     username = saved.username
                 }
             }

@@ -1,5 +1,6 @@
 #if canImport(Combine) && canImport(CoreGraphics) && canImport(Security)
 import XCTest
+import Network
 @testable import RoyalVNCKit
 @testable import RoyalVNCClientCore
 
@@ -19,6 +20,9 @@ final class SessionLifecycleTests: XCTestCase {
             session.handleStateChange(.connected)
             session.handleStateChange(.disconnected(error: VNCError.authentication(.noAuthenticationDataProvided)))
             XCTAssertNil(session.retryDelay)
+            let failure = NWError.tls(-9807)
+            XCTAssertNil(ClientSession.retryInterval(for: failure, index: 0))
+            XCTAssertNil(ClientSession.retryInterval(for: VNCError.connection(.failed(failure)), index: 0))
             let delays = (0...3).map { ClientSession.retryInterval(for: VNCError.connection(.failed(nil)), index: $0) }
             XCTAssertEqual(delays, [2, 4, 8, nil])
             XCTAssertNil(ClientSession.retryInterval(for: VNCError.connection(.cancelled), index: 0))

@@ -23,17 +23,22 @@ open class ClientSession: ObservableObject {
     private let delegateHandler = SessionDelegateHandler()
     private var credentialRequest: PendingCredentialRequest<any VNCCredential>?
     private var attempt = CredentialAttempt()
-    var credentialLoader: (String, UInt16) -> StoredCredential? = CredentialStore.load
-    var credentialSaver: (String, UInt16, String, String) -> Void = CredentialStore.save
-    var credentialDeleter: (String, UInt16) -> Void = CredentialStore.delete
+    var credentialLoader: (String, UInt16) -> StoredCredential?
+    var credentialSaver: (String, UInt16, String, String) -> Void
+    var credentialDeleter: (String, UInt16) -> Void
+    public let requiresTLS: Bool
     private let frameRate: Double
     private let settingsFactory: (String, UInt16) -> VNCConnection.Settings
     public private(set) var connectHostname: String = ""
     public private(set) var connectPort: UInt16 = 5900
     private var framebufferNeedsDisplay = false
 
-    public init(frameRate: Double = 15,
+    public init(frameRate: Double = 15, requiresTLS: Bool = false,
                 settings: @escaping (String, UInt16) -> VNCConnection.Settings) {
+        self.requiresTLS = requiresTLS
+        credentialLoader = { CredentialStore.load(host: $0, port: $1, requiresTLS: requiresTLS) }
+        credentialSaver = { CredentialStore.save(host: $0, port: $1, username: $2, password: $3, requiresTLS: requiresTLS) }
+        credentialDeleter = { CredentialStore.delete(host: $0, port: $1, requiresTLS: requiresTLS) }
         self.frameRate = frameRate
         self.settingsFactory = settings
     }
@@ -61,6 +66,7 @@ open class ClientSession: ObservableObject {
         attempt.reset()
         let settings = settingsFactory(hostname, port)
 
+        settings.requiresTLS = requiresTLS
         let conn = VNCConnection(settings: settings)
         delegateHandler.session = self
         conn.delegate = delegateHandler
@@ -168,10 +174,14 @@ open class ClientSession: ObservableObject {
         guard delays.indices.contains(index) else { return nil }
         if let error = error as? VNCError {
             switch error {
-            case .connection(.failed), .connection(.closed), .connection(.notReady): break
+            case .connection(.failed(let underlying)):
+                if let networkError = underlying as? NWError, case .tls = networkError { return nil }
+            case .connection(.closed), .connection(.notReady): break
             default: return nil
             }
-        } else if !(error is NWError) {
+        } else if let networkError = error as? NWError {
+            if case .tls = networkError { return nil }
+        } else {
             return nil
         }
         return delays[index]

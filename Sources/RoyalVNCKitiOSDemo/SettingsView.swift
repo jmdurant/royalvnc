@@ -33,7 +33,7 @@ struct SettingsView: View {
             Section("Connection") {
                 Toggle("Reconnect Automatically", isOn: $settings.automaticallyReconnect)
                 Toggle("Shared Session", isOn: $settings.isShared)
-                Toggle("Clipboard Sync", isOn: $settings.isClipboardRedirectionEnabled)
+                Toggle("Allow Clipboard Sync for Selected Profiles", isOn: $settings.isClipboardRedirectionEnabled)
             }
 
             Section {

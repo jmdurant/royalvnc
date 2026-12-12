@@ -13,7 +13,7 @@ extension NWConnection: NetworkConnection {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.connectionTimeout = settings.connectionTimeout
 
-        let connectionParameters = NWParameters(tls: nil,
+        let connectionParameters = NWParameters(tls: settings.requiresTLS ? NWProtocolTLS.Options() : nil,
                                                 tcp: tcpOptions)
 
         connectionParameters.expiredDNSBehavior = .allow

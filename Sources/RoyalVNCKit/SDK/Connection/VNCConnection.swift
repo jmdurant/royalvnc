@@ -71,12 +71,13 @@ public final class VNCConnection: NSObjectOrAnyObject {
     var mouseButtonState: VNCProtocol.MousePointerButton = [ ]
 
     lazy var connection: some NetworkConnection = {
-        let connectionSettings = NetworkConnectionSettings(connectionTimeout: 15,
+        var connectionSettings = NetworkConnectionSettings(connectionTimeout: 15,
                                                            host: settings.hostname,
                                                            port: settings.port)
 
         // NOTE: To test SocketNetworkConnection on Darwin (macOS, iOS, etc.), comment out the the #if
 #if canImport(Network)
+        connectionSettings.requiresTLS = settings.requiresTLS
         let connection = NWConnection(settings: connectionSettings)
 #else
 		let connection = SocketNetworkConnection(settings: connectionSettings)

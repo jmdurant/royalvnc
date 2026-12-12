@@ -8,13 +8,21 @@ struct ConnectView: View {
     @State private var editing: ServerProfile?
     @State private var savedProfiles: [ServerProfile] = []
 
+    private var nearbyServers: [DiscoveredServer] {
+        browser.servers.filter { server in
+            !savedProfiles.contains {
+                $0.port == server.port && $0.hostname.caseInsensitiveCompare(server.host) == .orderedSame
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 // Nearby Servers (Bonjour)
-                if !browser.servers.isEmpty {
-                    Section("Nearby Servers") {
-                        ForEach(browser.servers) { server in
+                if !nearbyServers.isEmpty {
+                    Section("Nearby Servers · Unencrypted VNC") {
+                        ForEach(nearbyServers) { server in
                             NavigationLink {
                                 SessionView(hostname: server.host, port: server.port)
                             } label: {
@@ -33,8 +41,8 @@ struct ConnectView: View {
                             }
                         }
                     }
-                } else if browser.isSearching {
-                    Section("Nearby Servers") {
+                } else if browser.servers.isEmpty && browser.isSearching {
+                    Section("Nearby Servers · Unencrypted VNC") {
                         HStack {
                             ProgressView()
                             Text("Searching...")
@@ -95,13 +103,15 @@ struct ConnectView: View {
             Section(title) {
                 ForEach(profiles) { profile in
                     NavigationLink {
-                        SessionView(hostname: profile.hostname, port: profile.port)
+                        SessionView(hostname: profile.hostname, port: profile.port, options: profile.options)
                     } label: {
                         HStack {
                             Image(systemName: profile.isFavorite ? "star.fill" : "bookmark.fill")
                                 .foregroundStyle(profile.isFavorite ? Color.orange : Color.blue)
                             VStack(alignment: .leading) {
                                 Text(profile.name)
+                                Text(profile.options.transportLabel + (profile.options.viewOnly ? " · View Only" : ""))
+                                    .font(.caption).foregroundStyle(.secondary)
                                 Text(verbatim: "\(profile.hostname):\(profile.port)")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -142,10 +152,15 @@ struct CreateConnectionView: View {
     let profile: ServerProfile?
     let onSaved: () -> Void
     @State private var isFavorite = false
+    @ObservedObject private var settings = ConnectionSettings.shared
+    @State private var options: SessionOptions
+    @State private var forgotPassword = false
+    @State private var deletionFailed = false
     @State private var conflict = false
 
     init(profile: ServerProfile? = nil, onSaved: @escaping () -> Void) {
         self.profile = profile
+        _options = State(initialValue: profile?.options ?? SessionOptions())
         self.onSaved = onSaved
         _name = State(initialValue: profile?.name ?? "")
         _hostname = State(initialValue: profile?.hostname ?? "")
@@ -178,6 +193,40 @@ struct CreateConnectionView: View {
 
             Toggle("Favorite", isOn: $isFavorite)
 
+            Section {
+                Toggle("Require Direct TLS", isOn: $options.requiresTLS)
+            } footer: {
+                Text(options.requiresTLS
+                     ? "Requires a server or proxy that starts TLS before VNC and presents a trusted certificate for this host. No fallback to plain VNC."
+                     : "VNC traffic is unencrypted. Use a trusted network or VPN.")
+            }
+
+            Section {
+                Toggle("View Only", isOn: $options.viewOnly)
+                if !options.viewOnly && settings.isClipboardRedirectionEnabled {
+                    Toggle("Sync Text Clipboard", isOn: $options.clipboard)
+                }
+            } footer: {
+                if options.viewOnly {
+                    Text("Keyboard, pointer and clipboard sharing are disabled. You can still zoom and pan.")
+                } else if !settings.isClipboardRedirectionEnabled {
+                    Text("To share text with this server, allow clipboard sync in Settings first.")
+                } else {
+                    Text("Sync shares clipboard text in both directions, including text already copied when you connect.")
+                }
+            }
+
+            if let profile {
+                Button(forgotPassword ? "Password Forgotten" : "Forget Saved Password", role: .destructive) {
+                    forgotPassword = CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
+                    deletionFailed = !forgotPassword
+                }
+                .disabled(forgotPassword)
+                if deletionFailed {
+                    Text("Couldn’t remove the saved password. Try again.").foregroundStyle(.red)
+                }
+            }
+
             if profile == nil {
                 Section("Authentication") {
                     TextField("Username", text: $username)
@@ -197,7 +246,7 @@ struct CreateConnectionView: View {
                     if profile == nil {
                         Button("Connect") {
                             if !username.isEmpty || !password.isEmpty {
-                                CredentialStore.stage(host: host, port: portValue, username: username, password: password)
+                                CredentialStore.stage(host: host, port: portValue, username: username, password: password, requiresTLS: options.requiresTLS)
                             }
                             navigateToSession = true
                         }
@@ -216,7 +265,7 @@ struct CreateConnectionView: View {
         }
         .navigationDestination(isPresented: $navigateToSession) {
             if let portNumber {
-                SessionView(hostname: host, port: portNumber)
+                SessionView(hostname: host, port: portNumber, options: options)
             }
         }
     }
@@ -224,16 +273,17 @@ struct CreateConnectionView: View {
     private func saveProfile(_ portValue: UInt16) {
         var updated = ServerProfile(name: name.isEmpty ? host : name, hostname: host, port: portValue)
         updated.isFavorite = isFavorite
+        updated.options = options
         guard let profiles = ProfileStore.replacing(profile, with: updated, in: ProfileStore.loadAll()) else {
             conflict = true
             return
         }
         ProfileStore.saveAll(profiles)
-        if let profile, profile.hostname != host || profile.port != portValue {
-            CredentialStore.delete(host: profile.hostname, port: profile.port)
+        if let profile, profile.hostname != host || profile.port != portValue || profile.options.requiresTLS != options.requiresTLS {
+            CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
         }
         if !username.isEmpty || !password.isEmpty {
-            CredentialStore.stage(host: host, port: portValue, username: username, password: password)
+            CredentialStore.stage(host: host, port: portValue, username: username, password: password, requiresTLS: options.requiresTLS)
         }
         onSaved()
         dismiss()

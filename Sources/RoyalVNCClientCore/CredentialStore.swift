@@ -4,12 +4,22 @@ import Security
 
 public enum CredentialStore {
     // Profile editors may stage credentials, but only a successful session saves them.
-    private static var staged: [String: StoredCredential] = [:]
+    private struct Endpoint: Hashable {
+        let host: String
+        let port: UInt16
+        let requiresTLS: Bool
+    }
+    private static var staged: [Endpoint: StoredCredential] = [:]
     private static let lock = NSLock()
 
     private static func account(host: String, port: UInt16) -> String { "\(host):\(port)" }
 
-    private static func query(host: String, port: UInt16) -> [String: Any] {
+    private static func query(host: String, port: UInt16, requiresTLS: Bool) -> [String: Any] {
+        if requiresTLS {
+            return [kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: "com.royalapps.royalvnc.directTLS",
+                    kSecAttrAccount as String: account(host: host, port: port)]
+        }
         #if os(iOS)
         // Keep existing iOS keychain addresses so upgrades retain saved passwords.
         return [kSecClass as String: kSecClassGenericPassword,
@@ -22,15 +32,15 @@ public enum CredentialStore {
         #endif
     }
 
-    public static func stage(host: String, port: UInt16, username: String, password: String) {
+    public static func stage(host: String, port: UInt16, username: String, password: String, requiresTLS: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
-        staged[account(host: host, port: port)] = StoredCredential(username: username, password: password)
+        staged[Endpoint(host: host, port: port, requiresTLS: requiresTLS)] = StoredCredential(username: username, password: password)
     }
 
-    public static func save(host: String, port: UInt16, username: String, password: String) {
+    public static func save(host: String, port: UInt16, username: String, password: String, requiresTLS: Bool = false) {
         guard let data = try? CredentialCodec.encode(StoredCredential(username: username, password: password)) else { return }
-        let key = query(host: host, port: port)
+        let key = query(host: host, port: port, requiresTLS: requiresTLS)
         let status = SecItemUpdate(key as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var insert = key
@@ -39,17 +49,17 @@ public enum CredentialStore {
             SecItemAdd(insert as CFDictionary, nil)
         }
         lock.lock()
-        staged.removeValue(forKey: account(host: host, port: port))
+        staged.removeValue(forKey: Endpoint(host: host, port: port, requiresTLS: requiresTLS))
         lock.unlock()
     }
 
-    public static func load(host: String, port: UInt16) -> StoredCredential? {
+    public static func load(host: String, port: UInt16, requiresTLS: Bool = false) -> StoredCredential? {
         lock.lock()
-        let pending = staged[account(host: host, port: port)]
+        let pending = staged[Endpoint(host: host, port: port, requiresTLS: requiresTLS)]
         lock.unlock()
         if let pending { return pending }
 
-        var key = query(host: host, port: port)
+        var key = query(host: host, port: port, requiresTLS: requiresTLS)
         key[kSecReturnData as String] = true
         key[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
@@ -59,11 +69,13 @@ public enum CredentialStore {
         return CredentialCodec.decode(data)
     }
 
-    public static func delete(host: String, port: UInt16) {
+    @discardableResult
+    public static func delete(host: String, port: UInt16, requiresTLS: Bool = false) -> Bool {
         lock.lock()
-        staged.removeValue(forKey: account(host: host, port: port))
+        staged.removeValue(forKey: Endpoint(host: host, port: port, requiresTLS: requiresTLS))
         lock.unlock()
-        SecItemDelete(query(host: host, port: port) as CFDictionary)
+        let status = SecItemDelete(query(host: host, port: port, requiresTLS: requiresTLS) as CFDictionary)
+        return status == errSecSuccess || status == errSecItemNotFound
     }
 }
 #endif

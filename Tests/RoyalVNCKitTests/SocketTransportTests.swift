@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(Network)
+import Network
+#endif
 import Foundation
 import Dispatch
 @testable import RoyalVNCKit
@@ -12,6 +15,34 @@ import Android
 
 #if !os(Windows)
 final class SocketTransportTests: XCTestCase {
+#if canImport(Network)
+    func testDirectTLSRejectsPlainRFB() async throws {
+        let server = try LoopbackServer()
+        let hello = expectation(description: "Client starts with TLS")
+        let rejected = expectation(description: "Plain VNC rejected")
+        server.accept { client in
+            var header = [UInt8](repeating: 0, count: 5)
+            guard recv(client, &header, 5, MSG_WAITALL) == 5 else { return }
+            XCTAssertEqual(header.prefix(2), [0x16, 0x03])
+            hello.fulfill()
+            let banner = Array("RFB 003.008\n".utf8)
+            _ = send(client, banner, banner.count, 0)
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while recv(client, &buffer, buffer.count, 0) > 0 {}
+        }
+        let connection = NWConnection(settings: .init(connectionTimeout: 2, host: "127.0.0.1",
+                                                       port: server.port, requiresTLS: true))
+        defer { connection.cancel() }
+        connection.setStatusUpdateHandler { state in
+            if case .ready = state { XCTFail("Unexpected plaintext fallback") }
+            if case .failed = state { rejected.fulfill() }
+            if case .waiting = state { rejected.fulfill() }
+        }
+        connection.start(queue: DispatchQueue(label: "TLS.status"))
+        await fulfillment(of: [hello, rejected], timeout: 5)
+    }
+#endif
+
     func testCallbacksRemainOrderedOnConcurrentTargetQueue() async throws {
         let server = try LoopbackServer()
         let release = DispatchSemaphore(value: 0)

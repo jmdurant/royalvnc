@@ -1,11 +1,22 @@
 import Foundation
 
+public struct SessionOptions: Codable, Hashable {
+    public var requiresTLS = false
+    public var viewOnly = false
+    public var clipboard = false
+    public init() {}
+
+    public var allowsClipboard: Bool { clipboard && !viewOnly }
+    public var transportLabel: String { requiresTLS ? "Direct TLS" : "Unencrypted VNC" }
+}
+
 public struct ServerProfile: Identifiable, Codable, Hashable {
     public var id: String
     public var name: String
     public var hostname: String
     public var port: UInt16
     public var isFavorite = false
+    public var options = SessionOptions()
 
     public init(name: String, hostname: String, port: UInt16) {
         #if os(iOS)
@@ -18,10 +29,11 @@ public struct ServerProfile: Identifiable, Codable, Hashable {
         self.port = port
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, hostname, port, isFavorite }
+    private enum CodingKeys: String, CodingKey { case id, name, hostname, port, isFavorite, options }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        options = try values.decodeIfPresent(SessionOptions.self, forKey: .options) ?? SessionOptions()
         isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         name = try values.decode(String.self, forKey: .name)
         hostname = try values.decode(String.self, forKey: .hostname)
@@ -80,7 +92,7 @@ public enum ProfileStore {
     public static func delete(_ profile: ServerProfile) {
         saveAll(loadAll().filter { $0.id != profile.id })
         #if canImport(Security)
-        CredentialStore.delete(host: profile.hostname, port: profile.port)
+        CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
         #endif
     }
 

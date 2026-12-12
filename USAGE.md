@@ -1,7 +1,7 @@
 # Usage
 
 ## Building a headless client
-- Create an instance of `VNCConnection.Settings` by providing the configuration parameters for your target host. This is an immutable type, so all properties must be set in the initializer and cannot be changed later.
+- Create an instance of `VNCConnection.Settings` by providing the configuration parameters for your target host.
     - If you don't want to customize the order and enabled state of `frameEncodings`, use `[VNCFrameEncodingType].default`.
     - For debugging purposes you may set `isDebugLoggingEnabled` to `true`. Note that this will impact performance noticeably and should only be enabled for debugging purposes.
 ```swift
@@ -18,6 +18,7 @@ let settings = VNCConnection.Settings(
     frameEncodings: .default
 )
 ```
+- On Apple platforms, set `settings.requiresTLS = true` before constructing the connection if the endpoint expects TLS from the first byte. The client uses Network.framework's default trust evaluation and never retries in plain text. Ordinary RFB and servers that only offer VeNCrypt during RFB negotiation require different configuration.
 - Create an instance of `VNCConnection` by providing the settings you created in the previous step in the initializer. Make sure to keep a strong reference to the connection!
 ```swift
 let connection = VNCConnection(settings: settings)

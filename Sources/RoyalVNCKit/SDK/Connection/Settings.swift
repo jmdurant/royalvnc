@@ -24,6 +24,11 @@ public extension VNCConnection {
 #endif
 		public let port: UInt16
 
+#if canImport(Network)
+        /// Negotiate direct TLS before RFB. Set before creating the connection.
+        public var requiresTLS = false
+#endif
+
 #if canImport(ObjectiveC)
 		@objc
 #endif

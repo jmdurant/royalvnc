@@ -2,6 +2,30 @@ import XCTest
 @testable import RoyalVNCClientCore
 
 final class CredentialTests: XCTestCase {
+    func testSessionOptionsRoundTripAndViewOnlyOverridesClipboard() throws {
+        var profile = ServerProfile(name: "Test", hostname: "localhost", port: 5900)
+        profile.options.requiresTLS = true
+        profile.options.clipboard = true
+        XCTAssertTrue(profile.options.allowsClipboard)
+        profile.options.viewOnly = true
+        let decoded = try JSONDecoder().decode(ServerProfile.self, from: JSONEncoder().encode(profile))
+        XCTAssertEqual(decoded, profile)
+        XCTAssertFalse(decoded.options.allowsClipboard)
+    }
+
+#if canImport(Security)
+    func testStagedCredentialsStayWithTheirTransport() {
+        let host = UUID().uuidString
+        CredentialStore.stage(host: host, port: 5900, username: "", password: "plain")
+        CredentialStore.stage(host: host, port: 5900, username: "", password: "secure", requiresTLS: true)
+        defer { CredentialStore.delete(host: host, port: 5900, requiresTLS: true) }
+        XCTAssertEqual(CredentialStore.load(host: host, port: 5900)?.password, "plain")
+        CredentialStore.delete(host: host, port: 5900)
+        XCTAssertNil(CredentialStore.load(host: host, port: 5900))
+        XCTAssertEqual(CredentialStore.load(host: host, port: 5900, requiresTLS: true)?.password, "secure")
+    }
+#endif
+
     func testJSONPreservesEmptyFieldsAndNewlines() throws {
         for credential in [
             StoredCredential(username: "", password: "secret"),
@@ -60,6 +84,7 @@ final class CredentialTests: XCTestCase {
         let oldIOS = Data(#"{"name":"Mac","hostname":"mac.local","port":5900}"#.utf8)
         let ios = try JSONDecoder().decode(ServerProfile.self, from: oldIOS)
         XCTAssertFalse(ios.isFavorite)
+        XCTAssertEqual(ios.options, SessionOptions())
         var favorite = ios
         favorite.isFavorite = true
         favorite.name = "Office"

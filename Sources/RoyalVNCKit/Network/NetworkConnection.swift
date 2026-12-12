@@ -35,6 +35,9 @@ struct NetworkConnectionSettings {
 
     let host: String
     let port: UInt16
+#if canImport(Network)
+    var requiresTLS = false
+#endif
 }
 
 protocol NetworkConnection: NetworkConnectionReading, NetworkConnectionWriting {

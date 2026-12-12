@@ -25,6 +25,17 @@ final class RemoteInputTests: XCTestCase {
         XCTAssertNil(queue.dequeue())
     }
 
+    func testViewOnlyDropsInput() {
+        let connection = VNCConnection(settings: .init(isDebugLoggingEnabled: false, hostname: "localhost", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false, inputMode: .none,
+            isClipboardRedirectionEnabled: false, colorDepth: .depth24Bit, frameEncodings: .default))
+        connection.keyDown(.tab)
+        connection.mouseButtonDown(.left, x: 0, y: 0)
+        connection.mouseMove(x: 0, y: 0)
+        connection.mouseWheel(.up, x: 0, y: 0, steps: 2)
+        XCTAssertNil(connection.clientToServerMessageQueue.dequeue())
+    }
+
     func testPortRange() {
         for value in ["", "0", "-1", "65536", "5,900", "+80", "5900x"] {
             XCTAssertNil(RemoteInput.port(value))

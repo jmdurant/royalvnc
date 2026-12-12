@@ -14,6 +14,13 @@ It depends on [CryptoSwift](https://github.com/krzyzanowskim/CryptoSwift), [zlib
 - Apple Remote Desktop
 - UltraVNC MS-Logon II
 
+### DesktopOnDemand on iOS
+
+- Profiles default to plain VNC, including profiles saved before Build 24. Choose **Require Direct TLS** for a server or proxy that accepts TLS before the RFB handshake. Enter the hostname covered by its trusted certificate and the TLS listener port. This mode does not negotiate VeNCrypt. With a proxy, TLS ends at the proxy.
+- Changing the host, port or TLS setting removes the previous saved password. Use **Edit Profile → Forget Saved Password** to remove it independently.
+- To sync text, allow clipboard sync in Settings and enable it for the profile. Existing profiles start with sync off. The current clipboard may be sent on connection.
+- **View Only** blocks keyboard, pointer and clipboard sharing while retaining local zoom and pan.
+
 ### Encodings
 - Tight
 - Zlib
