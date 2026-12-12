@@ -3,25 +3,12 @@ import RoyalVNCClientCore
 import SwiftUI
 
 struct ConnectView: View {
-#if targetEnvironment(simulator)
     @StateObject private var browser = BonjourBrowser()
     @State private var savedProfiles: [ServerProfile] = []
-#endif
 
     var body: some View {
         NavigationStack {
             List {
-                NavigationLink {
-                    SessionView(hostname: nil, port: 0)
-                } label: {
-                    Label("Practice", systemImage: "hand.tap.fill").foregroundStyle(.cyan)
-                }
-                NavigationLink {
-                    ControlsInfoView()
-                } label: {
-                    Label("Controls", systemImage: "digitalcrown.arrow.clockwise")
-                }
-#if targetEnvironment(simulator)
                 NavigationLink {
                     CreateConnectionView(onSaved: reloadProfiles)
                 } label: {
@@ -46,29 +33,30 @@ struct ConnectView: View {
                     }
                 }
                 NavigationLink {
+                    SessionView(hostname: nil, port: 0)
+                } label: {
+                    Label("Practice", systemImage: "hand.tap.fill").foregroundStyle(.cyan)
+                }
+                NavigationLink {
+                    ControlsInfoView()
+                } label: {
+                    Label("Controls", systemImage: "digitalcrown.arrow.clockwise")
+                }
+                NavigationLink {
                     SettingsView()
                 } label: {
                     Label("Settings", systemImage: "gearshape")
                 }
-#else
-                Section("Offline practice") {
-                    Text("Try the controls here. For live VNC sessions, use DesktopOnDemand on iPhone or iPad.")
-                        .font(.caption)
-                }
-#endif
             }
             .navigationTitle("Desktop")
-#if targetEnvironment(simulator)
             .onAppear {
                 browser.startBrowsing()
                 reloadProfiles()
             }
             .onDisappear { browser.stopBrowsing() }
-#endif
         }
     }
 
-#if targetEnvironment(simulator)
     private func serverLink(_ name: String, host: String, port: UInt16, options: SessionOptions) -> some View {
         NavigationLink {
             SessionView(hostname: host, port: port, options: options)
@@ -85,6 +73,5 @@ struct ConnectView: View {
     private func reloadProfiles() {
         savedProfiles = ProfileStore.loadAll()
     }
-#endif
 }
 #endif

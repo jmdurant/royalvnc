@@ -170,6 +170,18 @@ Run `swift test` on macOS for the negotiation, loopback, migration and credentia
 
 ## Watch controls regression test
 
-Generate the project with `xcodegen generate --spec WatchApp/project.yml`. In the RoyalVNCWatch scheme, run WatchControlsTests on a 40 mm SE and a 49 mm Ultra simulator. The test uses an offline desktop and needs no VNC server. It checks mode switching, single and double click, right click, Crown scrolling, zoom and Fit Screen.
+Generate the project with `xcodegen generate --spec WatchApp/project.yml`. In the RoyalVNCWatch scheme, run WatchControlsTests on a 40 mm SE and a 49 mm Ultra simulator. The normal launch test opens New Server and verifies the hostname field. The practice test uses an offline desktop and needs no VNC server. It checks mode switching, single and double click, right click, Crown scrolling, zoom and Fit Screen.
 
 For manual checks, start Practice from the home screen. Verify that upward pans keep the menu closed and that a tap in the black margin sends no click. Use Keyboard to edit a multiword draft and tap Send once. In practice, the feedback shows the character count. On a device, confirm Crown focus returns after closing the menu, the desktop hides when the wrist lowers and End Practice returns to the home screen.
+
+### Standalone Watch device build
+
+Run these checks from the repository root before distributing the Watch app. The release check inspects each architecture of the unstripped device build for server navigation that simulator tests alone cannot verify.
+
+```sh
+xcodegen generate --spec WatchApp/project.yml
+xcodebuild -project WatchApp/RoyalVNCWatch.xcodeproj -scheme RoyalVNCWatch -configuration Release -destination 'generic/platform=watchOS' -derivedDataPath .build/watch-device CODE_SIGNING_ALLOWED=NO build
+python3 scripts/check-watch-release.py .build/watch-device/Build/Products/Release-watchos/RoyalVNC.app
+```
+
+On a physical Watch, verify New Server, saved profiles, discovery and a live desktop session with a test server. Record the watchOS version and network conditions.

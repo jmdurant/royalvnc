@@ -1,6 +1,15 @@
 import XCTest
 
 final class WatchControlsTests: XCTestCase {
+    @MainActor func testNewServerFromNormalLaunch() {
+        let app = XCUIApplication()
+        app.launch()
+        let newServer = app.buttons["New Server"]
+        XCTAssertTrue(newServer.waitForExistence(timeout: 10))
+        newServer.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["watch.server.hostname"].waitForExistence(timeout: 5))
+    }
+
     @MainActor func testPointerAndPan() {
         let app = XCUIApplication()
         app.launchArguments = ["-practice"]

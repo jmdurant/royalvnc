@@ -24,6 +24,7 @@ struct CreateConnectionView: View {
                 TextField("Display Name", text: $name)
 
                 TextField("Hostname", text: $hostname)
+                    .accessibilityIdentifier("watch.server.hostname")
                     .textInputAutocapitalization(.never)
                     .disableAutocorrection(true)
 

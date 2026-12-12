@@ -28,7 +28,7 @@ The client handles RFB 3.3 server-selected security types (None or VNC Password)
 
 Open **Practice**, tap **Pan**, then select **Pointer**. Tap to click, double-tap to double-click, hold to right-click, drag to move and turn the Digital Crown to scroll. Return to Pan for local zoom and navigation. **Fit Screen** resets the viewport. Type or dictate a draft in Keyboard and tap Send to submit the whole draft.
 
-The standalone Watch target is separate from the iOS TestFlight app. Physical watches offer offline practice and controls help. Direct TCP and Bonjour are simulator-only here because [watchOS restricts low-level networking](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos). Live remote control on a Watch would require a companion or a supported relay.
+The standalone Watch target is separate from the iOS TestFlight app. On both device and simulator, choose **New Server**, a saved profile or a nearby server to connect directly. Practice is optional and stays offline. Verify connectivity on a physical Watch because [watchOS restricts low-level networking](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos) and simulator behavior can differ.
 
 ### Encodings
 - Tight
@@ -70,7 +70,7 @@ The SDK and demo apps have different deployment targets. These are development/d
 | macOS | 11 | Swift and C command-line demos; AppKit framebuffer view |
 | iOS / iPadOS | 15 | SwiftUI app in `iOSApp`, minimum 16 |
 | tvOS | 15 | SwiftUI app in `TVApp`, minimum 16 |
-| watchOS | 10 | Offline practice on device, direct VNC in Simulator |
+| watchOS | 10 | Standalone VNC client with optional offline practice |
 | Android / Android TV | API 29 | Compose app and Kotlin bindings; native artifacts currently `arm64-v8a` only |
 | Linux / Windows | Swift toolchain supported OS | Native SDK, command-line demos and .NET bindings |
 | Mac Catalyst / visionOS | 15 / 1 | Package platform declarations; no dedicated app or CI launch coverage |
