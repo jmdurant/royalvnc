@@ -51,6 +51,7 @@ struct SessionView: View {
                     if let image = session.currentFrame {
                         desktop(CGSize(width: image.width, height: image.height)) {
                             Image(image, scale: 1, label: Text("Remote desktop")).resizable()
+                                .accessibilityIdentifier("watch.remote.frame")
                         }
                     } else if practice {
                         desktop(CGSize(width: 320, height: 200)) { practiceDesktop }

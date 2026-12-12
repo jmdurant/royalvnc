@@ -15,6 +15,17 @@ struct CreateConnectionView: View {
     @State private var password = ""
     @State private var navigateToSession = false
 
+    init(onSaved: @escaping () -> Void) {
+        self.onSaved = onSaved
+#if DEBUG && targetEnvironment(simulator)
+        if let value = ProcessInfo.processInfo.environment["WATCH_TEST_LOOPBACK_PORT"],
+           let testPort = RemoteInput.port(value) {
+            _hostname = State(initialValue: "127.0.0.1")
+            _port = State(initialValue: String(testPort))
+        }
+#endif
+    }
+
     private var host: String { hostname.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var portNumber: UInt16? { RemoteInput.port(port) }
 
