@@ -74,6 +74,8 @@ open class ClientSession: ObservableObject {
         request.resolve(sdkCredential(credential))
     }
 
+    public var hasPendingCredentialRequest: Bool { credentialRequest != nil }
+
     public func cancelAuthentication() {
         // The sheet also calls this after submitting and dismissing normally.
         guard credentialRequest != nil else { return }

@@ -23,7 +23,7 @@ struct ConnectView: View {
                                 VStack(alignment: .leading) {
                                     Text(server.name)
                                         .font(.body)
-                                    Text("\(server.host):\(server.port)")
+                                    Text(verbatim: "\(server.host):\(server.port)")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -54,7 +54,7 @@ struct ConnectView: View {
                                 VStack(alignment: .leading) {
                                     Text(profile.name)
                                         .font(.body)
-                                    Text("\(profile.hostname):\(profile.port)")
+                                    Text(verbatim: "\(profile.hostname):\(profile.port)")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }

@@ -24,7 +24,7 @@ struct ConnectView: View {
                                     VStack(alignment: .leading) {
                                         Text(server.name)
                                             .font(.body)
-                                        Text("\(server.host):\(server.port)")
+                                        Text(verbatim: "\(server.host):\(server.port)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -56,7 +56,7 @@ struct ConnectView: View {
                                     VStack(alignment: .leading) {
                                         Text(profile.name)
                                             .font(.body)
-                                        Text("\(profile.hostname):\(profile.port)")
+                                        Text(verbatim: "\(profile.hostname):\(profile.port)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -121,7 +121,7 @@ struct CreateConnectionView: View {
     @State private var password = ""
     @State private var navigateToSession = false
 
-    private var portValue: UInt16 { UInt16(port) ?? 5900 }
+    private var portNumber: UInt16? { RemoteInput.port(port) }
 
     var body: some View {
         Form {
@@ -142,29 +142,34 @@ struct CreateConnectionView: View {
                 SecureField("Password", text: $password)
             }
 
-            Section {
-                Button("Save Profile") {
-                    saveProfile()
-                }
-                .disabled(hostname.isEmpty)
-
-                NavigationLink(isActive: $navigateToSession) {
-                    SessionView(hostname: hostname, port: portValue)
-                } label: {
-                    Text("Connect")
-                }
-                .disabled(hostname.isEmpty)
-                .simultaneousGesture(TapGesture().onEnded {
-                    if !username.isEmpty || !password.isEmpty {
-                        CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+            if let portValue = portNumber {
+                Section {
+                    Button("Save Profile") {
+                        saveProfile(portValue)
                     }
-                })
+                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("Connect") {
+                        if !username.isEmpty || !password.isEmpty {
+                            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                        }
+                        navigateToSession = true
+                    }
+                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } else {
+                Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
             }
         }
         .navigationTitle("New Connection")
+        .navigationDestination(isPresented: $navigateToSession) {
+            if let portNumber {
+                SessionView(hostname: hostname, port: portNumber)
+            }
+        }
     }
 
-    private func saveProfile() {
+    private func saveProfile(_ portValue: UInt16) {
         let profile = ServerProfile(
             name: name.isEmpty ? hostname : name,
             hostname: hostname,

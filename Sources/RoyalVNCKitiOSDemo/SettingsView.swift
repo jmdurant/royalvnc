@@ -32,7 +32,6 @@ struct SettingsView: View {
 
             Section("Connection") {
                 Toggle("Shared Session", isOn: $settings.isShared)
-                Toggle("Server Scaling", isOn: $settings.isScalingEnabled)
                 Toggle("Clipboard Sync", isOn: $settings.isClipboardRedirectionEnabled)
             }
 

@@ -3,6 +3,8 @@
   <PropertyGroup Condition="!$([MSBuild]::IsOSPlatform('Windows'))">
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Library</OutputType>
+    <!-- WPF code-behind requires WindowsDesktop, even when targeting a library. -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
 
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">

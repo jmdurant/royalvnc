@@ -96,7 +96,14 @@ def main():
     try:
         if booted_here:
             run('xcrun', 'simctl', 'boot', udid)
-        run('xcrun', 'simctl', 'bootstatus', udid, '-b', timeout=300)
+        try:
+            run('xcrun', 'simctl', 'bootstatus', udid, '-b', timeout=300)
+        except subprocess.TimeoutExpired:
+            if not booted_here:
+                raise
+            print('Simulator boot timed out. Restarting once.', flush=True)
+            run('xcrun', 'simctl', 'shutdown', udid, timeout=60)
+            run('xcrun', 'simctl', 'bootstatus', udid, '-b', timeout=300)
         run('xcrun', 'simctl', 'install', udid, str(app), timeout=180)
         launch = run('xcrun', 'simctl', 'launch', '--terminate-running-process', udid, bundle_id, capture_output=True, timeout=90)
         print(launch.stdout, end='', flush=True)

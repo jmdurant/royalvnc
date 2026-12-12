@@ -25,7 +25,9 @@ struct SessionView: View {
     // Cursor position (normalized 0-1)
     @State private var cursorX: CGFloat = 0.5
     @State private var cursorY: CGFloat = 0.5
-    @State private var lastMousePosition: (x: UInt16, y: UInt16) = (0, 0)
+    private func cursorPoint(_ size: CGSize) -> (x: UInt16, y: UInt16) {
+        (RemoteInput.pixel(cursorX, extent: size.width), RemoteInput.pixel(cursorY, extent: size.height))
+    }
 
     // Input mode
     @State private var inputMode: InputMode = .direct
@@ -41,7 +43,7 @@ struct SessionView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                if let cgImage = session.currentFrame {
+                if session.status == .connected, let cgImage = session.currentFrame {
                     let frameSize = CGSize(width: cgImage.width, height: cgImage.height)
 
                     Image(cgImage, scale: 1.0, label: Text("VNC"))
@@ -72,10 +74,21 @@ struct SessionView: View {
                     }
                 }
 
-                if session.status == .connecting {
-                    ProgressView("Connecting...")
-                        .font(.title2)
-                        .foregroundStyle(.white)
+                if session.status != .connected && session.errorMessage == nil {
+                    VStack(spacing: 16) {
+                        if session.status == .disconnected && session.connection == nil {
+                            Text("Disconnected")
+                            Button("Back") { dismiss() }
+                        } else {
+                            ProgressView("Connecting…")
+                            Button("Cancel") {
+                                session.disconnect()
+                                dismiss()
+                            }
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .buttonStyle(.bordered)
                 }
 
                 if let error = session.errorMessage {
@@ -123,7 +136,10 @@ struct SessionView: View {
         .navigationBarHidden(true)
         .statusBarHidden(true)
         .sheet(isPresented: $session.showingCredentialPrompt, onDismiss: {
-            session.cancelAuthentication()
+            if session.hasPendingCredentialRequest {
+                session.cancelAuthentication()
+                dismiss()
+            }
         }) {
             CredentialPromptView(session: session)
         }
@@ -136,9 +152,18 @@ struct SessionView: View {
         }
         .onAppear {
             session.connect(hostname: hostname, port: port)
-            scheduleToolbarHide()
+        }
+        .onChange(of: session.status) { state in
+            if state == .connected {
+                showingToolbar = true
+                scheduleToolbarHide()
+            } else {
+                showingActions = false
+                showingKeyboard = false
+            }
         }
         .onDisappear {
+            toolbarAutoHideTask?.cancel()
             session.disconnect()
         }
     }
@@ -312,12 +337,8 @@ struct SessionView: View {
                     cursorX = max(0, min(1, cursorX + delta.width / (displayWidth * zoomScale)))
                     cursorY = max(0, min(1, cursorY + delta.height / (displayHeight * zoomScale)))
 
-                    if let framebuffer = session.connection?.framebuffer {
-                        let vncX = UInt16(cursorX * CGFloat(framebuffer.size.width))
-                        let vncY = UInt16(cursorY * CGFloat(framebuffer.size.height))
-                        lastMousePosition = (vncX, vncY)
-                        session.connection?.mouseMove(x: vncX, y: vncY)
-                    }
+                    let point = cursorPoint(frameSize)
+                    session.connection?.mouseMove(x: point.x, y: point.y)
                 }
             }
             .onEnded { _ in
@@ -330,7 +351,7 @@ struct SessionView: View {
         SpatialTapGesture(count: 2)
             .onEnded { value in
                 if inputMode == .trackpad {
-                    // Double click at cursor position
+                    let lastMousePosition = cursorPoint(frameSize)
                     session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
                     session.connection?.mouseButtonUp(.left, x: lastMousePosition.x, y: lastMousePosition.y)
                     session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
@@ -359,13 +380,12 @@ struct SessionView: View {
                 if inputMode == .direct {
                     // Click at tap location
                     let vncPoint = viewToVNC(point: value.location, viewSize: geometry.size, frameSize: frameSize)
-                    lastMousePosition = vncPoint
                     cursorX = CGFloat(vncPoint.x) / frameSize.width
                     cursorY = CGFloat(vncPoint.y) / frameSize.height
                     session.connection?.mouseButtonDown(.left, x: vncPoint.x, y: vncPoint.y)
                     session.connection?.mouseButtonUp(.left, x: vncPoint.x, y: vncPoint.y)
                 } else {
-                    // Click at cursor position (trackpad mode)
+                    let lastMousePosition = cursorPoint(frameSize)
                     session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
                     session.connection?.mouseButtonUp(.left, x: lastMousePosition.x, y: lastMousePosition.y)
                 }
@@ -380,10 +400,12 @@ struct SessionView: View {
                 if case let .second(_, tap) = value, let tap = tap {
                     if inputMode == .direct {
                         let vncPoint = viewToVNC(point: tap.location, viewSize: geometry.size, frameSize: frameSize)
-                        lastMousePosition = vncPoint
+                        cursorX = CGFloat(vncPoint.x) / frameSize.width
+                        cursorY = CGFloat(vncPoint.y) / frameSize.height
                         session.connection?.mouseButtonDown(.right, x: vncPoint.x, y: vncPoint.y)
                         session.connection?.mouseButtonUp(.right, x: vncPoint.x, y: vncPoint.y)
                     } else {
+                        let lastMousePosition = cursorPoint(frameSize)
                         session.connection?.mouseButtonDown(.right, x: lastMousePosition.x, y: lastMousePosition.y)
                         session.connection?.mouseButtonUp(.right, x: lastMousePosition.x, y: lastMousePosition.y)
                     }
@@ -421,8 +443,8 @@ struct SessionView: View {
         let clampedY = max(0, min(1, normalizedY))
 
         return (
-            UInt16(clampedX * frameSize.width),
-            UInt16(clampedY * frameSize.height)
+            RemoteInput.pixel(clampedX, extent: frameSize.width),
+            RemoteInput.pixel(clampedY, extent: frameSize.height)
         )
     }
 
@@ -548,15 +570,15 @@ struct KeyboardInputView: View {
                         previousText = newValue
                     }
                     .onSubmit {
-                        sendKey(.return)
+                        sendSpecialKey(.return)
                     }
 
                 HStack(spacing: 12) {
-                    Button("Esc") { sendKey(.escape) }
+                    Button("Esc") { sendSpecialKey(.escape) }
                         .buttonStyle(.bordered)
-                    Button("Tab") { sendKey(.tab) }
+                    Button("Tab") { sendSpecialKey(.tab) }
                         .buttonStyle(.bordered)
-                    Button("Del") { sendKey(.delete) }
+                    Button("Del") { sendSpecialKey(.delete) }
                         .buttonStyle(.bordered)
                 }
             }
@@ -572,21 +594,14 @@ struct KeyboardInputView: View {
     }
 
     private func handleTextChange(from old: String, to new: String) {
-        if new.count < old.count {
-            let deletions = old.count - new.count
-            for _ in 0..<deletions {
-                sendKey(.delete)
-            }
-        } else if new.count > old.count {
-            let addedChars = new.suffix(new.count - old.count)
-            for char in addedChars {
-                let keyCodes = VNCKeyCode.withCharacter(char)
-                for keyCode in keyCodes {
-                    session.connection?.keyDown(keyCode)
-                    session.connection?.keyUp(keyCode)
-                }
-            }
-        }
+        RemoteInput.edit(from: old, to: new).forEach(sendKey)
+    }
+
+    private func sendSpecialKey(_ key: VNCKeyCode) {
+        // Do not diff across a change of field or remote line.
+        previousText = ""
+        text = ""
+        sendKey(key)
     }
 
     private func sendKey(_ key: VNCKeyCode) {

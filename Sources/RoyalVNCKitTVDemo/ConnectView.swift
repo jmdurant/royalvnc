@@ -27,7 +27,7 @@ struct ConnectView: View {
                                     VStack(alignment: .leading) {
                                         Text(server.name)
                                             .font(.headline)
-                                        Text("\(server.host):\(server.port)")
+                                        Text(verbatim: "\(server.host):\(server.port)")
                                             .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
@@ -59,7 +59,7 @@ struct ConnectView: View {
                                     VStack(alignment: .leading) {
                                         Text(profile.name)
                                             .font(.headline)
-                                        Text("\(profile.hostname):\(profile.port)")
+                                        Text(verbatim: "\(profile.hostname):\(profile.port)")
                                             .font(.caption)
                                             .foregroundColor(.secondary)
                                     }
@@ -138,7 +138,7 @@ struct CreateConnectionView: View {
     @State private var username = ""
     @State private var password = ""
 
-    private var portValue: UInt16 { UInt16(port) ?? 5900 }
+    private var portNumber: UInt16? { RemoteInput.port(port) }
 
     var body: some View {
         NavigationView {
@@ -154,29 +154,33 @@ struct CreateConnectionView: View {
                     SecureField("Password", text: $password)
                 }
 
-                Section {
-                    Button("Save Profile") {
-                        let profile = ServerProfile(
-                            name: name.isEmpty ? hostname : name,
-                            hostname: hostname,
-                            port: portValue
-                        )
-                        ProfileStore.add(profile)
-                        if !username.isEmpty || !password.isEmpty {
-                            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                if let portValue = portNumber {
+                    Section {
+                        Button("Save Profile") {
+                            let profile = ServerProfile(
+                                name: name.isEmpty ? hostname : name,
+                                hostname: hostname,
+                                port: portValue
+                            )
+                            ProfileStore.add(profile)
+                            if !username.isEmpty || !password.isEmpty {
+                                CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                            }
+                            onSaved()
+                            dismiss()
                         }
-                        onSaved()
-                        dismiss()
-                    }
-                    .disabled(hostname.isEmpty)
+                        .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button("Connect") {
-                        if !username.isEmpty || !password.isEmpty {
-                            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                        Button("Connect") {
+                            if !username.isEmpty || !password.isEmpty {
+                                CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                            }
+                            onConnect(hostname, portValue)
                         }
-                        onConnect(hostname, portValue)
+                        .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(hostname.isEmpty)
+                } else {
+                    Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
                 }
             }
             .navigationTitle("New Connection")

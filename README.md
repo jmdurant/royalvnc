@@ -94,6 +94,13 @@ python3 scripts/apple-app-smoke.py watchos
 
 Logs, screenshots and simulator app archives are saved under `.build/apple-smoke`. Use `--skip-launch` for build/package checks when no simulator runtime is installed; this does not validate app launch.
 
+For DesktopOnDemand releases, archive the RoyalVNCiOS scheme and export for App Store Connect with automatic version changes disabled. Check both files before uploading the existing IPA. This catches version changes and unexpected privacy descriptions added by packaging tools.
+
+```sh
+python3 scripts/check-ios-release.py path/to/DesktopOnDemand.xcarchive
+python3 scripts/check-ios-release.py path/to/RoyalVNC.ipa
+```
+
 ### Android phone and TV app
 
 Native builds currently require macOS, Homebrew, a JDK 21 installation, and the Android SDK (set `JAVA_HOME` and `ANDROID_HOME`). Install/build the matching Swift Android toolchain and native runtime before assembling the app:
