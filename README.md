@@ -28,7 +28,7 @@ The client handles RFB 3.3 server-selected security types (None or VNC Password)
 
 Open **Practice**, tap **Pan**, then select **Pointer**. Tap to click, double-tap to double-click, hold to right-click, drag to move and turn the Digital Crown to scroll. Return to Pan for local zoom and navigation. **Fit Screen** resets the viewport. Type or dictate a draft in Keyboard and tap Send to submit the whole draft.
 
-The standalone Watch target is separate from the iOS TestFlight app. On both device and simulator, choose **New Server**, a saved profile or a nearby server to connect directly. Practice is optional and stays offline. Verify connectivity on a physical Watch because [watchOS restricts low-level networking](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos) and simulator behavior can differ.
+Starting with build 27, the DesktopOnDemand iOS archive includes the independently runnable Watch app. The WatchApp project remains available for Watch-only development and UI tests. Both targets use the same Watch sources. On both device and simulator, choose **New Server**, a saved profile or a nearby server to connect directly. Practice is optional and stays offline. Verify connectivity on a physical Watch because [watchOS restricts low-level networking](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos) and simulator behavior can differ.
 
 On the Watch, **Settings → Connection → Auto Reconnect** is on by default. If an established session drops because of a network error, the app retries after 2, 4 and 8 seconds. Tap **Cancel** during the wait to stop retrying. Disconnecting manually ends the session.
 

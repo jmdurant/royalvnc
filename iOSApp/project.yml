@@ -2,6 +2,7 @@ name: RoyalVNCiOS
 options:
   bundleIdPrefix: com.royalapps.royalvnc
   deploymentTarget:
+    watchOS: "10.0"
     iOS: "16.0"
   xcodeVersion: "16.0"
   generateEmptyDirectories: true
@@ -22,6 +23,8 @@ targets:
     sources:
       - path: ../Sources/RoyalVNCKitiOSDemo
     dependencies:
+      - target: RoyalVNCWatch
+        embed: true
       - package: RoyalVNCKit
         product: RoyalVNCClientCore
     settings:
@@ -33,3 +36,35 @@ targets:
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ADVQS8RXPZ
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  RoyalVNCWatch:
+    type: application
+    platform: watchOS
+    sources:
+      - path: ../Sources/RoyalVNCKitWatchDemo
+    dependencies:
+      - package: RoyalVNCKit
+        product: RoyalVNCClientCore
+    info:
+      path: ../.build/IndependentWatch-Info.plist
+      properties:
+        CFBundleDisplayName: DesktopOnDemand
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.doctordurant.desktopondemand
+        WKRunsIndependentlyOfCompanionApp: true
+        NSLocalNetworkUsageDescription: "DesktopOnDemand uses the local network to discover VNC servers nearby."
+        NSBonjourServices:
+          - "_rfb._tcp"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.doctordurant.desktopondemand.watchkitapp
+        PRODUCT_NAME: DesktopOnDemandWatch
+        PRODUCT_MODULE_NAME: RoyalVNC
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ADVQS8RXPZ
