@@ -32,6 +32,18 @@ Starting with build 27, the DesktopOnDemand iOS archive includes the independent
 
 On the Watch, **Settings → Connection → Auto Reconnect** is on by default. If an established session drops because of a network error, the app retries after 2, 4 and 8 seconds. Tap **Cancel** during the wait to stop retrying. Disconnecting manually ends the session.
 
+### Apple TV
+
+Open **New Server** or select a nearby desktop. Choose Direct TLS, VeNCrypt, or unencrypted VNC to match your server. For a passive display, enable **View Only** before connecting. Hold Select on a saved profile to edit or delete it.
+
+- Swipe or use the directional buttons to move. Press Select once or twice to click or double-click. Hold Select and release without moving to right-click. Hold and move to drag.
+- Press Play/Pause for the toolbar. Choose Scroll for both axes, Pan to navigate a zoomed screen, or Fit to reset. Select in Pan or Scroll reopens the toolbar.
+- Choose Keyboard to edit a draft and send it explicitly. A connected hardware keyboard can also send keys directly. The app handles mouse events when tvOS exposes a mouse to Game Controller.
+- On an extended gamepad, use the left stick to move, the right shoulder to click or drag, X to right-click and Y for controls.
+- Back closes the toolbar or leaves the desktop. Auto Reconnect in Settings controls retries after network interruptions.
+
+For local UI tests, generate the project with `xcodegen generate --spec TVApp/project.yml` and run the RoyalVNCTV scheme’s tests on a tvOS 17 or newer simulator. The tests use an in-process loopback VNC server. The app supports tvOS 16 and later.
+
 ### Encodings
 - Tight
 - Zlib

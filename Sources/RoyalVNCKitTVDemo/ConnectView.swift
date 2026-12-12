@@ -4,187 +4,169 @@ import SwiftUI
 import RoyalVNCKit
 
 struct ConnectView: View {
-    @State private var hostname = ""
-    @State private var port = "5900"
-    @State private var savedProfiles: [ServerProfile] = []
+    @State private var saved = ProfileStore.loadAll()
     @StateObject private var browser = BonjourBrowser()
-    @State private var activeSession: SessionTarget?
-    @State private var showingCreateConnection = false
+    @State private var active: ServerProfile?
+    @State private var editor: ServerProfile?
+    @State private var pending: ServerProfile?
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             List {
-                // Nearby Servers
-                if !browser.servers.isEmpty {
-                    Section(header: Text("Nearby Servers")) {
-                        ForEach(browser.servers) { server in
-                            Button {
-                                activeSession = SessionTarget(hostname: server.host, port: server.port)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "display")
-                                        .font(.title2)
-                                    VStack(alignment: .leading) {
-                                        Text(server.name)
-                                            .font(.headline)
-                                        Text(verbatim: "\(server.host):\(server.port)")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
+                Button {
+                    editor = ServerProfile(name: "", hostname: "", port: 5900)
+                } label: {
+                    Label("New Server", systemImage: "plus.circle")
+                }
+                if !saved.isEmpty {
+                    Section("Saved") {
+                        ForEach(saved) { profile in
+                            Button { active = profile } label: {
+                                VStack(alignment: .leading) {
+                                    Text(profile.name)
+                                    Text(verbatim: "\(profile.hostname):\(profile.port) · \(profile.options.transportLabel)" +
+                                         (profile.options.viewOnly ? " · View Only" : ""))
+                                        .font(.caption)
+                                }
+                            }
+                            .contextMenu {
+                                Button("Edit") { editor = profile }
+                                Button("Delete", role: .destructive) {
+                                    ProfileStore.delete(profile)
+                                    saved = ProfileStore.loadAll()
                                 }
                             }
                         }
                     }
-                } else if browser.isSearching {
-                    Section(header: Text("Nearby Servers")) {
-                        HStack {
-                            ProgressView()
-                            Text("Searching for servers...")
-                                .foregroundColor(.secondary)
+                }
+                Section("Nearby") {
+                    ForEach(browser.servers) { server in
+                        Button {
+                            editor = saved.first {
+                                $0.hostname.caseInsensitiveCompare(server.host) == .orderedSame && $0.port == server.port
+                            } ?? ServerProfile(name: server.name, hostname: server.host, port: server.port)
+                        } label: {
+                            Label(server.name, systemImage: "display")
                         }
                     }
-                }
-
-                // Saved Profiles
-                if !savedProfiles.isEmpty {
-                    Section(header: Text("Saved")) {
-                        ForEach(savedProfiles) { profile in
-                            Button {
-                                activeSession = SessionTarget(hostname: profile.hostname, port: profile.port)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "bookmark.fill")
-                                        .font(.title2)
-                                    VStack(alignment: .leading) {
-                                        Text(profile.name)
-                                            .font(.headline)
-                                        Text(verbatim: "\(profile.hostname):\(profile.port)")
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                            }
-                        }
-                        .onDelete(perform: deleteProfiles)
+                    if browser.servers.isEmpty && browser.isSearching {
+                        Text("Searching for servers…").foregroundStyle(.secondary)
                     }
                 }
-
-                // Create New Connection
-                Section {
-                    Button {
-                        showingCreateConnection = true
-                    } label: {
-                        Label("Create VNC Connection", systemImage: "plus.circle")
-                    }
+                NavigationLink("Settings") { SettingsView() }
+                Text("Swipe to move · Select to click · Play/Pause for controls · Hold a saved server to edit")
+                    .foregroundStyle(.secondary).font(.caption)
+            }
+            .navigationTitle("DesktopOnDemand")
+            .onAppear { browser.startBrowsing() }
+            .onDisappear { browser.stopBrowsing() }
+            .fullScreenCover(item: $active) { SessionView(profile: $0) }
+            .sheet(item: $editor, onDismiss: {
+                saved = ProfileStore.loadAll()
+                if let pending {
+                    active = pending
+                    self.pending = nil
                 }
-
-                // Settings
-                Section {
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
+            }) { profile in
+                CreateConnectionView(profile: profile, original: saved.first { $0.id == profile.id }) {
+                    pending = $0
                 }
-            }
-            .navigationTitle("RoyalVNC")
-            .onAppear {
-                browser.startBrowsing()
-                reloadProfiles()
-            }
-            .onDisappear {
-                browser.stopBrowsing()
-            }
-            .fullScreenCover(item: $activeSession) { target in
-                SessionView(hostname: target.hostname, port: target.port)
-            }
-            .sheet(isPresented: $showingCreateConnection) {
-                CreateConnectionView(onSaved: reloadProfiles, onConnect: { host, port in
-                    showingCreateConnection = false
-                    activeSession = SessionTarget(hostname: host, port: port)
-                })
             }
         }
     }
-
-    private func reloadProfiles() {
-        savedProfiles = ProfileStore.loadAll()
-    }
-
-    private func deleteProfiles(at offsets: IndexSet) {
-        for index in offsets {
-            ProfileStore.delete(savedProfiles[index])
-        }
-        reloadProfiles()
-    }
-}
-
-struct SessionTarget: Identifiable, Hashable {
-    let id = UUID()
-    let hostname: String
-    let port: UInt16
 }
 
 struct CreateConnectionView: View {
-    var onSaved: () -> Void
-    var onConnect: (String, UInt16) -> Void
-
     @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var hostname = ""
-    @State private var port = "5900"
+    @State var profile: ServerProfile
+    let original: ServerProfile?
+    let connect: (ServerProfile) -> Void
+    @State private var port: String
     @State private var username = ""
     @State private var password = ""
+    @State private var duplicate = false
 
-    private var portNumber: UInt16? { RemoteInput.port(port) }
+    init(profile: ServerProfile, original: ServerProfile?, connect: @escaping (ServerProfile) -> Void) {
+        var value = profile
+#if DEBUG && targetEnvironment(simulator)
+        if let test = ProcessInfo.processInfo.environment["TV_TEST_PORT"], let number = RemoteInput.port(test) {
+            value.hostname = "127.0.0.1"
+            value.port = number
+            value.options.viewOnly = CommandLine.arguments.contains("-viewOnly")
+        }
+#endif
+        _profile = State(initialValue: value)
+        _port = State(initialValue: String(value.port))
+        self.original = original
+        self.connect = connect
+    }
+
+    private var host: String { profile.hostname.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
-                Section(header: Text("Server")) {
-                    TextField("Display Name", text: $name)
-                    TextField("Hostname or IP", text: $hostname)
+                Section("Server") {
+                    TextField("Display Name", text: $profile.name)
+                    TextField("Hostname or IP", text: $profile.hostname).autocorrectionDisabled()
                     TextField("Port", text: $port)
                 }
-
-                Section(header: Text("Authentication")) {
-                    TextField("Username", text: $username)
+                Section("Connection") {
+                    Picker("Transport", selection: $profile.options.transport) {
+                        ForEach([VNCTransport.plain, .directTLS, .veNCrypt], id: \.self) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    Toggle("View Only", isOn: $profile.options.viewOnly)
+                    if profile.options.transport == .plain {
+                        Text("Unencrypted. Use only on a trusted network or VPN.").font(.caption)
+                    }
+                }
+                Section("Authentication") {
+                    if profile.options.transport != .veNCrypt {
+                        TextField("Username", text: $username).autocorrectionDisabled()
+                    }
                     SecureField("Password", text: $password)
                 }
-
-                if let portValue = portNumber {
-                    Section {
-                        Button("Save Profile") {
-                            let profile = ServerProfile(
-                                name: name.isEmpty ? hostname : name,
-                                hostname: hostname,
-                                port: portValue
-                            )
-                            ProfileStore.add(profile)
-                            if !username.isEmpty || !password.isEmpty {
-                                CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
-                            }
-                            onSaved()
-                            dismiss()
-                        }
-                        .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Button("Connect") {
-                            if !username.isEmpty || !password.isEmpty {
-                                CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
-                            }
-                            onConnect(hostname, portValue)
-                        }
-                        .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                if let number = RemoteInput.port(port) {
+                    Button("Connect") { finish(number, save: false) }.disabled(host.isEmpty)
+                    Button("Save Profile") { finish(number, save: true) }.disabled(host.isEmpty)
                 } else {
-                    Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
+                    Text("Enter a port from 1 to 65535.")
                 }
             }
-            .navigationTitle("New Connection")
+            .navigationTitle(original == nil ? "New Server" : "Edit Server")
+            .onChange(of: profile.options.transport) { _ in
+                username = ""
+                password = ""
+            }
+            .alert("This server and port are already saved.", isPresented: $duplicate) {
+                Button("OK") {}
+            }
         }
+    }
+
+    private func finish(_ number: UInt16, save: Bool) {
+        var result = profile
+        result.hostname = host
+        result.port = number
+        if result.name.isEmpty { result.name = host }
+        if save {
+            guard let updated = ProfileStore.replacing(original, with: result, in: ProfileStore.loadAll()) else {
+                duplicate = true
+                return
+            }
+            ProfileStore.saveAll(updated)
+            if let old = original, old.hostname != host || old.port != number || old.options.transport != result.options.transport {
+                CredentialStore.delete(host: old.hostname, port: old.port, transport: old.options.transport)
+            }
+        }
+        if !password.isEmpty {
+            CredentialStore.stage(host: host, port: number, username: username, password: password,
+                                  transport: result.options.transport)
+        }
+        if !save { connect(result) }
+        dismiss()
     }
 }
 #endif

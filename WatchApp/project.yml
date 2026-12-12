@@ -47,7 +47,7 @@ targets:
   WatchControlsTests:
     type: bundle.ui-testing
     platform: watchOS
-    sources: [UITests]
+    sources: [UITests, ../Tests/AppleUITestSupport]
     dependencies:
       - target: RoyalVNCWatch
     settings:

@@ -53,6 +53,7 @@ struct SettingsView: View {
             }
 
             Section(header: Text("Connection")) {
+                Toggle("Auto Reconnect", isOn: $settings.automaticallyReconnect)
                 Toggle("Shared Session", isOn: $settings.isShared)
                 Toggle("Server Scaling", isOn: $settings.isScalingEnabled)
                 Toggle("Clipboard Sync", isOn: $settings.isClipboardRedirectionEnabled)
@@ -61,6 +62,7 @@ struct SettingsView: View {
             Section {
                 Button("Reset to Defaults") {
                     settings.colorDepth = .depth24Bit
+                    settings.automaticallyReconnect = true
                     settings.isShared = true
                     settings.isScalingEnabled = true
                     settings.isClipboardRedirectionEnabled = false

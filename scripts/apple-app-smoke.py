@@ -16,7 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORMS = {
     'ios': ('iOSApp', 'RoyalVNCiOS', 'iphonesimulator', 'iOS', 'com.doctordurant.desktopondemand'),
-    'tvos': ('TVApp', 'RoyalVNCTV', 'appletvsimulator', 'tvOS', 'com.royalapps.royalvnc.tv'),
+    'tvos': ('TVApp', 'RoyalVNCTV', 'appletvsimulator', 'tvOS', 'com.doctordurant.desktopondemand'),
     'watchos': ('WatchApp', 'RoyalVNCWatch', 'watchsimulator', 'watchOS', 'com.royalapps.royalvnc.watch'),
 }
 

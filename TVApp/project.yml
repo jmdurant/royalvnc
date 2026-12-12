@@ -21,22 +21,47 @@ targets:
     platform: tvOS
     sources:
       - path: ../Sources/RoyalVNCKitTVDemo
+      - path: Assets.xcassets
     dependencies:
       - package: RoyalVNCKit
         product: RoyalVNCClientCore
     info:
       path: ../.build/TVApp-Info.plist
       properties:
-        CFBundleDisplayName: RoyalVNC
+        CFBundleDisplayName: DesktopOnDemand
+        ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSLocalNetworkUsageDescription: "RoyalVNC uses the local network to discover VNC servers nearby."
+        NSLocalNetworkUsageDescription: "DesktopOnDemand uses the local network to discover VNC servers nearby."
         NSBonjourServices:
           - "_rfb._tcp"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.royalapps.royalvnc.tv
+        PRODUCT_BUNDLE_IDENTIFIER: com.doctordurant.desktopondemand
         PRODUCT_NAME: RoyalVNC
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: ""
+        DEVELOPMENT_TEAM: ADVQS8RXPZ
+        ASSETCATALOG_COMPILER_APPICON_NAME: Brand
+
+  TVControlsTests:
+    type: bundle.ui-testing
+    deploymentTarget: "17.0"
+    platform: tvOS
+    sources: [UITests, ../Tests/AppleUITestSupport]
+    dependencies:
+      - target: RoyalVNCTV
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RoyalVNCTV
+        SWIFT_VERSION: "5.0"
+        DEVELOPMENT_TEAM: ADVQS8RXPZ
+
+schemes:
+  RoyalVNCTV:
+    build:
+      targets:
+        RoyalVNCTV: all
+    test:
+      targets: [TVControlsTests]
