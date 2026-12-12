@@ -2,9 +2,19 @@ import XCTest
 @testable import RoyalVNCClientCore
 
 final class CredentialTests: XCTestCase {
+    func testBuild24TransportMigration() throws {
+        let decoder = JSONDecoder()
+        let tls = Data(#"{"requiresTLS":true,"viewOnly":true,"clipboard":false}"#.utf8)
+        let plain = Data(#"{"requiresTLS":false,"viewOnly":false,"clipboard":true}"#.utf8)
+        XCTAssertEqual(try decoder.decode(SessionOptions.self, from: tls).transport, .directTLS)
+        XCTAssertEqual(try decoder.decode(SessionOptions.self, from: plain).transport, .plain)
+        let unknown = Data(#"{"transport":"unknown","viewOnly":false,"clipboard":true}"#.utf8)
+        XCTAssertThrowsError(try decoder.decode(SessionOptions.self, from: unknown))
+    }
+
     func testSessionOptionsRoundTripAndViewOnlyOverridesClipboard() throws {
         var profile = ServerProfile(name: "Test", hostname: "localhost", port: 5900)
-        profile.options.requiresTLS = true
+        profile.options.transport = .veNCrypt
         profile.options.clipboard = true
         XCTAssertTrue(profile.options.allowsClipboard)
         profile.options.viewOnly = true
@@ -17,12 +27,17 @@ final class CredentialTests: XCTestCase {
     func testStagedCredentialsStayWithTheirTransport() {
         let host = UUID().uuidString
         CredentialStore.stage(host: host, port: 5900, username: "", password: "plain")
-        CredentialStore.stage(host: host, port: 5900, username: "", password: "secure", requiresTLS: true)
-        defer { CredentialStore.delete(host: host, port: 5900, requiresTLS: true) }
+        CredentialStore.stage(host: host, port: 5900, username: "", password: "secure", transport: .directTLS)
+        CredentialStore.stage(host: host, port: 5900, username: "", password: "other", transport: .veNCrypt)
+        defer {
+            CredentialStore.delete(host: host, port: 5900, transport: .directTLS)
+            CredentialStore.delete(host: host, port: 5900, transport: .veNCrypt)
+        }
+        XCTAssertEqual(CredentialStore.load(host: host, port: 5900, transport: .veNCrypt)?.password, "other")
         XCTAssertEqual(CredentialStore.load(host: host, port: 5900)?.password, "plain")
         CredentialStore.delete(host: host, port: 5900)
         XCTAssertNil(CredentialStore.load(host: host, port: 5900))
-        XCTAssertEqual(CredentialStore.load(host: host, port: 5900, requiresTLS: true)?.password, "secure")
+        XCTAssertEqual(CredentialStore.load(host: host, port: 5900, transport: .directTLS)?.password, "secure")
     }
 #endif
 

@@ -194,11 +194,20 @@ struct CreateConnectionView: View {
             Toggle("Favorite", isOn: $isFavorite)
 
             Section {
-                Toggle("Require Direct TLS", isOn: $options.requiresTLS)
+                Picker("Transport", selection: $options.transport) {
+                    ForEach([VNCTransport.plain, .directTLS, .veNCrypt], id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
             } footer: {
-                Text(options.requiresTLS
-                     ? "Requires a server or proxy that starts TLS before VNC and presents a trusted certificate for this host. No fallback to plain VNC."
-                     : "VNC traffic is unencrypted. Use a trusted network or VPN.")
+                switch options.transport {
+                case .plain:
+                    Text("VNC traffic is unencrypted. Use a trusted network or VPN.")
+                case .directTLS:
+                    Text("Requires TLS before VNC and a trusted certificate for this host. No fallback to plain VNC.")
+                case .veNCrypt:
+                    Text("Requires RFB 3.8, VeNCrypt 0.2 with X509Vnc, a trusted certificate for this host and a VNC password. No fallback to plain VNC.")
+                }
             }
 
             Section {
@@ -218,7 +227,7 @@ struct CreateConnectionView: View {
 
             if let profile {
                 Button(forgotPassword ? "Password Forgotten" : "Forget Saved Password", role: .destructive) {
-                    forgotPassword = CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
+                    forgotPassword = CredentialStore.delete(host: profile.hostname, port: profile.port, transport: profile.options.transport)
                     deletionFailed = !forgotPassword
                 }
                 .disabled(forgotPassword)
@@ -229,9 +238,11 @@ struct CreateConnectionView: View {
 
             if profile == nil {
                 Section("Authentication") {
-                    TextField("Username", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if options.transport != .veNCrypt {
+                        TextField("Username", text: $username)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     SecureField("Password", text: $password)
                 }
             }
@@ -246,7 +257,7 @@ struct CreateConnectionView: View {
                     if profile == nil {
                         Button("Connect") {
                             if !username.isEmpty || !password.isEmpty {
-                                CredentialStore.stage(host: host, port: portValue, username: username, password: password, requiresTLS: options.requiresTLS)
+                                CredentialStore.stage(host: host, port: portValue, username: username, password: password, transport: options.transport)
                             }
                             navigateToSession = true
                         }
@@ -256,6 +267,10 @@ struct CreateConnectionView: View {
             } else {
                 Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
             }
+        }
+        .onChange(of: options.transport) { _ in
+            username = ""
+            password = ""
         }
         .navigationTitle(profile == nil ? "New Connection" : "Edit Profile")
         .alert("Server already saved", isPresented: $conflict) {
@@ -279,11 +294,11 @@ struct CreateConnectionView: View {
             return
         }
         ProfileStore.saveAll(profiles)
-        if let profile, profile.hostname != host || profile.port != portValue || profile.options.requiresTLS != options.requiresTLS {
-            CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
+        if let profile, profile.hostname != host || profile.port != portValue || profile.options.transport != options.transport {
+            CredentialStore.delete(host: profile.hostname, port: profile.port, transport: profile.options.transport)
         }
         if !username.isEmpty || !password.isEmpty {
-            CredentialStore.stage(host: host, port: portValue, username: username, password: password, requiresTLS: options.requiresTLS)
+            CredentialStore.stage(host: host, port: portValue, username: username, password: password, transport: options.transport)
         }
         onSaved()
         dismiss()

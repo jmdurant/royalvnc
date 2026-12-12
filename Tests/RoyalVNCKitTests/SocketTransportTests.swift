@@ -16,6 +16,41 @@ import Android
 #if !os(Windows)
 final class SocketTransportTests: XCTestCase {
 #if canImport(Network)
+    func testVeNCryptUpgradesSameSocketBeforeAuthentication() async throws {
+        let server = try LoopbackServer()
+        let hello = expectation(description: "TLS ClientHello after subtype acknowledgment")
+        server.accept { client in
+            let banner = Array("RFB 003.008\n".utf8)
+            let exchange: [([UInt8], [UInt8])] = [
+                (banner, banner), ([2, 1, 19], [19]), ([0, 2], [0, 2]),
+                ([0, 1, 0, 0, 1, 5], [0, 0, 1, 5])
+            ]
+            for (offer, expected) in exchange {
+                for var byte in offer {
+                    guard send(client, &byte, 1, 0) == 1 else { return }
+                }
+                var reply = [UInt8](repeating: 0, count: expected.count)
+                guard recv(client, &reply, expected.count, MSG_WAITALL) == expected.count else { return }
+                XCTAssertEqual(reply, expected)
+            }
+            var ack: UInt8 = 1
+            guard send(client, &ack, 1, 0) == 1 else { return }
+            var header = [UInt8](repeating: 0, count: 6)
+            guard recv(client, &header, 6, MSG_WAITALL) == 6 else { return }
+            XCTAssertEqual(header.prefix(2), [0x16, 0x03])
+            XCTAssertEqual(header[5], 1)
+            hello.fulfill()
+        }
+        let connection = NWConnection(settings: .init(connectionTimeout: 2, host: "127.0.0.1",
+                                                       port: server.port, transport: .veNCrypt))
+        defer { connection.cancel() }
+        connection.setStatusUpdateHandler { state in
+            if case .ready = state { XCTFail("Connection ready before server TLS handshake") }
+        }
+        connection.start(queue: DispatchQueue(label: "VeNCrypt.status"))
+        await fulfillment(of: [hello], timeout: 5)
+    }
+
     func testDirectTLSRejectsPlainRFB() async throws {
         let server = try LoopbackServer()
         let hello = expectation(description: "Client starts with TLS")
@@ -31,7 +66,7 @@ final class SocketTransportTests: XCTestCase {
             while recv(client, &buffer, buffer.count, 0) > 0 {}
         }
         let connection = NWConnection(settings: .init(connectionTimeout: 2, host: "127.0.0.1",
-                                                       port: server.port, requiresTLS: true))
+                                                       port: server.port, transport: .directTLS))
         defer { connection.cancel() }
         connection.setStatusUpdateHandler { state in
             if case .ready = state { XCTFail("Unexpected plaintext fallback") }

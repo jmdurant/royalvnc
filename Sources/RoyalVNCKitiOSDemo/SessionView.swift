@@ -549,7 +549,7 @@ struct CredentialPromptView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Text(session.requiresTLS ? "Direct TLS" : "Unencrypted VNC")
+                Text(session.transport.label)
                 if session.needsUsername {
                     Section("Username") {
                         TextField("Username", text: $username)
@@ -571,7 +571,7 @@ struct CredentialPromptView: View {
             }
             .navigationTitle("Sign In")
             .onAppear {
-                if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort, requiresTLS: session.requiresTLS) {
+                if let saved = CredentialStore.load(host: session.connectHostname, port: session.connectPort, transport: session.transport) {
                     username = saved.username
                 }
             }

@@ -16,8 +16,9 @@ It depends on [CryptoSwift](https://github.com/krzyzanowskim/CryptoSwift), [zlib
 
 ### DesktopOnDemand on iOS
 
-- Profiles default to plain VNC, including profiles saved before Build 24. Choose **Require Direct TLS** for a server or proxy that accepts TLS before the RFB handshake. Enter the hostname covered by its trusted certificate and the TLS listener port. This mode does not negotiate VeNCrypt. With a proxy, TLS ends at the proxy.
-- Changing the host, port or TLS setting removes the previous saved password. Use **Edit Profile → Forget Saved Password** to remove it independently.
+- Profiles default to plain VNC, including profiles saved before Build 24. Choose **Transport → Direct TLS** for a server or proxy that accepts TLS before the RFB handshake. Enter the hostname covered by its trusted certificate and the TLS listener port. This mode does not negotiate VeNCrypt. With a proxy, TLS ends at the proxy.
+- Choose **Transport → VeNCrypt** for RFB 3.8 servers offering VeNCrypt 0.2 with **X509Vnc**. Use the hostname on the trusted server certificate and the VNC password. The client upgrades to TLS after subtype selection and before authentication. Anonymous TLS, X509None and X509Plain are unsupported. Neither encrypted mode falls back to plain VNC.
+- Changing the host, port or transport removes the previous saved password. Use **Edit Profile → Forget Saved Password** to remove it independently.
 - To sync text, allow clipboard sync in Settings and enable it for the profile. Existing profiles start with sync off. The current clipboard may be sent on connection.
 - **View Only** blocks keyboard, pointer and clipboard sharing while retaining local zoom and pan.
 

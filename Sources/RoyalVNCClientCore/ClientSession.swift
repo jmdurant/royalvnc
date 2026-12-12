@@ -26,19 +26,19 @@ open class ClientSession: ObservableObject {
     var credentialLoader: (String, UInt16) -> StoredCredential?
     var credentialSaver: (String, UInt16, String, String) -> Void
     var credentialDeleter: (String, UInt16) -> Void
-    public let requiresTLS: Bool
+    public let transport: VNCTransport
     private let frameRate: Double
     private let settingsFactory: (String, UInt16) -> VNCConnection.Settings
     public private(set) var connectHostname: String = ""
     public private(set) var connectPort: UInt16 = 5900
     private var framebufferNeedsDisplay = false
 
-    public init(frameRate: Double = 15, requiresTLS: Bool = false,
+    public init(frameRate: Double = 15, transport: VNCTransport = .plain,
                 settings: @escaping (String, UInt16) -> VNCConnection.Settings) {
-        self.requiresTLS = requiresTLS
-        credentialLoader = { CredentialStore.load(host: $0, port: $1, requiresTLS: requiresTLS) }
-        credentialSaver = { CredentialStore.save(host: $0, port: $1, username: $2, password: $3, requiresTLS: requiresTLS) }
-        credentialDeleter = { CredentialStore.delete(host: $0, port: $1, requiresTLS: requiresTLS) }
+        self.transport = transport
+        credentialLoader = { CredentialStore.load(host: $0, port: $1, transport: transport) }
+        credentialSaver = { CredentialStore.save(host: $0, port: $1, username: $2, password: $3, transport: transport) }
+        credentialDeleter = { CredentialStore.delete(host: $0, port: $1, transport: transport) }
         self.frameRate = frameRate
         self.settingsFactory = settings
     }
@@ -66,7 +66,7 @@ open class ClientSession: ObservableObject {
         attempt.reset()
         let settings = settingsFactory(hostname, port)
 
-        settings.requiresTLS = requiresTLS
+        settings.transport = transport
         let conn = VNCConnection(settings: settings)
         delegateHandler.session = self
         conn.delegate = delegateHandler
@@ -165,26 +165,36 @@ open class ClientSession: ObservableObject {
         // Suppress errors the SDK considers non-user-facing (e.g. a normal
         // disconnect or a cancelled connection). Unknown error types are shown.
         if vncError?.shouldDisplayToUser ?? true {
-            errorMessage = error.localizedDescription
+            switch Self.networkFailure(error) {
+            case .posix(.EPROTONOSUPPORT) where transport == .veNCrypt:
+                errorMessage = "This server did not accept RFB 3.8 with VeNCrypt 0.2 and X509Vnc."
+            case .tls:
+                errorMessage = "TLS failed. Check the server’s transport, certificate and hostname. The client did not fall back to plain VNC."
+            default:
+                errorMessage = error.localizedDescription
+            }
         }
+    }
+
+    private static func networkFailure(_ error: Error) -> NWError? {
+        if case .connection(.failed(let underlying)) = error as? VNCError {
+            return underlying as? NWError
+        }
+        return error as? NWError
     }
 
     static func retryInterval(for error: Error, index: Int) -> Int? {
         let delays = [2, 4, 8]
         guard delays.indices.contains(index) else { return nil }
-        if let error = error as? VNCError {
-            switch error {
-            case .connection(.failed(let underlying)):
-                if let networkError = underlying as? NWError, case .tls = networkError { return nil }
-            case .connection(.closed), .connection(.notReady): break
-            default: return nil
-            }
-        } else if let networkError = error as? NWError {
-            if case .tls = networkError { return nil }
-        } else {
-            return nil
+        switch networkFailure(error) {
+        case .tls, .posix(.EPROTONOSUPPORT): return nil
+        case .some: return delays[index]
+        case nil: break
         }
-        return delays[index]
+        switch error as? VNCError {
+        case .connection(.failed), .connection(.closed), .connection(.notReady): return delays[index]
+        default: return nil
+        }
     }
 
     func handleCredentialRequest(

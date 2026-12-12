@@ -4,6 +4,10 @@ import FoundationEssentials
 import Foundation
 #endif
 
+@frozen public enum VNCTransport: String, Codable, Hashable {
+    case plain, directTLS, veNCrypt
+}
+
 public extension VNCConnection {
 #if canImport(ObjectiveC)
 	@objc(VNCConnectionSettings)
@@ -25,8 +29,13 @@ public extension VNCConnection {
 		public let port: UInt16
 
 #if canImport(Network)
-        /// Negotiate direct TLS before RFB. Set before creating the connection.
-        public var requiresTLS = false
+        /// Captured when the connection is created.
+        public var transport: VNCTransport = .plain
+
+        public var requiresTLS: Bool {
+            get { transport != .plain }
+            set { transport = newValue ? .directTLS : .plain }
+        }
 #endif
 
 #if canImport(ObjectiveC)

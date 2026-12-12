@@ -5,7 +5,7 @@ import RoyalVNCClientCore
 @MainActor
 final class VNCSession: ClientSession {
     init(options: SessionOptions) {
-        super.init(frameRate: 30, requiresTLS: options.requiresTLS) { hostname, port in
+        super.init(frameRate: 30, transport: options.transport) { hostname, port in
             let appSettings = ConnectionSettings.shared
             return VNCConnection.Settings(
                 isDebugLoggingEnabled: false,

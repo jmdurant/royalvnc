@@ -1,13 +1,39 @@
 import Foundation
+import RoyalVNCKit
+
+public extension VNCTransport {
+    var label: String {
+        switch self {
+        case .plain: return "Unencrypted VNC"
+        case .directTLS: return "Direct TLS"
+        case .veNCrypt: return "VeNCrypt"
+        }
+    }
+}
 
 public struct SessionOptions: Codable, Hashable {
-    public var requiresTLS = false
+    public var transport: VNCTransport = .plain
     public var viewOnly = false
     public var clipboard = false
     public init() {}
 
     public var allowsClipboard: Bool { clipboard && !viewOnly }
-    public var transportLabel: String { requiresTLS ? "Direct TLS" : "Unencrypted VNC" }
+    public var transportLabel: String { transport.label }
+
+    private enum CodingKeys: CodingKey { case transport, viewOnly, clipboard }
+    private enum LegacyKeys: CodingKey { case requiresTLS }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        if values.contains(.transport) {
+            transport = try values.decode(VNCTransport.self, forKey: .transport)
+        } else {
+            let old = try decoder.container(keyedBy: LegacyKeys.self)
+            transport = try old.decode(Bool.self, forKey: .requiresTLS) ? .directTLS : .plain
+        }
+        viewOnly = try values.decode(Bool.self, forKey: .viewOnly)
+        clipboard = try values.decode(Bool.self, forKey: .clipboard)
+    }
 }
 
 public struct ServerProfile: Identifiable, Codable, Hashable {
@@ -92,7 +118,7 @@ public enum ProfileStore {
     public static func delete(_ profile: ServerProfile) {
         saveAll(loadAll().filter { $0.id != profile.id })
         #if canImport(Security)
-        CredentialStore.delete(host: profile.hostname, port: profile.port, requiresTLS: profile.options.requiresTLS)
+        CredentialStore.delete(host: profile.hostname, port: profile.port, transport: profile.options.transport)
         #endif
     }
 

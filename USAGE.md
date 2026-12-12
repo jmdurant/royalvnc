@@ -18,7 +18,7 @@ let settings = VNCConnection.Settings(
     frameEncodings: .default
 )
 ```
-- On Apple platforms, set `settings.requiresTLS = true` before constructing the connection if the endpoint expects TLS from the first byte. The client uses Network.framework's default trust evaluation and never retries in plain text. Ordinary RFB and servers that only offer VeNCrypt during RFB negotiation require different configuration.
+- On Apple platforms, set `settings.transport = .directTLS` before constructing the connection if the endpoint expects TLS from the first byte. The client uses Network.framework's default trust evaluation and never retries in plain text. Use `settings.transport = .veNCrypt` for RFB 3.8 with VeNCrypt 0.2 and X509Vnc. The default is `.plain`. When using `ClientSession`, pass the transport to its initializer so credential storage and negotiation use the same mode.
 - Create an instance of `VNCConnection` by providing the settings you created in the previous step in the initializer. Make sure to keep a strong reference to the connection!
 ```swift
 let connection = VNCConnection(settings: settings)
@@ -153,3 +153,17 @@ func connection(_ connection: VNCConnection,
 ```
 - RoyalVNCKit also provides some ready-to-use views that handle this for you (and more, including input handling). For instance, `VNCCAFramebufferView` is an `NSView` subclass for macOS.
     - Just initialize the view with a frame, framebuffer and connection, add it to your view hierarchy. It will automatically re-assign your connection delegate, consume the methods it needs for updating the view (`connection(_:didUpdateFramebuffer:x:y:width:height:)` and `connection(_:didUpdateCursor:)`) and forwards the rest to your original connection delegate.
+
+## DesktopOnDemand interoperability checks
+
+Build 25 was checked with the iOS simulator client and TigerVNC 1.15.0 on Debian 13. The test used an isolated display and an ephemeral certificate authority trusted only by the disposable simulator. For repeat checks, use a test account and a certificate matching the hostname entered in the profile.
+
+| Client transport | Server setup | Expected result |
+| --- | --- | --- |
+| VeNCrypt | TigerVNC X509Vnc with a trusted certificate | Server reports subtype 261 and the first desktop frame appears |
+| VeNCrypt | TigerVNC VncAuth only | Connection fails before prompting for a password |
+| VeNCrypt | Untrusted issuer or mismatched hostname | TLS fails before prompting for a password |
+| Direct TLS | Trusted TLS proxy forwarding to TigerVNC VncAuth | The first desktop frame appears |
+| Unencrypted VNC | Isolated TigerVNC VncAuth endpoint | The first desktop frame appears |
+
+Run `swift test` on macOS for the negotiation, loopback, migration and credential isolation tests. The live server checks are separate.

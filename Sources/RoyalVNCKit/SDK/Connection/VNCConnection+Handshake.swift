@@ -7,6 +7,18 @@ import Foundation
 // MARK: - Entry Point for Handshaking Phase
 extension VNCConnection {
 	func handshake() async throws {
+#if canImport(Network)
+        if transport == .veNCrypt {
+            // The framer completed RFB version and subtype selection before TLS.
+            let version = VNCProtocol.ProtocolVersion(majorVersion: 3, minorVersion: 8)
+            state.serverProtocolVersion = version
+            state.agreedProtocolVersion = version
+            try await performVNCAuthentication()
+            try await receiveSecurityTypeResult()
+            try await sendClientInit()
+            return
+        }
+#endif
 		try await receiveProtocolVersion()
 	}
 }

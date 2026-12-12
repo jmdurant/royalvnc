@@ -36,7 +36,7 @@ struct NetworkConnectionSettings {
     let host: String
     let port: UInt16
 #if canImport(Network)
-    var requiresTLS = false
+    var transport: VNCTransport = .plain
 #endif
 }
 

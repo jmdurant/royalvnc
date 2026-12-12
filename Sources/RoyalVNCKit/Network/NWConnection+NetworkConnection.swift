@@ -13,8 +13,13 @@ extension NWConnection: NetworkConnection {
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.connectionTimeout = settings.connectionTimeout
 
-        let connectionParameters = NWParameters(tls: settings.requiresTLS ? NWProtocolTLS.Options() : nil,
+        let connectionParameters = NWParameters(tls: settings.transport == .directTLS ? NWProtocolTLS.Options() : nil,
                                                 tcp: tcpOptions)
+
+        if settings.transport == .veNCrypt {
+            let options = NWProtocolFramer.Options(definition: VeNCryptFramer.definition)
+            connectionParameters.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        }
 
         connectionParameters.expiredDNSBehavior = .allow
         connectionParameters.serviceClass = .interactiveVideo
