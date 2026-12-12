@@ -2,6 +2,8 @@ import Foundation
 import RoyalVNCKit
 
 public enum RemoteInput {
+    public static let mode: VNCConnection.Settings.InputMode = .forwardKeyboardShortcutsIfNotInUseLocally
+
     public static func port(_ text: String) -> UInt16? {
         guard text.allSatisfy({ $0.isASCII && $0.isNumber }),
               let value = UInt16(text), value > 0 else { return nil }

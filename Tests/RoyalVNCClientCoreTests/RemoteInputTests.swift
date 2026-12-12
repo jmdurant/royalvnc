@@ -1,8 +1,30 @@
 import XCTest
-import RoyalVNCKit
+@testable import RoyalVNCKit
 import RoyalVNCClientCore
 
 final class RemoteInputTests: XCTestCase {
+    func testClientQueuesKeyboardDragAndWheelReleases() throws {
+        let connection = VNCConnection(settings: .init(isDebugLoggingEnabled: false, hostname: "localhost", port: 5900,
+            isShared: true, isScalingEnabled: false, useDisplayLink: false, inputMode: RemoteInput.mode,
+            isClipboardRedirectionEnabled: false, colorDepth: .depth24Bit, frameEncodings: .default))
+        let queue = connection.clientToServerMessageQueue
+        connection.keyDown(.tab)
+        connection.keyUp(.tab)
+        connection.mouseButtonDown(.left, x: 0, y: 0)
+        connection.mouseMove(x: 0, y: 0)
+        connection.mouseButtonUp(.left, x: 0, y: 0)
+        connection.mouseWheel(.up, x: 0, y: 0, steps: 2)
+        for down in [true, false] {
+            let key = try XCTUnwrap(queue.dequeue() as? VNCProtocol.KeyEvent)
+            XCTAssertEqual(key.isDown, down)
+            XCTAssertEqual(key.key, VNCKeyCode.tab.rawValue)
+        }
+        for mask: UInt8 in [1, 1, 0, 8, 0, 8, 0] {
+            XCTAssertEqual((queue.dequeue() as? VNCProtocol.PointerEvent)?.buttonMask, mask)
+        }
+        XCTAssertNil(queue.dequeue())
+    }
+
     func testPortRange() {
         for value in ["", "0", "-1", "65536", "5,900", "+80", "5900x"] {
             XCTAssertNil(RemoteInput.port(value))

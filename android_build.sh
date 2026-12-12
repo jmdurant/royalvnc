@@ -15,6 +15,11 @@ SWIFT_ANDROID_ROOT="$(cd "$SWIFT_ANDROID_ROOT" && pwd -P)"
 SWIFT_ANDROID_SDK_HOME="$(dirname "$(dirname "$SWIFT_ANDROID_ROOT")")"
 ANDROID_SCRATCH_PATH="$REPO_DIR/.build/android"
 SWIFT_RT_VERSION="$SWIFT_ANDROID_VERSION"
+# Multiple installed SDKs advertise the same triple. Limit SwiftPM's search
+# to the bundle matching the compiler and runtime we package.
+SDK_SEARCH_PATH="$ANDROID_SCRATCH_PATH/sdks/$SWIFT_ANDROID_VERSION"
+mkdir -p "$SDK_SEARCH_PATH"
+ln -sfn "$(dirname "$SWIFT_ANDROID_ROOT")" "$SDK_SEARCH_PATH/android.artifactbundle"
 
 SWIFT_ANDROID_NDK_BASE="${SWIFT_ANDROID_ROOT}/ndk-sysroot/usr/lib"
 SWIFT_ANDROID_NDK_ARM64="${SWIFT_ANDROID_NDK_BASE}/aarch64-linux-android"
@@ -54,7 +59,7 @@ skip android build \
 	--no-bridge \
 	--android-api-level ${ANDROID_API_LEVEL} \
 	--arch aarch64 \
-	--jobs "${ROYALVNC_BUILD_JOBS:-2}" --product RoyalVNCKit
+	--jobs "${ROYALVNC_BUILD_JOBS:-2}" --product RoyalVNCKit --swift-sdks-path "$SDK_SEARCH_PATH"
 
 # royalvnc module
 ROYALVNC_JNILIBS_DIR="${KOTLIN_PROJECT_DIR}/royalvnc/src/main/jniLibs/arm64-v8a"

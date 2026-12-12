@@ -59,6 +59,14 @@ final class CredentialTests: XCTestCase {
     func testProfilesDecodeBothExistingFormats() throws {
         let oldIOS = Data(#"{"name":"Mac","hostname":"mac.local","port":5900}"#.utf8)
         let ios = try JSONDecoder().decode(ServerProfile.self, from: oldIOS)
+        XCTAssertFalse(ios.isFavorite)
+        var favorite = ios
+        favorite.isFavorite = true
+        favorite.name = "Office"
+        let edited = try XCTUnwrap(ProfileStore.replacing(ios, with: favorite, in: [ios]))
+        XCTAssertEqual(try JSONDecoder().decode([ServerProfile].self, from: JSONEncoder().encode(edited)), [favorite])
+        let duplicate = ServerProfile(name: "Other", hostname: "MAC.local", port: 5900)
+        XCTAssertNil(ProfileStore.replacing(nil, with: duplicate, in: edited))
         XCTAssertEqual(ios.id, "mac.local:5900")
         let oldWatch = Data(#"{"id":"A80C56CF-C7E0-4934-BFC4-2DF929AD87D8","name":"Mac","hostname":"mac.local","port":5900}"#.utf8)
         let watch = try JSONDecoder().decode(ServerProfile.self, from: oldWatch)

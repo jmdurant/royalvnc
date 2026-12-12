@@ -17,10 +17,9 @@ struct SessionView: View {
 
     // Viewport state
     @State private var zoomScale: CGFloat = 1.0
-    @State private var baseZoomScale: CGFloat = 1.0
-    @State private var isPinching = false
+    @State private var dragging = false
+    @State private var holdStart: CGPoint = .zero
     @State private var panOffset: CGSize = .zero
-    @State private var lastDragTranslation: CGSize = .zero
 
     // Cursor position (normalized 0-1)
     @State private var cursorX: CGFloat = 0.5
@@ -52,35 +51,22 @@ struct SessionView: View {
                         .aspectRatio(contentMode: .fit)
                         .scaleEffect(zoomScale)
                         .offset(panOffset)
-                        .gesture(
-                            SimultaneousGesture(
-                                magnificationGesture,
-                                dragGesture(in: geometry, frameSize: frameSize)
-                            )
-                        )
-                        .gesture(
-                            doubleTapGesture(in: geometry, frameSize: frameSize)
-                        )
-                        .gesture(
-                            singleTapGesture(in: geometry, frameSize: frameSize)
-                        )
-                        .gesture(
-                            longPressGesture(in: geometry, frameSize: frameSize)
-                        )
-
-                    // Cursor overlay (always visible in trackpad mode, visible on drag in direct mode)
-                    if session.status == .connected {
-                        cursorOverlay(viewSize: geometry.size, frameSize: frameSize)
-                    }
+                    gestures(view: geometry.size, frame: frameSize)
+                    cursorOverlay(viewSize: geometry.size, frameSize: frameSize)
                 }
 
                 if session.status != .connected && session.errorMessage == nil {
                     VStack(spacing: 16) {
-                        if session.status == .disconnected && session.connection == nil {
+                        if session.status == .disconnected && session.connection == nil && session.retryDelay == nil {
                             Text("Disconnected")
+                            Button("Reconnect") { session.connect(hostname: hostname, port: port) }
                             Button("Back") { dismiss() }
                         } else {
-                            ProgressView("Connecting…")
+                            if let delay = session.retryDelay {
+                                ProgressView("Connection lost. Retrying in \(delay) seconds…")
+                            } else {
+                                ProgressView("Connecting…")
+                            }
                             Button("Cancel") {
                                 session.disconnect()
                                 dismiss()
@@ -98,6 +84,8 @@ struct SessionView: View {
                         Text(error)
                             .font(.headline)
                             .multilineTextAlignment(.center)
+                        Button("Retry") { session.connect(hostname: hostname, port: port) }
+                            .buttonStyle(.borderedProminent)
                         Button("Dismiss") { dismiss() }
                             .buttonStyle(.bordered)
                     }
@@ -113,23 +101,23 @@ struct SessionView: View {
                     }
                 }
 
-                // Swipe-up grab bar hint (bottom center)
+                // Toolbar handle (bottom center)
                 if session.status == .connected && !showingToolbar {
                     VStack {
                         Spacer()
-                        Capsule()
-                            .fill(.white.opacity(0.4))
-                            .frame(width: 40, height: 5)
-                            .padding(.bottom, 10)
+                        Button {
+                            showingToolbar = true
+                            scheduleToolbarHide()
+                        } label: {
+                            Capsule().fill(.white.opacity(0.75))
+                                .frame(width: 48, height: 5)
+                                .frame(width: 100, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Show toolbar")
+                        .padding(.bottom, 18)
                     }
-                    .allowsHitTesting(false)
                 }
-            }
-            .contentShape(Rectangle())
-            .gesture(swipeUpGesture)
-            .onTapGesture(count: 3) {
-                withAnimation { showingToolbar.toggle() }
-                scheduleToolbarHide()
             }
         }
         .ignoresSafeArea()
@@ -158,6 +146,7 @@ struct SessionView: View {
                 showingToolbar = true
                 scheduleToolbarHide()
             } else {
+                dragging = false
                 showingActions = false
                 showingKeyboard = false
             }
@@ -267,185 +256,101 @@ struct SessionView: View {
 
     // MARK: - Gestures
 
-    // Swipe up from bottom to show actions
-    private var swipeUpGesture: some Gesture {
-        DragGesture(minimumDistance: 40)
-            .onEnded { value in
-                if value.translation.height < -50 && abs(value.translation.width) < 80 {
-                    showingActions = true
+    private func gestures(view: CGSize, frame: CGSize) -> some View {
+        DesktopGestures { location, count in
+            if count == 3 {
+                showingToolbar.toggle()
+                scheduleToolbarHide()
+            } else if count == 2 && inputMode == .direct {
+                withAnimation { zoom(to: zoomScale > 1 ? 1 : 2.5, at: location, view: view, frame: frame) }
+            } else {
+                if inputMode == .direct { position(location, view: view, frame: frame) }
+                let p = cursorPoint(frame)
+                for _ in 0..<count {
+                    session.connection?.mouseButtonDown(.left, x: p.x, y: p.y)
+                    session.connection?.mouseButtonUp(.left, x: p.x, y: p.y)
                 }
             }
-    }
-
-    // Pinch to zoom. `value` is relative to the start of each gesture, so we
-    // anchor it to the zoom level already in effect (captured on first change)
-    // instead of snapping back toward 1.0 every time a new pinch begins.
-    private var magnificationGesture: some Gesture {
-        MagnificationGesture()
-            .onChanged { value in
-                if !isPinching {
-                    isPinching = true
-                    baseZoomScale = zoomScale
+        } move: { delta in
+            if zoomScale > 1 && inputMode == .direct {
+                panOffset = bounded(CGSize(width: panOffset.width + delta.x, height: panOffset.height + delta.y),
+                                    view: view, frame: frame)
+            } else {
+                moveCursor(delta, view: view, frame: frame)
+                let p = cursorPoint(frame)
+                session.connection?.mouseMove(x: p.x, y: p.y)
+            }
+        } pinch: { factor, center in
+            zoom(to: zoomScale * factor, at: center, view: view, frame: frame)
+        } scroll: { steps in
+            let p = cursorPoint(frame)
+            session.connection?.mouseWheel(steps > 0 ? .up : .down, x: p.x, y: p.y, steps: UInt32(abs(steps)))
+        } hold: { state, location in
+            switch state {
+            case .began:
+                holdStart = location
+                if inputMode == .direct { position(location, view: view, frame: frame) }
+            case .changed:
+                let delta = CGPoint(x: location.x - holdStart.x, y: location.y - holdStart.y)
+                if !dragging {
+                    guard hypot(delta.x, delta.y) >= 5 else { return }
+                    let p = cursorPoint(frame)
+                    session.connection?.mouseButtonDown(.left, x: p.x, y: p.y)
+                    dragging = true
                 }
-                zoomScale = max(0.5, min(5.0, baseZoomScale * value))
-            }
-            .onEnded { _ in
-                isPinching = false
-                if zoomScale < 1.0 {
-                    withAnimation { zoomScale = 1.0; panOffset = .zero }
+                holdStart = location
+                if inputMode == .direct { position(location, view: view, frame: frame) }
+                else { moveCursor(delta, view: view, frame: frame) }
+                let p = cursorPoint(frame)
+                session.connection?.mouseMove(x: p.x, y: p.y)
+            case .ended, .cancelled, .failed:
+                let p = cursorPoint(frame)
+                if dragging {
+                    session.connection?.mouseButtonUp(.left, x: p.x, y: p.y)
+                    dragging = false
+                } else if state == .ended {
+                    session.connection?.mouseButtonDown(.right, x: p.x, y: p.y)
+                    session.connection?.mouseButtonUp(.right, x: p.x, y: p.y)
                 }
-                baseZoomScale = zoomScale
+            default: break
             }
-    }
-
-    // Drag: behavior depends on input mode and zoom level
-    private func dragGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 5)
-            .onChanged { value in
-                if zoomScale > 1.05 && inputMode == .direct {
-                    // Pan the viewport when zoomed in direct mode
-                    let delta = CGSize(
-                        width: value.translation.width - lastDragTranslation.width,
-                        height: value.translation.height - lastDragTranslation.height
-                    )
-                    panOffset.width += delta.width
-                    panOffset.height += delta.height
-                    lastDragTranslation = value.translation
-                } else {
-                    // Move cursor relatively (trackpad style)
-                    let delta = CGSize(
-                        width: value.translation.width - lastDragTranslation.width,
-                        height: value.translation.height - lastDragTranslation.height
-                    )
-                    lastDragTranslation = value.translation
-
-                    let imageAspect = frameSize.width / frameSize.height
-                    let viewAspect = geometry.size.width / geometry.size.height
-                    let displayWidth: CGFloat
-                    let displayHeight: CGFloat
-
-                    if imageAspect > viewAspect {
-                        displayWidth = geometry.size.width
-                        displayHeight = geometry.size.width / imageAspect
-                    } else {
-                        displayHeight = geometry.size.height
-                        displayWidth = geometry.size.height * imageAspect
-                    }
-
-                    // In trackpad mode, drag always moves cursor
-                    // In direct mode (not zoomed), drag also moves cursor for precision
-                    cursorX = max(0, min(1, cursorX + delta.width / (displayWidth * zoomScale)))
-                    cursorY = max(0, min(1, cursorY + delta.height / (displayHeight * zoomScale)))
-
-                    let point = cursorPoint(frameSize)
-                    session.connection?.mouseMove(x: point.x, y: point.y)
-                }
-            }
-            .onEnded { _ in
-                lastDragTranslation = .zero
-            }
-    }
-
-    // Double tap: zoom toggle in direct mode, double-click in trackpad mode
-    private func doubleTapGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 2)
-            .onEnded { value in
-                if inputMode == .trackpad {
-                    let lastMousePosition = cursorPoint(frameSize)
-                    session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                    session.connection?.mouseButtonUp(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                    session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                    session.connection?.mouseButtonUp(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                } else {
-                    // Zoom toggle
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        if zoomScale > 1.05 {
-                            zoomScale = 1.0
-                            panOffset = .zero
-                        } else {
-                            zoomScale = 2.5
-                            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                            panOffset.width = (center.x - value.location.x) * 1.5
-                            panOffset.height = (center.y - value.location.y) * 1.5
-                        }
-                    }
-                }
-            }
-    }
-
-    // Single tap: click
-    private func singleTapGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        SpatialTapGesture(count: 1)
-            .onEnded { value in
-                if inputMode == .direct {
-                    // Click at tap location
-                    let vncPoint = viewToVNC(point: value.location, viewSize: geometry.size, frameSize: frameSize)
-                    cursorX = CGFloat(vncPoint.x) / frameSize.width
-                    cursorY = CGFloat(vncPoint.y) / frameSize.height
-                    session.connection?.mouseButtonDown(.left, x: vncPoint.x, y: vncPoint.y)
-                    session.connection?.mouseButtonUp(.left, x: vncPoint.x, y: vncPoint.y)
-                } else {
-                    let lastMousePosition = cursorPoint(frameSize)
-                    session.connection?.mouseButtonDown(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                    session.connection?.mouseButtonUp(.left, x: lastMousePosition.x, y: lastMousePosition.y)
-                }
-            }
-    }
-
-    // Long press = right click
-    private func longPressGesture(in geometry: GeometryProxy, frameSize: CGSize) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.5)
-            .sequenced(before: SpatialTapGesture())
-            .onEnded { value in
-                if case let .second(_, tap) = value, let tap = tap {
-                    if inputMode == .direct {
-                        let vncPoint = viewToVNC(point: tap.location, viewSize: geometry.size, frameSize: frameSize)
-                        cursorX = CGFloat(vncPoint.x) / frameSize.width
-                        cursorY = CGFloat(vncPoint.y) / frameSize.height
-                        session.connection?.mouseButtonDown(.right, x: vncPoint.x, y: vncPoint.y)
-                        session.connection?.mouseButtonUp(.right, x: vncPoint.x, y: vncPoint.y)
-                    } else {
-                        let lastMousePosition = cursorPoint(frameSize)
-                        session.connection?.mouseButtonDown(.right, x: lastMousePosition.x, y: lastMousePosition.y)
-                        session.connection?.mouseButtonUp(.right, x: lastMousePosition.x, y: lastMousePosition.y)
-                    }
-                }
-            }
-    }
-
-    // MARK: - Coordinate Conversion
-
-    private func viewToVNC(point: CGPoint, viewSize: CGSize, frameSize: CGSize) -> (x: UInt16, y: UInt16) {
-        let imageAspect = frameSize.width / frameSize.height
-        let viewAspect = viewSize.width / viewSize.height
-
-        var displayWidth: CGFloat
-        var displayHeight: CGFloat
-
-        if imageAspect > viewAspect {
-            displayWidth = viewSize.width
-            displayHeight = viewSize.width / imageAspect
-        } else {
-            displayHeight = viewSize.height
-            displayWidth = viewSize.height * imageAspect
         }
+        .onChange(of: view) { size in panOffset = bounded(panOffset, view: size, frame: frame) }
+        .onChange(of: frame) { size in panOffset = bounded(panOffset, view: view, frame: size) }
+    }
 
-        displayWidth *= zoomScale
-        displayHeight *= zoomScale
+    private func scale(_ view: CGSize, _ frame: CGSize) -> CGFloat {
+        min(view.width / frame.width, view.height / frame.height) * zoomScale
+    }
 
-        let originX = (viewSize.width - displayWidth) / 2 + panOffset.width
-        let originY = (viewSize.height - displayHeight) / 2 + panOffset.height
+    private func bounded(_ offset: CGSize, view: CGSize, frame: CGSize) -> CGSize {
+        let factor = scale(view, frame)
+        let x = max(0, (frame.width * factor - view.width) / 2)
+        let y = max(0, (frame.height * factor - view.height) / 2)
+        return CGSize(width: min(x, max(-x, offset.width)), height: min(y, max(-y, offset.height)))
+    }
 
-        let normalizedX = (point.x - originX) / displayWidth
-        let normalizedY = (point.y - originY) / displayHeight
+    private func zoom(to target: CGFloat, at point: CGPoint, view: CGSize, frame: CGSize) {
+        let next = min(5, max(1, target))
+        let ratio = next / zoomScale
+        zoomScale = next
+        panOffset = bounded(CGSize(width: panOffset.width * ratio + (point.x - view.width / 2) * (1 - ratio),
+                                   height: panOffset.height * ratio + (point.y - view.height / 2) * (1 - ratio)),
+                            view: view, frame: frame)
+    }
 
-        let clampedX = max(0, min(1, normalizedX))
-        let clampedY = max(0, min(1, normalizedY))
+    private func moveCursor(_ delta: CGPoint, view: CGSize, frame: CGSize) {
+        let factor = scale(view, frame)
+        guard factor > 0 else { return }
+        cursorX = min(1, max(0, cursorX + delta.x / (frame.width * factor)))
+        cursorY = min(1, max(0, cursorY + delta.y / (frame.height * factor)))
+    }
 
-        return (
-            RemoteInput.pixel(clampedX, extent: frameSize.width),
-            RemoteInput.pixel(clampedY, extent: frameSize.height)
-        )
+    private func position(_ point: CGPoint, view: CGSize, frame: CGSize) {
+        let factor = scale(view, frame)
+        guard factor > 0 else { return }
+        cursorX = min(1, max(0, 0.5 + (point.x - view.width / 2 - panOffset.width) / (frame.width * factor)))
+        cursorY = min(1, max(0, 0.5 + (point.y - view.height / 2 - panOffset.height) / (frame.height * factor)))
     }
 
     // MARK: - Key Sending
@@ -496,6 +401,10 @@ struct ActionsSheet: View {
                         sendKey(.space)
                         dismiss()
                     }
+                }
+
+                Section("Gestures") {
+                    Text("Swipe with two fingers to scroll. Pinch to zoom. Hold to right-click, or hold and move to drag. Triple-tap for the toolbar.")
                 }
 
                 Section("Combinations") {

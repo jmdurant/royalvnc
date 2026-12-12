@@ -4,6 +4,27 @@ import XCTest
 @testable import RoyalVNCClientCore
 
 final class SessionLifecycleTests: XCTestCase {
+    func testReconnectAfterLossOnlyAndCancel() async {
+        await MainActor.run {
+            let session = ClientSession(settings: { _, _ in fatalError("Unexpected retry") })
+            session.automaticallyReconnect = true
+            let loss = VNCConnection.ConnectionState.disconnected(error: VNCError.connection(.closed))
+            session.handleStateChange(loss)
+            XCTAssertNil(session.retryDelay)
+            session.handleStateChange(.connected)
+            session.handleStateChange(loss)
+            XCTAssertEqual(session.retryDelay, 2)
+            session.disconnect()
+            XCTAssertNil(session.retryDelay)
+            session.handleStateChange(.connected)
+            session.handleStateChange(.disconnected(error: VNCError.authentication(.noAuthenticationDataProvided)))
+            XCTAssertNil(session.retryDelay)
+            let delays = (0...3).map { ClientSession.retryInterval(for: VNCError.connection(.failed(nil)), index: $0) }
+            XCTAssertEqual(delays, [2, 4, 8, nil])
+            XCTAssertNil(ClientSession.retryInterval(for: VNCError.connection(.cancelled), index: 0))
+        }
+    }
+
     func testDismissAfterSubmitDoesNotCancelAuthentication() async {
         await MainActor.run {
             let session = ClientSession(settings: { _, _ in fatalError("No network connection expected") })

@@ -3,6 +3,7 @@ import Foundation
 import Combine
 import RoyalVNCKit
 import CoreGraphics
+import Network
 
 @MainActor
 open class ClientSession: ObservableObject {
@@ -13,6 +14,11 @@ open class ClientSession: ObservableObject {
     @Published public var needsUsername = false
 
     public private(set) var connection: VNCConnection?
+    @Published public private(set) var retryDelay: Int?
+    public var automaticallyReconnect = false
+    private var retryTask: Task<Void, Never>?
+    private var retryIndex = 0
+    private var wasConnected = false
     private var refreshTimer: Timer?
     private let delegateHandler = SessionDelegateHandler()
     private var credentialRequest: PendingCredentialRequest<any VNCCredential>?
@@ -33,6 +39,7 @@ open class ClientSession: ObservableObject {
     }
 
     deinit {
+        retryTask?.cancel()
         refreshTimer?.invalidate()
         connection?.disconnect()
     }
@@ -41,6 +48,14 @@ open class ClientSession: ObservableObject {
         disconnect()
         connectHostname = hostname
         connectPort = port
+        startAttempt()
+    }
+
+    private func startAttempt() {
+        retryDelay = nil
+        status = .connecting
+        let hostname = connectHostname
+        let port = connectPort
         errorMessage = nil
         currentFrame = nil
         attempt.reset()
@@ -54,6 +69,11 @@ open class ClientSession: ObservableObject {
     }
 
     public func disconnect() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryDelay = nil
+        wasConnected = false
+        retryIndex = 0
         refreshTimer?.invalidate()
         refreshTimer = nil
         framebufferNeedsDisplay = false
@@ -101,17 +121,33 @@ open class ClientSession: ObservableObject {
     func handleStateChange(_ connectionState: VNCConnection.ConnectionState) {
         status = connectionState.status
 
+        if status == .connected {
+            wasConnected = true
+            retryIndex = 0
+        }
         if connectionState.status == .connected, let credential = attempt.authenticated() {
             credentialSaver(connectHostname, connectPort, credential.username, credential.password)
         }
         if connectionState.status == .disconnected {
             connection = nil
+            currentFrame = nil
             refreshTimer?.invalidate()
             refreshTimer = nil
             cancelPendingRequest()
         }
         guard let error = connectionState.error else {
             if connectionState.status == .disconnected { attempt.reset() }
+            return
+        }
+        if status == .disconnected, automaticallyReconnect, wasConnected,
+           attempt.candidate == nil, let delay = Self.retryInterval(for: error, index: retryIndex) {
+            retryIndex += 1
+            retryDelay = delay
+            retryTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                guard !Task.isCancelled, let self else { return }
+                self.startAttempt()
+            }
             return
         }
         let vncError = error as? VNCError
@@ -125,6 +161,20 @@ open class ClientSession: ObservableObject {
         if vncError?.shouldDisplayToUser ?? true {
             errorMessage = error.localizedDescription
         }
+    }
+
+    static func retryInterval(for error: Error, index: Int) -> Int? {
+        let delays = [2, 4, 8]
+        guard delays.indices.contains(index) else { return nil }
+        if let error = error as? VNCError {
+            switch error {
+            case .connection(.failed), .connection(.closed), .connection(.notReady): break
+            default: return nil
+            }
+        } else if !(error is NWError) {
+            return nil
+        }
+        return delays[index]
     }
 
     func handleCredentialRequest(

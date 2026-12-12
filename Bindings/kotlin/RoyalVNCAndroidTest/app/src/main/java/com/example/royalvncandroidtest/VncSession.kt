@@ -53,7 +53,7 @@ class VncSession(
             settings.isShared,
             settings.isScalingEnabled,
             false,
-            VncInputMode.NONE,
+            VncInputMode.FORWARDKEYBOARDSHORTCUTSIFNOTINUSELOCALLY,
             settings.isClipboardRedirectionEnabled,
             settings.colorDepth,
             if (encodings.isNotEmpty()) encodings else null

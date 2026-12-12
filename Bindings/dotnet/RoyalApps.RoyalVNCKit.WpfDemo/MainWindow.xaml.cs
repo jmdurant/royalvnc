@@ -123,7 +123,7 @@ public partial class MainWindow : Window
                 IsShared = true,
                 IsScalingEnabled = false,
                 UseDisplayLink = false,
-                InputMode = InputMode.None,
+                InputMode = InputMode.ForwardKeyboardShortcutsIfNotInUseLocally,
                 IsClipboardRedirectionEnabled = true,
                 ColorDepth = ColorDepth.Bits24,
                 FrameEncodings = null

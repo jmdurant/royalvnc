@@ -5,6 +5,7 @@ import RoyalVNCKit
 
 struct ConnectView: View {
     @StateObject private var browser = BonjourBrowser()
+    @State private var editing: ServerProfile?
     @State private var savedProfiles: [ServerProfile] = []
 
     var body: some View {
@@ -42,30 +43,8 @@ struct ConnectView: View {
                     }
                 }
 
-                // Saved Profiles
-                if !savedProfiles.isEmpty {
-                    Section("Saved") {
-                        ForEach(savedProfiles) { profile in
-                            NavigationLink {
-                                SessionView(hostname: profile.hostname, port: profile.port)
-                            } label: {
-                                HStack {
-                                    Image(systemName: "bookmark.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(.blue)
-                                    VStack(alignment: .leading) {
-                                        Text(profile.name)
-                                            .font(.body)
-                                        Text(verbatim: "\(profile.hostname):\(profile.port)")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                        }
-                        .onDelete(perform: deleteProfiles)
-                    }
-                }
+                profileSection("Favorites", profiles: savedProfiles.filter { $0.isFavorite })
+                profileSection("Saved", profiles: savedProfiles.filter { !$0.isFavorite })
 
                 // Create New Connection
                 Section {
@@ -86,6 +65,16 @@ struct ConnectView: View {
                     }
                 }
             }
+            .sheet(item: $editing) { profile in
+                NavigationStack {
+                    CreateConnectionView(profile: profile, onSaved: reloadProfiles)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { editing = nil }
+                            }
+                        }
+                }
+            }
             .onAppear {
                 browser.startBrowsing()
                 reloadProfiles()
@@ -100,18 +89,69 @@ struct ConnectView: View {
         savedProfiles = ProfileStore.loadAll()
     }
 
-    private func deleteProfiles(at offsets: IndexSet) {
-        for index in offsets {
-            ProfileStore.delete(savedProfiles[index])
+    @ViewBuilder
+    private func profileSection(_ title: String, profiles: [ServerProfile]) -> some View {
+        if !profiles.isEmpty {
+            Section(title) {
+                ForEach(profiles) { profile in
+                    NavigationLink {
+                        SessionView(hostname: profile.hostname, port: profile.port)
+                    } label: {
+                        HStack {
+                            Image(systemName: profile.isFavorite ? "star.fill" : "bookmark.fill")
+                                .foregroundStyle(profile.isFavorite ? Color.orange : Color.blue)
+                            VStack(alignment: .leading) {
+                                Text(profile.name)
+                                Text(verbatim: "\(profile.hostname):\(profile.port)")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .swipeActions(edge: .leading) {
+                        Button {
+                            var changed = profile
+                            changed.isFavorite.toggle()
+                            ProfileStore.update(changed)
+                            reloadProfiles()
+                        } label: {
+                            Label(profile.isFavorite ? "Unfavorite" : "Favorite",
+                                  systemImage: profile.isFavorite ? "star.slash" : "star")
+                        }.tint(.orange)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button(role: .destructive) {
+                            ProfileStore.delete(profile)
+                            reloadProfiles()
+                        } label: { Label("Delete", systemImage: "trash") }
+                        Button { editing = profile } label: {
+                            Label("Edit", systemImage: "pencil")
+                        }.tint(.blue)
+                    }
+                    .contextMenu {
+                        Button("Edit Profile") { editing = profile }
+                    }
+                }
+            }
         }
-        reloadProfiles()
     }
 }
 
 // MARK: - Create Connection
 
 struct CreateConnectionView: View {
-    var onSaved: () -> Void
+    let profile: ServerProfile?
+    let onSaved: () -> Void
+    @State private var isFavorite = false
+    @State private var conflict = false
+
+    init(profile: ServerProfile? = nil, onSaved: @escaping () -> Void) {
+        self.profile = profile
+        self.onSaved = onSaved
+        _name = State(initialValue: profile?.name ?? "")
+        _hostname = State(initialValue: profile?.hostname ?? "")
+        _port = State(initialValue: String(profile?.port ?? 5900))
+        _isFavorite = State(initialValue: profile?.isFavorite ?? false)
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -121,6 +161,7 @@ struct CreateConnectionView: View {
     @State private var password = ""
     @State private var navigateToSession = false
 
+    private var host: String { hostname.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var portNumber: UInt16? { RemoteInput.port(port) }
 
     var body: some View {
@@ -135,52 +176,65 @@ struct CreateConnectionView: View {
                     .keyboardType(.numberPad)
             }
 
-            Section("Authentication") {
-                TextField("Username", text: $username)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                SecureField("Password", text: $password)
+            Toggle("Favorite", isOn: $isFavorite)
+
+            if profile == nil {
+                Section("Authentication") {
+                    TextField("Username", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Password", text: $password)
+                }
             }
 
             if let portValue = portNumber {
                 Section {
-                    Button("Save Profile") {
+                    Button(profile == nil ? "Save Profile" : "Save Changes") {
                         saveProfile(portValue)
                     }
-                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(host.isEmpty)
 
-                    Button("Connect") {
-                        if !username.isEmpty || !password.isEmpty {
-                            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+                    if profile == nil {
+                        Button("Connect") {
+                            if !username.isEmpty || !password.isEmpty {
+                                CredentialStore.stage(host: host, port: portValue, username: username, password: password)
+                            }
+                            navigateToSession = true
                         }
-                        navigateToSession = true
+                        .disabled(host.isEmpty)
                     }
-                    .disabled(hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
                 Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
             }
         }
-        .navigationTitle("New Connection")
+        .navigationTitle(profile == nil ? "New Connection" : "Edit Profile")
+        .alert("Server already saved", isPresented: $conflict) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Edit the existing profile for this host and port.")
+        }
         .navigationDestination(isPresented: $navigateToSession) {
             if let portNumber {
-                SessionView(hostname: hostname, port: portNumber)
+                SessionView(hostname: host, port: portNumber)
             }
         }
     }
 
     private func saveProfile(_ portValue: UInt16) {
-        let profile = ServerProfile(
-            name: name.isEmpty ? hostname : name,
-            hostname: hostname,
-            port: portValue
-        )
-        ProfileStore.add(profile)
-
-        if !username.isEmpty || !password.isEmpty {
-            CredentialStore.stage(host: hostname, port: portValue, username: username, password: password)
+        var updated = ServerProfile(name: name.isEmpty ? host : name, hostname: host, port: portValue)
+        updated.isFavorite = isFavorite
+        guard let profiles = ProfileStore.replacing(profile, with: updated, in: ProfileStore.loadAll()) else {
+            conflict = true
+            return
         }
-
+        ProfileStore.saveAll(profiles)
+        if let profile, profile.hostname != host || profile.port != portValue {
+            CredentialStore.delete(host: profile.hostname, port: profile.port)
+        }
+        if !username.isEmpty || !password.isEmpty {
+            CredentialStore.stage(host: host, port: portValue, username: username, password: password)
+        }
         onSaved()
         dismiss()
     }

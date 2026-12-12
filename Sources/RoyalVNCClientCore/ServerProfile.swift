@@ -5,6 +5,7 @@ public struct ServerProfile: Identifiable, Codable, Hashable {
     public var name: String
     public var hostname: String
     public var port: UInt16
+    public var isFavorite = false
 
     public init(name: String, hostname: String, port: UInt16) {
         #if os(iOS)
@@ -17,10 +18,11 @@ public struct ServerProfile: Identifiable, Codable, Hashable {
         self.port = port
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, hostname, port }
+    private enum CodingKeys: String, CodingKey { case id, name, hostname, port, isFavorite }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        isFavorite = try values.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
         name = try values.decode(String.self, forKey: .name)
         hostname = try values.decode(String.self, forKey: .hostname)
         port = try values.decode(UInt16.self, forKey: .port)
@@ -48,6 +50,22 @@ public enum ProfileStore {
     public static func saveAll(_ profiles: [ServerProfile]) {
         guard let data = try? JSONEncoder().encode(profiles) else { return }
         UserDefaults.standard.set(data, forKey: key)
+    }
+
+    public static func replacing(_ original: ServerProfile?, with profile: ServerProfile,
+                                 in profiles: [ServerProfile]) -> [ServerProfile]? {
+        var updated = profiles
+        guard !profiles.contains(where: {
+            $0.id != original?.id && $0.port == profile.port &&
+            $0.hostname.caseInsensitiveCompare(profile.hostname) == .orderedSame
+        }) else { return nil }
+        if let original {
+            guard let index = profiles.firstIndex(where: { $0.id == original.id }) else { return nil }
+            updated[index] = profile
+        } else {
+            updated.append(profile)
+        }
+        return updated
     }
 
     public static func add(_ profile: ServerProfile) {

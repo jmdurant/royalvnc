@@ -14,13 +14,14 @@ final class VNCSession: ClientSession {
                 isShared: appSettings.isShared,
                 isScalingEnabled: appSettings.isScalingEnabled,
                 useDisplayLink: false,
-                inputMode: .none,
+                inputMode: RemoteInput.mode,
                 isClipboardRedirectionEnabled: appSettings.isClipboardRedirectionEnabled,
                 colorDepth: appSettings.colorDepth,
                 frameEncodings: appSettings.frameEncodings
             )
 
         }
+        automaticallyReconnect = ConnectionSettings.shared.automaticallyReconnect
     }
 }
 #endif

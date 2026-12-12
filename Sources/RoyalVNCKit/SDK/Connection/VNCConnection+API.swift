@@ -91,6 +91,7 @@ public extension VNCConnection {
 
             updateMouseButtonState(wheel: wheel,
                                    isDown: false)
+            enqueueMouseEvent(nonNormalizedX: x, nonNormalizedY: y)
         }
     }
 }
