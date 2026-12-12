@@ -74,14 +74,19 @@ struct SessionView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 8) {
-                        if session.status == .connecting || session.status == .disconnecting {
+                        if let delay = session.retryDelay {
+                            ProgressView("Retrying in \(delay)s…").font(.caption)
+                        } else if session.status == .connecting || session.status == .disconnecting {
                             ProgressView("Connecting…")
                         } else {
                             Text(session.errorMessage ?? "Disconnected").font(.caption)
                             Button("Retry", action: connect)
                         }
                         Text(options.transportLabel).font(.caption2).foregroundStyle(.secondary)
-                        Button("Back") { dismiss() }
+                        Button(session.retryDelay == nil ? "Back" : "Cancel") {
+                            session.disconnect()
+                            dismiss()
+                        }
                     }
                 }
             }
@@ -94,7 +99,7 @@ struct SessionView: View {
         .sheet(isPresented: $controls, onDismiss: {
             crownFocused = true
         }) { controlList }
-        .onAppear { if session.connection == nil { connect() } }
+        .onAppear { if session.connection == nil && session.retryDelay == nil { connect() } }
         .onDisappear { session.disconnect() }
         .onChange(of: session.status) {
             if session.status == .disconnected { controls = false }

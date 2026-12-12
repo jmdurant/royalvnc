@@ -30,6 +30,8 @@ Open **Practice**, tap **Pan**, then select **Pointer**. Tap to click, double-ta
 
 The standalone Watch target is separate from the iOS TestFlight app. On both device and simulator, choose **New Server**, a saved profile or a nearby server to connect directly. Practice is optional and stays offline. Verify connectivity on a physical Watch because [watchOS restricts low-level networking](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos) and simulator behavior can differ.
 
+On the Watch, **Settings → Connection → Auto Reconnect** is on by default. If an established session drops because of a network error, the app retries after 2, 4 and 8 seconds. Tap **Cancel** during the wait to stop retrying. Disconnecting manually ends the session.
+
 ### Encodings
 - Tight
 - Zlib

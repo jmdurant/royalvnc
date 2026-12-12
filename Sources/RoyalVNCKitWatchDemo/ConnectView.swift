@@ -18,6 +18,7 @@ struct ConnectView: View {
                     Section("Saved") {
                         ForEach(savedProfiles) { profile in
                             serverLink(profile.name, host: profile.hostname, port: profile.port, options: profile.options)
+                                .accessibilityIdentifier("watch.saved.\(profile.hostname).\(profile.port)")
                         }
                         .onDelete { indices in
                             for index in indices { ProfileStore.delete(savedProfiles[index]) }

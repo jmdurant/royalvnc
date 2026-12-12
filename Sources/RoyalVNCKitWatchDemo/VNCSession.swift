@@ -19,8 +19,8 @@ final class VNCSession: ClientSession {
                 colorDepth: appSettings.colorDepth,
                 frameEncodings: appSettings.frameEncodings
             )
-
         }
+        automaticallyReconnect = ConnectionSettings.shared.automaticallyReconnect
     }
 }
 #endif

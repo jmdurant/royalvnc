@@ -22,6 +22,7 @@ struct SettingsView: View {
             }
 
             Section("Connection") {
+                Toggle("Auto Reconnect", isOn: $settings.automaticallyReconnect)
                 Toggle("Shared Session", isOn: $settings.isShared)
                 Toggle("Server Scaling", isOn: $settings.isScalingEnabled)
             }
@@ -29,6 +30,7 @@ struct SettingsView: View {
             Section {
                 Button("Reset to Defaults") {
                     settings.colorDepth = .depth16Bit
+                    settings.automaticallyReconnect = true
                     settings.isShared = true
                     settings.isScalingEnabled = true
                     settings.frameEncodings = .default

@@ -37,6 +37,18 @@ private final class DesktopPeer {
         listener.start(queue: queue)
     }
 
+    func dropSession() {
+        queue.sync {
+            connection?.cancel()
+            connection = nil
+            sentFrame = false
+            pixelBytes = 4
+            pressed = 0
+            receivedWheel = false
+            escapeDown = false
+        }
+    }
+
     func stop() {
         queue.sync {
             listener.cancel()
@@ -52,9 +64,11 @@ private final class DesktopPeer {
     }
 
     private func read(_ count: Int, then: @escaping ([UInt8]) -> Void) {
-        connection?.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, _ in
+        guard let current = connection else { return }
+        current.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, _ in
+            guard self.connection === current else { return }
             guard let data, data.count == count else {
-                if self.connection != nil { self.disconnected.fulfill() }
+                self.disconnected.fulfill()
                 return
             }
             then(Array(data))
@@ -150,6 +164,39 @@ final class WatchSessionTests: XCTestCase {
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         row.tap()
+    }
+
+    @MainActor func testSavedServerReconnectsAfterDrop() throws {
+        let peer = try DesktopPeer()
+        defer { peer.stop() }
+        wait(for: [peer.ready], timeout: 5)
+        let port = try XCTUnwrap(peer.listener.port).rawValue
+        let app = XCUIApplication()
+        app.launchEnvironment["WATCH_TEST_LOOPBACK_PORT"] = String(port)
+        app.launch()
+        let newServer = app.buttons["New Server"]
+        XCTAssertTrue(newServer.waitForExistence(timeout: 10))
+        newServer.tap()
+        tapRow("Save Profile", in: app)
+        let saved = app.buttons["watch.saved.127.0.0.1.\(port)"]
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        app.terminate()
+        app.launchEnvironment.removeValue(forKey: "WATCH_TEST_LOOPBACK_PORT")
+        app.launch()
+        XCTAssertTrue(saved.waitForExistence(timeout: 10))
+        saved.tap()
+        let frame = app.descendants(matching: .any)["watch.remote.frame"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 8))
+        peer.dropSession()
+        XCTAssertTrue(frame.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(frame.waitForExistence(timeout: 10))
+        app.buttons["Pan, open controls"].tap()
+        tapRow("Disconnect", in: app)
+        wait(for: [peer.disconnected], timeout: 5)
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.swipeLeft()
+        app.buttons["trash"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
     }
 
     @MainActor func testLivePointer() throws {
