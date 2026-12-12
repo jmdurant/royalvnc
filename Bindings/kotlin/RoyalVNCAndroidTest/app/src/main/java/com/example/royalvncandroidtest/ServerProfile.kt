@@ -10,13 +10,17 @@ data class ServerProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
     val hostname: String,
-    val port: Int = 5900
+    val port: Int = 5900,
+    val transport: Transport = Transport.PLAIN,
+    val viewOnly: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
         put("hostname", hostname)
         put("port", port)
+        put("transport", transport.name)
+        put("viewOnly", viewOnly)
     }
 
     companion object {
@@ -24,12 +28,14 @@ data class ServerProfile(
             id = json.getString("id"),
             name = json.getString("name"),
             hostname = json.getString("hostname"),
-            port = json.optInt("port", 5900)
+            port = json.optInt("port", 5900),
+            transport = Transport.valueOf(json.optString("transport", Transport.PLAIN.name)),
+            viewOnly = json.optBoolean("viewOnly", false)
         )
     }
 }
 
-class ProfileStore(context: Context) {
+class ProfileStore(private val context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("server_profiles", Context.MODE_PRIVATE)
 
@@ -49,13 +55,24 @@ class ProfileStore(context: Context) {
         prefs.edit().putString("profiles", array.toString()).apply()
     }
 
-    fun addProfile(profile: ServerProfile) {
-        val profiles = loadProfiles().toMutableList()
-        profiles.add(profile)
-        saveProfiles(profiles)
+    fun saveProfile(profile: ServerProfile) {
+        val profiles = loadProfiles()
+        val old = profiles.firstOrNull { it.id == profile.id }
+        val updated = if (old == null) profiles + profile else profiles.map { if (it == old) profile else it }
+        saveProfiles(updated)
+        old?.let { deleteUnusedCredential(it, updated) }
     }
 
     fun removeProfile(id: String) {
-        saveProfiles(loadProfiles().filter { it.id != id })
+        val profiles = loadProfiles()
+        val updated = profiles.filter { it.id != id }
+        saveProfiles(updated)
+        profiles.firstOrNull { it.id == id }?.let { deleteUnusedCredential(it, updated) }
+    }
+
+    private fun deleteUnusedCredential(old: ServerProfile, remaining: List<ServerProfile>) {
+        if (remaining.none { it.hostname == old.hostname && it.port == old.port && it.transport == old.transport }) {
+            CredentialStore(context, old.transport).deleteCredentials(old.hostname, old.port)
+        }
     }
 }

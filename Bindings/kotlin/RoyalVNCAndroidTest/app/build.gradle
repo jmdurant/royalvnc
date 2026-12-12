@@ -8,8 +8,10 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.royalvncandroidtest"
+        applicationId = "com.doctordurant.desktopondemand"
         minSdk = 29
+        // Only ship ABIs with both the Swift engine and its runtime.
+        ndk { abiFilters "arm64-v8a" }
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"

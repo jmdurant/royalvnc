@@ -19,6 +19,10 @@ class ConnectionSettings(context: Context) {
             prefs.edit().putInt("color_depth", value.rawValue).apply()
         }
 
+    var reconnect: Boolean
+        get() = prefs.getBoolean("reconnect", true)
+        set(value) { prefs.edit().putBoolean("reconnect", value).apply() }
+
     var isShared: Boolean
         get() = prefs.getBoolean("is_shared", true)
         set(value) {

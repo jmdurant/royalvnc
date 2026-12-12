@@ -45,6 +45,10 @@ data class VncSettings(
         }
     }
 
+    fun useSecureChannel(fd: Int, x509Vnc: Boolean) {
+        check(RoyalVNCKit.rvnc_settings_secure_channel(ptr, fd, x509Vnc.toCByte()).toBool())
+    }
+
     override fun close() {
         RoyalVNCKit.rvnc_settings_destroy(ptr)
     }

@@ -81,7 +81,10 @@ public final class VNCConnection: NSObjectOrAnyObject {
         connectionSettings.transport = transport
         let connection = NWConnection(settings: connectionSettings)
 #else
-		let connection = SocketNetworkConnection(settings: connectionSettings)
+#if os(Android)
+        connectionSettings.secureChannel = settings.secureChannel
+#endif
+        let connection = SocketNetworkConnection(settings: connectionSettings)
 #endif
 
         connection.setStatusUpdateHandler(connectionStatusDidChange)

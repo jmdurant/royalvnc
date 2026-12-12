@@ -28,6 +28,11 @@ public extension VNCConnection {
 #endif
 		public let port: UInt16
 
+#if os(Android)
+        // Retained for the connection lifetime, never an address to dial.
+        var secureChannel: Socket?
+        var negotiatedX509Vnc = false
+#endif
 #if canImport(Network)
         /// Captured when the connection is created.
         public var transport: VNCTransport = .plain

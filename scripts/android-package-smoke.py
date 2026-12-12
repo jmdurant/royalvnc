@@ -16,6 +16,9 @@ for module in ['royalvnc', 'swiftRuntime']:
         raise SystemExit(f'No native libraries staged for {module}')
     expected.update(path.name for path in libraries)
 with ZipFile(apks[0]) as apk:
+    for path in apk.namelist():
+        if path.startswith("lib/") and path.endswith(".so") and not path.startswith("lib/arm64-v8a/"):
+            raise SystemExit(f'Unsupported ABI advertised by {path}')
     packaged = {Path(name).name for name in apk.namelist() if name.startswith('lib/arm64-v8a/')}
     missing = expected - packaged
     if missing:

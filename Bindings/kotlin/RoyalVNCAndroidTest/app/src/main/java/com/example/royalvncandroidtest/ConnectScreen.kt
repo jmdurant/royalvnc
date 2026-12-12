@@ -1,6 +1,15 @@
 package com.example.royalvncandroidtest
 
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -21,7 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 fun ConnectScreen(
     discoveredServers: StateFlow<List<DiscoveredServer>>,
     profileStore: ProfileStore,
-    onConnect: (String, Int) -> Unit,
+    onConnect: (ServerProfile) -> Unit,
     onSettings: () -> Unit
 ) {
     val servers by discoveredServers.collectAsState()
@@ -30,6 +39,13 @@ fun ConnectScreen(
     var hostname by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("5900") }
     var showAddProfile by remember { mutableStateOf(false) }
+    var transport by remember { mutableStateOf(Transport.PLAIN) }
+    var viewOnly by remember { mutableStateOf(false) }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var editing by remember { mutableStateOf<ServerProfile?>(null) }
+    var draftTransport by remember { mutableStateOf(Transport.PLAIN) }
+    var draftViewOnly by remember { mutableStateOf(false) }
     var profileName by remember { mutableStateOf("") }
     var profileHost by remember { mutableStateOf("") }
     var profilePort by remember { mutableStateOf("5900") }
@@ -37,7 +53,7 @@ fun ConnectScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("RoyalVNC") },
+                title = { Text("DesktopOnDemand") },
                 actions = {
                     IconButton(onClick = onSettings) {
                         Icon(Icons.Default.Settings, contentDescription = "Settings")
@@ -46,12 +62,21 @@ fun ConnectScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddProfile = true }) {
+            FloatingActionButton(onClick = {
+                editing = null
+                profileName = ""
+                draftTransport = transport
+                draftViewOnly = viewOnly
+                profileHost = hostname
+                profilePort = port
+                showAddProfile = true
+            }) {
                 Icon(Icons.Default.Add, contentDescription = "Save Profile")
             }
         }
     ) { padding ->
         LazyColumn(
+            state = list,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
@@ -68,7 +93,8 @@ fun ConnectScreen(
                             value = hostname,
                             onValueChange = { hostname = it },
                             label = { Text("Hostname or IP") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().fieldNavigation(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true
                         )
                         Spacer(Modifier.height(8.dp))
@@ -76,22 +102,24 @@ fun ConnectScreen(
                             value = port,
                             onValueChange = { port = it },
                             label = { Text("Port") },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().fieldNavigation(),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                             singleLine = true
                         )
                         Spacer(Modifier.height(12.dp))
+                        SessionChoices(transport, viewOnly, { transport = it }, { viewOnly = it })
+                        val number = validPort(port)
+                        if (number == null) Text("Enter a port from 1 to 65535.")
                         Button(
                             onClick = {
-                                val p = port.toIntOrNull() ?: 5900
-                                if (hostname.isNotBlank()) {
-                                    onConnect(hostname.trim(), p)
-                                }
+                                if (number != null) onConnect(ServerProfile(
+                                    name = hostname.trim(), hostname = hostname.trim(), port = number,
+                                    transport = transport, viewOnly = viewOnly
+                                ))
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = hostname.isNotBlank()
-                        ) {
-                            Text("Connect")
-                        }
+                            modifier = Modifier.fillMaxWidth().tvFocusHighlight(),
+                            enabled = hostname.isNotBlank() && number != null
+                        ) { Text("Connect") }
                     }
                 }
             }
@@ -108,7 +136,18 @@ fun ConnectScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .tvFocusHighlight()
-                            .clickable { onConnect(server.hostname, server.port) }
+                            .clickable {
+                                hostname = server.hostname
+                                port = server.port.toString()
+                                val match = profiles.firstOrNull {
+                                    it.hostname.equals(hostname, ignoreCase = true) && it.port == server.port
+                                }
+                                if (match != null) {
+                                    transport = match.transport
+                                    viewOnly = match.viewOnly
+                                }
+                                scope.launch { list.scrollToItem(0) }
+                            }
                     ) {
                         Row(
                             modifier = Modifier
@@ -147,7 +186,7 @@ fun ConnectScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .tvFocusHighlight()
-                            .clickable { onConnect(profile.hostname, profile.port) }
+                            .clickable { onConnect(profile) }
                     ) {
                         Row(
                             modifier = Modifier
@@ -164,11 +203,21 @@ fun ConnectScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(profile.name, style = MaterialTheme.typography.bodyLarge)
                                 Text(
-                                    "${profile.hostname}:${profile.port}",
+                                    "${profile.hostname}:${profile.port} · ${profile.transport.label}" +
+                                        if (profile.viewOnly) " · View Only" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            IconButton(onClick = {
+                                editing = profile
+                                profileName = profile.name
+                                profileHost = profile.hostname
+                                profilePort = profile.port.toString()
+                                draftTransport = profile.transport
+                                draftViewOnly = profile.viewOnly
+                                showAddProfile = true
+                            }) { Icon(Icons.Default.Edit, contentDescription = "Edit") }
                             IconButton(onClick = {
                                 profileStore.removeProfile(profile.id)
                                 profiles = profileStore.loadProfiles()
@@ -190,15 +239,15 @@ fun ConnectScreen(
     if (showAddProfile) {
         AlertDialog(
             onDismissRequest = { showAddProfile = false },
-            title = { Text("Save Profile") },
+            title = { Text(if (editing == null) "Save Profile" else "Edit Profile") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(
                         value = profileName,
                         onValueChange = { profileName = it },
                         label = { Text("Name") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().fieldNavigation()
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -206,7 +255,7 @@ fun ConnectScreen(
                         onValueChange = { profileHost = it },
                         label = { Text("Hostname or IP") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().fieldNavigation()
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -214,19 +263,22 @@ fun ConnectScreen(
                         onValueChange = { profilePort = it },
                         label = { Text("Port") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().fieldNavigation()
                     )
+                    SessionChoices(draftTransport, draftViewOnly, { draftTransport = it }, { draftViewOnly = it })
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         if (profileName.isNotBlank() && profileHost.isNotBlank()) {
-                            profileStore.addProfile(
+                            profileStore.saveProfile(
                                 ServerProfile(
+                                    id = editing?.id ?: java.util.UUID.randomUUID().toString(),
                                     name = profileName.trim(),
                                     hostname = profileHost.trim(),
-                                    port = profilePort.toIntOrNull() ?: 5900
+                                    port = validPort(profilePort) ?: return@TextButton,
+                                    transport = draftTransport, viewOnly = draftViewOnly
                                 )
                             )
                             profiles = profileStore.loadProfiles()
@@ -236,7 +288,7 @@ fun ConnectScreen(
                             showAddProfile = false
                         }
                     },
-                    enabled = profileName.isNotBlank() && profileHost.isNotBlank()
+                    enabled = profileName.isNotBlank() && profileHost.isNotBlank() && validPort(profilePort) != null
                 ) {
                     Text("Save")
                 }
@@ -256,7 +308,7 @@ fun ConnectScreen(
  * devices focus is never traversed, so nothing is drawn.
  */
 @Composable
-private fun Modifier.tvFocusHighlight(): Modifier {
+internal fun Modifier.tvFocusHighlight(): Modifier {
     var focused by remember { mutableStateOf(false) }
     return this
         .onFocusChanged { focused = it.isFocused }
@@ -271,4 +323,48 @@ private fun Modifier.tvFocusHighlight(): Modifier {
                 Modifier
             }
         )
+}
+
+internal fun validPort(text: String): Int? =
+    text.takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()?.takeIf { it in 1..65535 }
+
+@Composable
+internal fun Modifier.fieldNavigation(): Modifier {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    return onPreviewKeyEvent {
+        val direction = when (it.key) {
+            Key.DirectionDown -> FocusDirection.Next
+            Key.DirectionUp -> FocusDirection.Previous
+            else -> return@onPreviewKeyEvent false
+        }
+        if (it.type == KeyEventType.KeyDown) {
+            keyboard?.hide()
+            focus.moveFocus(direction)
+        }
+        true
+    }
+}
+
+@Composable
+private fun SessionChoices(transport: Transport, viewOnly: Boolean,
+                           choose: (Transport) -> Unit, setViewOnly: (Boolean) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f)) {
+            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.tvFocusHighlight()) {
+                Text(transport.label)
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                Transport.entries.forEach { option ->
+                    DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                        choose(option)
+                        expanded = false
+                    })
+                }
+            }
+        }
+        Text("View Only")
+        Switch(checked = viewOnly, onCheckedChange = setViewOnly, modifier = Modifier.padding(start = 8.dp))
+    }
 }

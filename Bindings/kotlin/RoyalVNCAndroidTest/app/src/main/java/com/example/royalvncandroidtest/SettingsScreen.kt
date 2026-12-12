@@ -27,6 +27,8 @@ fun SettingsScreen(
     }
 
     var colorDepth by remember { mutableStateOf(settings.colorDepth) }
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    var reconnect by remember { mutableStateOf(settings.reconnect) }
     var isShared by remember { mutableStateOf(settings.isShared) }
     var isScaling by remember { mutableStateOf(settings.isScalingEnabled) }
     var isClipboard by remember { mutableStateOf(settings.isClipboardRedirectionEnabled) }
@@ -164,6 +166,13 @@ fun SettingsScreen(
 
             // Connection Options
             Text("Connection", style = MaterialTheme.typography.titleMedium)
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Switch(checked = reconnect, onCheckedChange = {
+                    reconnect = it
+                    settings.reconnect = it
+                })
+                Text("Auto Reconnect", modifier = Modifier.padding(start = 8.dp))
+            }
             Spacer(Modifier.height(8.dp))
 
             Row(
@@ -215,6 +224,7 @@ fun SettingsScreen(
                 onClick = {
                     settings.resetToDefaults()
                     colorDepth = VncColorDepth.BIT24
+                    reconnect = true
                     isShared = true
                     isScaling = true
                     isClipboard = false

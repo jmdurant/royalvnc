@@ -42,11 +42,10 @@ enum class InputMode(val label: String) {
 @Composable
 fun SessionScreen(
     session: VncSession,
-    onDisconnected: () -> Unit
 ) {
     val framebuffer by session.framebufferImage
     val cursor by session.cursorImage
-    val isConnected by session.isConnected
+    androidx.activity.compose.BackHandler { session.disconnect() }
     val statusText by session.statusText
     val fbWidth by session.framebufferWidth
     val fbHeight by session.framebufferHeight
@@ -58,6 +57,12 @@ fun SessionScreen(
     var showToolbar by remember { mutableStateOf(true) }
     var showActions by remember { mutableStateOf(false) }
     var showKeyboard by remember { mutableStateOf(false) }
+    LaunchedEffect(framebuffer == null) {
+        if (framebuffer == null) {
+            showActions = false
+            showKeyboard = false
+        }
+    }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var viewSize by remember { mutableStateOf(IntSize.Zero) }
@@ -255,7 +260,7 @@ fun SessionScreen(
                     color = Color.Black.copy(alpha = 0.6f)
                 ) {
                     Text(
-                        inputMode.label,
+                        if (session.profile.viewOnly) "View Only" else inputMode.label,
                         color = Color.White,
                         fontSize = 12.sp,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -284,43 +289,47 @@ fun SessionScreen(
                         Icon(Icons.Default.Close, "Disconnect", tint = Color.Red)
                     }
 
-                    // Input mode toggle
-                    IconButton(onClick = {
-                        inputMode = if (inputMode == InputMode.DIRECT) InputMode.TRACKPAD else InputMode.DIRECT
-                    }) {
-                        Text(
-                            if (inputMode == InputMode.DIRECT) "D" else "T",
-                            color = Color.White,
-                            fontSize = 16.sp
-                        )
-                    }
-
-                    // Keyboard
-                    IconButton(onClick = {
-                        showKeyboard = !showKeyboard
-                        if (showKeyboard) {
-                            try {
-                                keyboardFocusRequester.requestFocus()
-                            } catch (_: Exception) {}
-                            keyboardController?.show()
-                        } else {
-                            keyboardController?.hide()
-                            focusManager.clearFocus()
+                    if (session.profile.viewOnly) {
+                        Text("View Only", color = Color.White)
+                    } else {
+                        // Input mode toggle
+                        IconButton(onClick = {
+                            inputMode = if (inputMode == InputMode.DIRECT) InputMode.TRACKPAD else InputMode.DIRECT
+                        }) {
+                            Text(
+                                if (inputMode == InputMode.DIRECT) "D" else "T",
+                                color = Color.White,
+                                fontSize = 16.sp
+                            )
                         }
-                    }) {
-                        Icon(Icons.Default.Create, "Keyboard", tint = Color.White)
-                    }
 
-                    // Actions menu
-                    IconButton(onClick = { showActions = true }) {
-                        Icon(Icons.Default.MoreVert, "Actions", tint = Color.White)
+                        // Keyboard
+                        IconButton(onClick = {
+                            showKeyboard = !showKeyboard
+                            if (showKeyboard) {
+                                try {
+                                    keyboardFocusRequester.requestFocus()
+                                } catch (_: Exception) {}
+                                keyboardController?.show()
+                            } else {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                            }
+                        }) {
+                            Icon(Icons.Default.Create, "Keyboard", tint = Color.White)
+                        }
+
+                        // Actions menu
+                        IconButton(onClick = { showActions = true }) {
+                            Icon(Icons.Default.MoreVert, "Actions", tint = Color.White)
+                        }
                     }
                 }
             }
         }
 
         // Swipe-up grab bar (when toolbar hidden)
-        if (!showToolbar && framebuffer != null) {
+        if (!showToolbar && framebuffer != null && !session.profile.viewOnly) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -388,14 +397,16 @@ fun SessionScreen(
             title = { Text("Authentication Required") },
             text = {
                 Column {
-                    OutlinedTextField(
-                        value = username,
-                        onValueChange = { username = it },
-                        label = { Text("Username") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
+                    if (session.needsUsername.value) {
+                        OutlinedTextField(
+                            value = username,
+                            onValueChange = { username = it },
+                            label = { Text("Username") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     OutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
@@ -477,12 +488,7 @@ fun SessionScreen(
         )
     }
 
-    // Handle disconnection
-    LaunchedEffect(isConnected) {
-        if (!isConnected && framebuffer == null && statusText != "Connecting...") {
-            onDisconnected()
-        }
-    }
+
 }
 
 @Composable

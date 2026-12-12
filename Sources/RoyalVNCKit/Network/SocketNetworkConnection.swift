@@ -104,6 +104,17 @@ final class SocketNetworkConnection: NetworkConnection, @unchecked Sendable {
         updateStatus(.preparing)
         lock.unlock()
 
+#if os(Android)
+        if let channel = settings.secureChannel {
+            lock.lock()
+            if !terminal {
+                socket = channel
+                updateStatus(.ready)
+            }
+            lock.unlock()
+            return
+        }
+#endif
         if let initializationError {
             fail(initializationError)
             return

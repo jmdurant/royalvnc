@@ -102,3 +102,17 @@ public func rvnc_settings_create(_ isDebugLoggingEnabled: Bool,
 public func rvnc_settings_destroy(_ settings: rvnc_settings_t) {
     VNCConnection.Settings.autoreleasePointer(settings)
 }
+
+#if os(Android)
+/// Bind an already verified, private transport before constructing the VNC connection.
+@_cdecl("rvnc_settings_secure_channel")
+@_spi(RoyalVNCKitC)
+@available(*, unavailable)
+public func rvnc_settings_secure_channel(_ settings: rvnc_settings_t, _ descriptor: Int32, _ x509Vnc: Bool) -> Bool {
+    let target = VNCConnection.Settings.fromPointer(settings)
+    guard target.secureChannel == nil, let socket = try? Socket(duplicating: descriptor) else { return false }
+    target.secureChannel = socket
+    target.negotiatedX509Vnc = x509Vnc
+    return true
+}
+#endif

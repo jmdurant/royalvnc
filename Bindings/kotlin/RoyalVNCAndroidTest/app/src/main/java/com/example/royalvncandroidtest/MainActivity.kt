@@ -23,7 +23,6 @@ class MainActivity : ComponentActivity() {
 
         val context = this
         val profileStore = ProfileStore(context)
-        val credentialStore = CredentialStore(context)
         val connectionSettings = ConnectionSettings(context)
         nsdBrowser = NsdBrowser(context)
         val isTv = packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
@@ -43,26 +42,22 @@ class MainActivity : ComponentActivity() {
                         ConnectScreen(
                             discoveredServers = nsdBrowser!!.servers,
                             profileStore = profileStore,
-                            onConnect = { hostname, port ->
+                            onConnect = { target ->
                                 nsdBrowser?.stopDiscovery()
 
                                 vncSession?.close()
                                 vncSession = VncSession(
-                                    hostname = hostname,
-                                    port = port,
+                                    profile = target,
                                     settings = connectionSettings,
-                                    credentialStore = credentialStore,
+                                    credentialStore = CredentialStore(context, target.transport),
                                     onDisconnected = { errorMessage ->
-                                        Handler(Looper.getMainLooper()).post {
-                                            errorMessage?.let {
-                                                Toast.makeText(context, it, Toast.LENGTH_LONG).show()
-                                            }
-                                            currentScreen = Screen.CONNECT
-                                        }
+                                        vncSession = null
+                                        errorMessage?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
+                                        currentScreen = Screen.CONNECT
                                     }
                                 )
-                                vncSession?.connect()
                                 currentScreen = Screen.SESSION
+                                vncSession?.connect()
                             },
                             onSettings = {
                                 currentScreen = Screen.SETTINGS
@@ -76,20 +71,10 @@ class MainActivity : ComponentActivity() {
                                 TvSessionScreen(
                                     session = session,
                                     settings = connectionSettings,
-                                    onDisconnected = {
-                                        vncSession?.close()
-                                        vncSession = null
-                                        currentScreen = Screen.CONNECT
-                                    }
                                 )
                             } else {
                                 SessionScreen(
                                     session = session,
-                                    onDisconnected = {
-                                        vncSession?.close()
-                                        vncSession = null
-                                        currentScreen = Screen.CONNECT
-                                    }
                                 )
                             }
                         } ?: run {

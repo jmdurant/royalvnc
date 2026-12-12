@@ -20,6 +20,9 @@ data class VncConnectionState(
     val shouldDisplayToUser: Boolean
         get() = RoyalVNCKit.rvnc_connection_state_error_should_display_to_user_get(ptr).toBool()
 
+    val retryable: Boolean
+        get() = RoyalVNCKit.rvnc_connection_state_retryable(ptr).toBool()
+
     val isAuthenticationError: Boolean
         get() = RoyalVNCKit.rvnc_connection_state_error_is_authentication_error_get(ptr).toBool()
 

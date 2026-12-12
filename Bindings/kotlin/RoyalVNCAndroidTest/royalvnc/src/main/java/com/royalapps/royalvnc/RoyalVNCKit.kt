@@ -252,6 +252,9 @@ object RoyalVNCKit {
         frameEncodings: Pointer? /* rvnc_settings_t */
     ): Pointer /* rvnc_settings_t */
 
+    external fun rvnc_settings_secure_channel(settings: Pointer, descriptor: Int, x509Vnc: Byte): Byte
+    external fun rvnc_connection_state_retryable(state: Pointer): Byte
+
     external fun rvnc_settings_destroy(
         settings: Pointer /* rvnc_settings_t */
     )

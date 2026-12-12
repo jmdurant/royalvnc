@@ -133,6 +133,13 @@ python3 scripts/check-ios-release.py path/to/RoyalVNC.ipa
 
 ### Android phone and TV app
 
+DesktopOnDemand uses `com.doctordurant.desktopondemand` on Android phones and TVs. It installs separately from the original `com.example.royalvncandroidtest` demo. Recreate saved servers in the new app. Credentials are stored separately for each transport.
+
+Choose **Direct TLS**, **VeNCrypt** (RFB 3.8, version 0.2, X509Vnc), or **Unencrypted VNC**. The encrypted options use Android's certificate trust store and check the server name. They never downgrade to plain VNC. Use the hostname on the certificate. Nearby servers populate Quick Connect so you can review options. Use the plus button to save a profile. **View Only** disables input and clipboard forwarding. **Auto Reconnect** retries eligible network failures after 2, 4 and 8 seconds following an established session.
+
+On TV, use the D-pad to move and Select to click. Back opens Controls or cancels a pending connection. Choose Scroll for both axes, Drag to hold the left button until Select, or Pan to navigate a zoomed desktop. Select in Scroll or Pan reopens Controls. Choose Fit Screen to reset the viewport. The A, B, X and Y gamepad buttons map to Select, right click, Escape and Controls.
+
+
 Native builds currently require macOS, Homebrew, a JDK 21 installation, and the Android SDK (set `JAVA_HOME` and `ANDROID_HOME`). Install/build the matching Swift Android toolchain and native runtime before assembling the app:
 
 ```sh

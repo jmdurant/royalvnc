@@ -10,17 +10,25 @@ import com.royalapps.royalvnc.*
 import java.lang.ref.WeakReference
 
 class VncSession(
-    private val hostname: String,
-    private val port: Int,
+    val profile: ServerProfile,
     private val settings: ConnectionSettings,
     private val credentialStore: CredentialStore,
     private val onDisconnected: (String?) -> Unit
 ) : VncLoggerDelegate, VncConnectionDelegate {
 
+    private val hostname = profile.hostname
+    private val port = profile.port
+    private var channel: SecureChannel? = null
+    private var retryIndex = 0
+    private var established = false
+    private var stopping = false
+    private val retry = Runnable { if (!closed && !stopping) connect() }
+
     val framebufferImage = mutableStateOf<ImageBitmap?>(null)
     val cursorImage = mutableStateOf<ImageBitmap?>(null)
     val isConnected = mutableStateOf(false)
     val statusText = mutableStateOf("Connecting...")
+    val needsUsername = mutableStateOf(false)
     val showCredentialPrompt = mutableStateOf(false)
     val framebufferWidth = mutableStateOf(0)
     val framebufferHeight = mutableStateOf(0)
@@ -29,10 +37,10 @@ class VncSession(
 
     private val logTag = "RVNC"
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var logger = VncLogger(WeakReference(this))
+    private val logger = VncLogger(WeakReference(this))
     private var vncSettings: VncSettings? = null
-    private var connection: VncConnection? = null
-    private var pixelBuffer: VncPixelBuffer? = null
+    @Volatile private var connection: VncConnection? = null
+    @Volatile private var pixelBuffer: VncPixelBuffer? = null
     private var pendingAuthRequest: VncAuthenticationRequest? = null
     private var closed = false
     private val credentials = SessionCredentials(
@@ -42,6 +50,49 @@ class VncSession(
 
     fun connect() {
         check(!closed) { "Session is closed" }
+        statusText.value = "Connecting · ${profile.transport.label}"
+        if (profile.transport == Transport.PLAIN) {
+            startNative(null)
+            return
+        }
+        val secure = try { SecureChannel() } catch (_: java.io.IOException) {
+            finish("Unable to create secure channel")
+            return
+        }
+        channel = secure
+        kotlin.concurrent.thread(name = "VNC TLS setup", isDaemon = true) {
+            val result = runCatching { secure.start(hostname, port, profile.transport) }
+            mainHandler.post {
+                if (closed || channel !== secure) return@post
+                result.fold(onSuccess = { socket ->
+                    startNative(secure)
+                    if (!closed && channel === secure) secure.forward(socket)
+                }, onFailure = { error ->
+                    secure.close()
+                    channel = null
+                    when (error) {
+                        is javax.net.ssl.SSLException -> finish("TLS verification or handshake failed")
+                        is java.net.ProtocolException -> finish(error.message)
+                        else -> finish("Could not reach the encrypted server", retryable = error is java.io.IOException)
+                    }
+                })
+            }
+        }
+    }
+
+    private fun finish(message: String?, retryable: Boolean = false) {
+        val delay = reconnectDelay(retryIndex, established, retryable, settings.reconnect && !stopping)
+        if (delay != null) {
+            retryIndex++
+            statusText.value = "Retrying in ${delay}s · Back to cancel"
+            mainHandler.postDelayed(retry, delay * 1000L)
+        } else {
+            close()
+            onDisconnected(message)
+        }
+    }
+
+    private fun startNative(secure: SecureChannel?) {
         credentials.load(credentialStore.loadCredentials(hostname, port))
 
         val encodings = settings.frameEncodings.toTypedArray()
@@ -53,14 +104,22 @@ class VncSession(
             settings.isShared,
             settings.isScalingEnabled,
             false,
-            VncInputMode.FORWARDKEYBOARDSHORTCUTSIFNOTINUSELOCALLY,
-            settings.isClipboardRedirectionEnabled,
+            if (profile.viewOnly) VncInputMode.NONE else VncInputMode.FORWARDKEYBOARDSHORTCUTSIFNOTINUSELOCALLY,
+            !profile.viewOnly && settings.isClipboardRedirectionEnabled,
             settings.colorDepth,
             if (encodings.isNotEmpty()) encodings else null
         )
 
         this.vncSettings = vncSettings
 
+        if (secure != null) {
+            try {
+                vncSettings.useSecureChannel(secure.nativeFd, profile.transport == Transport.VENCRYPT)
+            } catch (_: IllegalStateException) {
+                finish("Unable to attach secure channel")
+                return
+            }
+        }
         val connection = VncConnection(vncSettings, logger)
         this.connection = connection
 
@@ -69,8 +128,10 @@ class VncSession(
     }
 
     fun disconnect() {
+        if (closed || stopping) return
+        stopping = true
         cancelAuthentication()
-        connection?.disconnect()
+        connection?.disconnect() ?: finish(null)
     }
 
     fun submitCredentials(username: String, password: String) {
@@ -88,40 +149,54 @@ class VncSession(
     fun cancelAuthentication() {
         val request = pendingAuthRequest
         pendingAuthRequest = null
+        if (request != null) stopping = true
         request?.cancel()
         credentials.clear()
         showCredentialPrompt.value = false
     }
 
+    fun wheel(direction: VncMouseWheel) {
+        if (!profile.viewOnly && isConnected.value) {
+            connection?.mouseWheel(direction, cursorX.value.toInt().toShort(), cursorY.value.toInt().toShort(), 1)
+        }
+    }
+
     fun mouseMove(x: Short, y: Short) {
-        cursorX.value = x.toFloat()
-        cursorY.value = y.toFloat()
+        if (profile.viewOnly || !isConnected.value) return
+        cursorX.value = x.toUShort().toFloat()
+        cursorY.value = y.toUShort().toFloat()
         connection?.mouseMove(x, y)
     }
 
     fun mouseDown(button: VncMouseButton, x: Short, y: Short) {
+        if (profile.viewOnly || !isConnected.value) return
         connection?.mouseDown(button, x, y)
     }
 
     fun mouseUp(button: VncMouseButton, x: Short, y: Short) {
+        if (profile.viewOnly || !isConnected.value) return
         connection?.mouseUp(button, x, y)
     }
 
     fun click(button: VncMouseButton, x: Short, y: Short) {
+        if (profile.viewOnly || !isConnected.value) return
         mouseMove(x, y)
         mouseDown(button, x, y)
         mouseUp(button, x, y)
     }
 
     fun keyDown(key: Int) {
+        if (profile.viewOnly || !isConnected.value) return
         connection?.keyDown(key)
     }
 
     fun keyUp(key: Int) {
+        if (profile.viewOnly || !isConnected.value) return
         connection?.keyUp(key)
     }
 
     fun sendKey(key: Int) {
+        if (profile.viewOnly || !isConnected.value) return
         connection?.keyDown(key)
         connection?.keyUp(key)
     }
@@ -129,6 +204,9 @@ class VncSession(
     fun close() {
         if (closed) return
         closed = true
+        mainHandler.removeCallbacks(retry)
+        channel?.close()
+        channel = null
         cancelAuthentication()
         connection?.setDelegate(null)
         connection?.close()
@@ -157,15 +235,17 @@ class VncSession(
         val errorDescription = connectionState.errorDescription
         val shouldDisplay = connectionState.shouldDisplayToUser
         val authenticationError = connectionState.isAuthenticationError
+        val retryable = status == VncConnectionStatus.DISCONNECTED && connectionState.retryable
 
         mainHandler.post {
             if (closed || this.connection !== connection) return@post
             when (status) {
                 VncConnectionStatus.CONNECTING -> {
-                    isConnected.value = true
-                    statusText.value = "Connecting..."
+                    statusText.value = "Connecting · ${profile.transport.label}"
                 }
                 VncConnectionStatus.CONNECTED -> {
+                    established = true
+                    retryIndex = 0
                     credentials.connected()
                     isConnected.value = true
                     statusText.value = "Connected"
@@ -185,7 +265,12 @@ class VncSession(
                     vncSettings?.close()
                     vncSettings = null
 
-                    onDisconnected(if (shouldDisplay) errorDescription else null)
+                    channel?.close()
+                    channel = null
+                    pixelBuffer = null
+                    framebufferWidth.value = 0
+                    framebufferHeight.value = 0
+                    finish(if (shouldDisplay && !stopping) errorDescription else null, retryable && !authenticationError)
                 }
             }
         }
@@ -211,6 +296,7 @@ class VncSession(
             // A repeated challenge must allow correction rather than replaying a rejected pair.
             credentials.rejected()
             pendingAuthRequest?.cancel()
+            needsUsername.value = authenticationRequest.requiresUsername
             pendingAuthRequest = authenticationRequest
             showCredentialPrompt.value = true
         }
@@ -220,10 +306,12 @@ class VncSession(
         connection: VncConnection,
         framebuffer: VncFramebuffer
     ) {
+        if (this.connection !== connection) return
         pixelBuffer = VncPixelBuffer(framebuffer)
-        val w = framebuffer.width.toInt()
-        val h = framebuffer.height.toInt()
+        val w = framebuffer.width.toUShort().toInt()
+        val h = framebuffer.height.toUShort().toInt()
         mainHandler.post {
+            if (closed || this.connection !== connection) return@post
             framebufferWidth.value = w
             framebufferHeight.value = h
             cursorX.value = w / 2f
@@ -235,10 +323,12 @@ class VncSession(
         connection: VncConnection,
         framebuffer: VncFramebuffer
     ) {
+        if (this.connection !== connection) return
         pixelBuffer = VncPixelBuffer(framebuffer)
-        val w = framebuffer.width.toInt()
-        val h = framebuffer.height.toInt()
+        val w = framebuffer.width.toUShort().toInt()
+        val h = framebuffer.height.toUShort().toInt()
         mainHandler.post {
+            if (closed || this.connection !== connection) return@post
             framebufferWidth.value = w
             framebufferHeight.value = h
         }
@@ -256,6 +346,7 @@ class VncSession(
             val bitmap = it.getBitmap(framebuffer)
             val imageBitmap = bitmap.asImageBitmap()
             mainHandler.post {
+                if (closed || this.connection !== connection) return@post
                 framebufferImage.value = imageBitmap
             }
         }
@@ -267,14 +358,19 @@ class VncSession(
     ) {
         if (cursor.empty) {
             mainHandler.post {
+                if (closed || this.connection !== connection) return@post
                 cursorImage.value = null
             }
         } else {
             val bitmap = cursor.getBitmap()
             val imageBitmap = bitmap.asImageBitmap()
             mainHandler.post {
+                if (closed || this.connection !== connection) return@post
                 cursorImage.value = imageBitmap
             }
         }
     }
 }
+
+internal fun reconnectDelay(index: Int, established: Boolean, retryable: Boolean, enabled: Boolean): Int? =
+    if (established && retryable && enabled && index in 0..2) 2 shl index else null

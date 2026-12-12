@@ -85,14 +85,14 @@ class NativeLibrarySmokeTest {
             store.saveCredentials("127.0.0.1", server.localPort, "", "wrong")
             assertNotNull(store.loadCredentials("127.0.0.1", server.localPort))
             instrumentation.runOnMainSync {
-                sessions += VncSession("127.0.0.1", server.localPort,
+                sessions += VncSession(ServerProfile(name = "Test", hostname = "127.0.0.1", port = server.localPort),
                     ConnectionSettings(context), store) { disconnected.countDown() }
                 sessions.last().connect()
             }
             assertTrue("Expected typed native authentication failure", disconnected.await(10, TimeUnit.SECONDS))
             assertNull("Rejected saved credential must be deleted", store.loadCredentials("127.0.0.1", server.localPort))
             instrumentation.runOnMainSync {
-                sessions += VncSession("127.0.0.1", server.localPort,
+                sessions += VncSession(ServerProfile(name = "Test", hostname = "127.0.0.1", port = server.localPort),
                     ConnectionSettings(context), store) {}
                 sessions.last().connect()
             }

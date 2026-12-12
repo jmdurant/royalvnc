@@ -13,9 +13,15 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Credentials never leave this store without authenticated, device-bound encryption at rest. */
-class CredentialStore(context: Context) {
+class CredentialStore(context: Context, private val transport: Transport = Transport.PLAIN) {
+    private fun endpoint(host: String, port: Int) =
+        if (transport == Transport.PLAIN) "$host:$port" else "${transport.name}|$host:$port"
+
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("vnc_credentials", Context.MODE_PRIVATE)
+        context.getSharedPreferences(
+            if (transport == Transport.PLAIN) "vnc_credentials" else "vnc_credentials_${transport.name}",
+            Context.MODE_PRIVATE
+        )
 
     init {
         migrateLegacyCredentials()
@@ -23,7 +29,7 @@ class CredentialStore(context: Context) {
 
     @Synchronized
     fun saveCredentials(hostname: String, port: Int, username: String, password: String) {
-        val endpoint = "$hostname:$port"
+        val endpoint = endpoint(hostname, port)
         try {
             val encrypted = encrypt(endpoint, username, password)
             prefs.edit().putString("${endpoint}_encrypted", encrypted)
@@ -36,7 +42,7 @@ class CredentialStore(context: Context) {
 
     @Synchronized
     fun loadCredentials(hostname: String, port: Int): Pair<String, String>? {
-        val endpoint = "$hostname:$port"
+        val endpoint = endpoint(hostname, port)
         return try {
             prefs.getString("${endpoint}_encrypted", null)?.let { decrypt(endpoint, it) }
         } catch (_: Exception) {
@@ -48,7 +54,7 @@ class CredentialStore(context: Context) {
 
     @Synchronized
     fun deleteCredentials(hostname: String, port: Int) {
-        val endpoint = "$hostname:$port"
+        val endpoint = endpoint(hostname, port)
         prefs.edit().remove("${endpoint}_encrypted")
             .remove("${endpoint}_user").remove("${endpoint}_pass").commit()
     }

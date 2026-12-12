@@ -101,3 +101,20 @@ public func rvnc_connection_state_error_is_authentication_error_get(_ connection
 
     return vncError.isAuthenticationError
 }
+
+#if os(Android)
+@_cdecl("rvnc_connection_state_retryable")
+@_spi(RoyalVNCKitC)
+@available(*, unavailable)
+public func rvnc_connection_state_retryable(_ state: rvnc_connection_state_t) -> Bool {
+    let error = VNCConnection.ConnectionState.fromPointer(state).error
+    if let socket = error as? Socket.Errors {
+        if case .cancelled = socket { return false }
+        return true
+    }
+    switch error as? VNCError {
+    case .connection(.closed), .connection(.failed), .connection(.notReady): return true
+    default: return false
+    }
+}
+#endif

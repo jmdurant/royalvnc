@@ -303,6 +303,11 @@ extern rvnc_settings_t _Nonnull rvnc_settings_create(bool isDebugLoggingEnabled,
  * \param settings The settings instance to destroy.
  */
 extern void rvnc_settings_destroy(rvnc_settings_t _Nonnull settings);
+#ifdef __ANDROID__
+// Takes a duplicate of a connected stream FD. Caller retains the original.
+extern bool rvnc_settings_secure_channel(rvnc_settings_t _Nonnull settings, int32_t descriptor, bool x509Vnc);
+extern bool rvnc_connection_state_retryable(rvnc_connection_state_t _Nonnull state);
+#endif
 
 
 #pragma mark - Connection State

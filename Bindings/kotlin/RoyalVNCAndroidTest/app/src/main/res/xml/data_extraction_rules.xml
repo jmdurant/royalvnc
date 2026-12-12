@@ -2,8 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="vnc_credentials.xml" />
+        <exclude domain="sharedpref" path="vnc_credentials_TLS.xml" />
+        <exclude domain="sharedpref" path="vnc_credentials_VENCRYPT.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="vnc_credentials.xml" />
+        <exclude domain="sharedpref" path="vnc_credentials_TLS.xml" />
+        <exclude domain="sharedpref" path="vnc_credentials_VENCRYPT.xml" />
     </device-transfer>
 </data-extraction-rules>

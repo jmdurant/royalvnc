@@ -35,6 +35,9 @@ struct NetworkConnectionSettings {
 
     let host: String
     let port: UInt16
+#if os(Android)
+    var secureChannel: Socket?
+#endif
 #if canImport(Network)
     var transport: VNCTransport = .plain
 #endif

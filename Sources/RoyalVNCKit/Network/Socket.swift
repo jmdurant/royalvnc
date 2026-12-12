@@ -18,7 +18,23 @@ import Android
 /// The descriptor stays open until the last operation releases this object. Cancellation
 /// shuts it down, avoiding descriptor reuse races with an operation already in progress.
 final class Socket: @unchecked Sendable {
+#if os(Android)
+    private let addressInfo: AddressInfo?
+    init(duplicating descriptor: Int32) throws(Errors) {
+        let fd = fcntl(descriptor, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { throw .socketCreationFailed(underlyingErrorCode: errno) }
+        let flags = fcntl(fd, F_GETFL, 0)
+        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+            let code = errno
+            close(fd)
+            throw .socketCreationFailed(underlyingErrorCode: code)
+        }
+        addressInfo = nil
+        nativeSocket = fd
+    }
+#else
     let addressInfo: AddressInfo
+#endif
 #if canImport(WinSDK)
     private typealias NativeSocket = SOCKET
 #else
@@ -147,6 +163,7 @@ final class Socket: @unchecked Sendable {
 #if canImport(Glibc)
         result = Glibc.connect(nativeSocket, addressInfo.addr, addressInfo.addrlen)
 #elseif canImport(Android)
+        guard let addressInfo else { return }
         result = Android.connect(nativeSocket, addressInfo.addr!, addressInfo.addrlen)
 #elseif canImport(Darwin)
         result = Darwin.connect(nativeSocket, addressInfo.addr, addressInfo.addrlen)
