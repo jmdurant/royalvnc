@@ -14,6 +14,7 @@ struct SessionView: View {
     @State private var pointer = false
     @State private var viewport = DesktopViewport()
     @State private var dragStart: CGSize?
+    @State private var lastDrag: CGSize?
     @State private var cursor = CGPoint(x: 0.5, y: 0.5)
     @State private var crown: Double = 0
     @State private var wheelRemainder: Double = 0
@@ -151,7 +152,18 @@ struct SessionView: View {
             .gesture(taps(view, frame))
             .simultaneousGesture(drag(view, frame))
             .onChange(of: touching) {
-                if !touching { dragStart = nil; touchStart = nil }
+                if !touching { dragStart = nil; lastDrag = nil; touchStart = nil }
+            }
+            .onChange(of: pointer) {
+                guard pointer else { return }
+                let rect = viewport.rect(view: view, frame: frame)
+                let screen = CGPoint(x: rect.minX + cursor.x * rect.width, y: rect.minY + cursor.y * rect.height)
+                if !CGRect(origin: .zero, size: view).contains(screen),
+                   let center = viewport.location(CGPoint(x: view.width / 2, y: view.height / 2), view: view, frame: frame) {
+                    cursor = center
+                    let p = pixel(cursor, frame)
+                    session.connection?.mouseMove(x: p.0, y: p.1)
+                }
             }
             .focusable()
             .focused($crownFocused)
@@ -192,16 +204,15 @@ struct SessionView: View {
             case .first(let double): point = double.location; count = 2
             case .second(let single): point = single.location; count = 1
             }
-            guard let location = viewport.location(point, view: view, frame: frame) else { return }
             if !pointer {
+                guard viewport.location(point, view: view, frame: frame) != nil else { return }
                 if count == 2 {
                     viewport.resize(to: viewport.zoom > 1 ? 1 : 2.5, around: point, view: view, frame: frame)
                     feedback = "Zoom \(Int(viewport.zoom * 100))%"
                 } else { controls = true }
                 return
             }
-            cursor = location
-            click(location, frame, right: false, count: count)
+            click(cursor, frame, right: false, count: count)
         }
     }
 
@@ -221,9 +232,16 @@ struct SessionView: View {
             .onChanged { value in
                 if touchStart == nil { touchStart = value.time }
                 if pointer {
-                    guard let location = viewport.location(value.location, view: view, frame: frame) else { return }
-                    cursor = location
-                    let p = pixel(location, frame)
+                    let prev = lastDrag ?? .zero
+                    lastDrag = value.translation
+                    let dx = value.translation.width - prev.width
+                    let dy = value.translation.height - prev.height
+                    let image = viewport.rect(view: view, frame: frame)
+                    guard (dx != 0 || dy != 0), image.width > 0, image.height > 0 else { return }
+                    cursor.x = min(1, max(0, cursor.x + dx / image.width))
+                    cursor.y = min(1, max(0, cursor.y + dy / image.height))
+                    viewport.follow(cursor: cursor, view: view, frame: frame)
+                    let p = pixel(cursor, frame)
                     session.connection?.mouseMove(x: p.0, y: p.1)
                 } else {
                     let start = dragStart ?? viewport.offset
@@ -234,11 +252,11 @@ struct SessionView: View {
             }
             .onEnded { value in
                 dragStart = nil
+                lastDrag = nil
                 defer { touchStart = nil }
-                guard pointer, let start = touchStart, value.time.timeIntervalSince(start) >= 0.5,
-                      let location = viewport.location(value.location, view: view, frame: frame) else { return }
+                guard pointer, let start = touchStart, value.time.timeIntervalSince(start) >= 0.5 else { return }
                 if hypot(value.translation.width, value.translation.height) < 6 {
-                    click(location, frame, right: true, count: 1)
+                    click(cursor, frame, right: true, count: 1)
                 }
             }
     }

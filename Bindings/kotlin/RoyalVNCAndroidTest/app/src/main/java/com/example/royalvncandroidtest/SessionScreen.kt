@@ -1,5 +1,6 @@
 package com.example.royalvncandroidtest
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -14,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -73,22 +75,65 @@ fun SessionScreen(
     val focusManager = LocalFocusManager.current
     val keyboardFocusRequester = remember { FocusRequester() }
 
-    // Calculate display metrics
-    val displayScale = if (fbWidth > 0 && viewSize.width > 0) {
-        viewSize.width.toFloat() / fbWidth.toFloat()
+    // Calculate display metrics dynamically so gesture lambdas always read current state
+    fun fitScale(): Float = if (fbWidth > 0 && fbHeight > 0 && viewSize.width > 0 && viewSize.height > 0) {
+        minOf(viewSize.width.toFloat() / fbWidth, viewSize.height.toFloat() / fbHeight)
     } else 1f
 
-    val displayHeight = fbHeight * displayScale
-    val verticalOffset = if (viewSize.height > displayHeight) {
-        (viewSize.height - displayHeight) / 2f
-    } else 0f
+    fun displayScale(targetZoom: Float = zoom): Float = fitScale() * targetZoom
+
+    fun clampPan(offset: Offset, targetZoom: Float = zoom): Offset {
+        val scale = displayScale(targetZoom)
+        val limitX = maxOf(0f, (fbWidth * scale - viewSize.width) / 2f)
+        val limitY = maxOf(0f, (fbHeight * scale - viewSize.height) / 2f)
+        return Offset(offset.x.coerceIn(-limitX, limitX), offset.y.coerceIn(-limitY, limitY))
+    }
+
+    fun currentShift(): Offset = clampPan(panOffset)
+
+    fun currentOrigin(): Offset {
+        val scale = displayScale()
+        return Offset(
+            (viewSize.width - fbWidth * scale) / 2f,
+            (viewSize.height - fbHeight * scale) / 2f
+        ) + currentShift()
+    }
 
     fun screenToFramebuffer(screenX: Float, screenY: Float): Pair<Short, Short> {
-        val adjustedX = (screenX - panOffset.x) / zoom
-        val adjustedY = (screenY - verticalOffset - panOffset.y) / zoom
-        val fbX = (adjustedX / displayScale).toInt().coerceIn(0, max(fbWidth - 1, 0))
-        val fbY = (adjustedY / displayScale).toInt().coerceIn(0, max(fbHeight - 1, 0))
+        val scale = displayScale()
+        if (scale <= 0f || fbWidth <= 0 || fbHeight <= 0) return Pair(0, 0)
+        val origin = currentOrigin()
+        val fbX = ((screenX - origin.x) / scale).toInt().coerceIn(0, max(fbWidth - 1, 0))
+        val fbY = ((screenY - origin.y) / scale).toInt().coerceIn(0, max(fbHeight - 1, 0))
         return Pair(fbX.toShort(), fbY.toShort())
+    }
+
+    fun followCursor(newX: Float, newY: Float, deadzone: Float = 0.12f) {
+        if (viewSize.width <= 0 || viewSize.height <= 0) return
+        val origin = currentOrigin()
+        val scale = displayScale()
+        val dx = origin.x + newX * scale - viewSize.width / 2f
+        val dy = origin.y + newY * scale - viewSize.height / 2f
+        val limitX = viewSize.width * deadzone
+        val limitY = viewSize.height * deadzone
+        val excessX = dx - dx.coerceIn(-limitX, limitX)
+        val excessY = dy - dy.coerceIn(-limitY, limitY)
+        if (excessX != 0f || excessY != 0f) {
+            panOffset = clampPan(currentShift() - Offset(excessX, excessY))
+        }
+    }
+
+    LaunchedEffect(inputMode) {
+        if (inputMode == InputMode.TRACKPAD && fbWidth > 0 && fbHeight > 0 && viewSize.width > 0 && viewSize.height > 0) {
+            val origin = currentOrigin()
+            val scale = displayScale()
+            val sx = origin.x + cursorX * scale
+            val sy = origin.y + cursorY * scale
+            if (sx < 0f || sx > viewSize.width || sy < 0f || sy > viewSize.height) {
+                val (cx, cy) = screenToFramebuffer(viewSize.width / 2f, viewSize.height / 2f)
+                session.mouseMove(cx, cy)
+            }
+        }
     }
 
     fun handleTripleTap() {
@@ -112,37 +157,51 @@ fun SessionScreen(
             .onSizeChanged { viewSize = it }
     ) {
         if (framebuffer != null && fbWidth > 0) {
+            val shift = currentShift()
+            val origin = currentOrigin()
+            val scale = displayScale()
             // Framebuffer with zoom/pan
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = zoom,
-                        scaleY = zoom,
-                        translationX = panOffset.x * zoom,
-                        translationY = panOffset.y * zoom
-                    )
+                    .clipToBounds()
             ) {
                 Image(
                     bitmap = framebuffer!!,
                     contentDescription = "Remote Screen",
                     contentScale = ContentScale.Fit,
                     alignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(
+                            scaleX = zoom,
+                            scaleY = zoom,
+                            translationX = shift.x,
+                            translationY = shift.y
+                        )
                 )
 
                 // Cursor overlay
-                cursor?.let { cursorBitmap ->
-                    Image(
-                        bitmap = cursorBitmap,
-                        contentDescription = "Cursor",
-                        modifier = Modifier.offset {
-                            IntOffset(
-                                (cursorX * displayScale).toInt(),
-                                (verticalOffset + cursorY * displayScale).toInt()
-                            )
+                if (!session.profile.viewOnly) {
+                    val cursorPosition = Modifier.offset {
+                        IntOffset(
+                            (origin.x + cursorX * scale).toInt(),
+                            (origin.y + cursorY * scale).toInt()
+                        )
+                    }
+                    val cursorBitmap = cursor
+                    if (cursorBitmap != null) {
+                        Image(
+                            bitmap = cursorBitmap,
+                            contentDescription = "Cursor",
+                            modifier = cursorPosition
+                        )
+                    } else {
+                        Canvas(cursorPosition.size(10.dp)) {
+                            drawCircle(Color.Black, radius = size.width / 2f, center = Offset.Zero)
+                            drawCircle(Color.White, radius = size.width / 3f, center = Offset.Zero)
                         }
-                    )
+                    }
                 }
             }
 
@@ -183,7 +242,14 @@ fun SessionScreen(
                                         zoom = 1f
                                         panOffset = Offset.Zero
                                     } else {
-                                        zoom = 2f
+                                        val next = 2.5f
+                                        val ratio = next / zoom
+                                        val nextPan = Offset(
+                                            currentShift().x * ratio + (offset.x - viewSize.width / 2f) * (1f - ratio),
+                                            currentShift().y * ratio + (offset.y - viewSize.height / 2f) * (1f - ratio)
+                                        )
+                                        zoom = next
+                                        panOffset = clampPan(nextPan, next)
                                     }
                                 } else {
                                     val cx = cursorX.toInt().toShort()
@@ -194,44 +260,33 @@ fun SessionScreen(
                             }
                         )
                     }
-                    .pointerInput(inputMode, zoom) {
+                    .pointerInput(inputMode) {
                         detectDragGestures { _, dragAmount ->
-                            if (inputMode == InputMode.DIRECT) {
-                                if (zoom > 1f) {
-                                    panOffset = Offset(
-                                        panOffset.x + dragAmount.x / zoom,
-                                        panOffset.y + dragAmount.y / zoom
-                                    )
-                                } else {
-                                    // In direct mode at 1x zoom, drag moves mouse
-                                    val newX = (cursorX + dragAmount.x / displayScale)
-                                        .coerceIn(0f, fbWidth.toFloat() - 1f)
-                                    val newY = (cursorY + dragAmount.y / displayScale)
-                                        .coerceIn(0f, fbHeight.toFloat() - 1f)
+                            if (inputMode == InputMode.DIRECT && zoom > 1f) {
+                                panOffset = clampPan(currentShift() + dragAmount)
+                            } else if (!session.profile.viewOnly) {
+                                val scale = displayScale()
+                                if (scale > 0f && fbWidth > 0 && fbHeight > 0) {
+                                    val newX = (cursorX + dragAmount.x / scale)
+                                        .coerceIn(0f, max(fbWidth - 1, 0).toFloat())
+                                    val newY = (cursorY + dragAmount.y / scale)
+                                        .coerceIn(0f, max(fbHeight - 1, 0).toFloat())
+                                    followCursor(newX, newY)
                                     session.mouseMove(newX.toInt().toShort(), newY.toInt().toShort())
                                 }
-                            } else {
-                                // Trackpad mode: relative cursor movement
-                                val sensitivity = 1.5f
-                                val newX = (cursorX + dragAmount.x * sensitivity / displayScale)
-                                    .coerceIn(0f, fbWidth.toFloat() - 1f)
-                                val newY = (cursorY + dragAmount.y * sensitivity / displayScale)
-                                    .coerceIn(0f, fbHeight.toFloat() - 1f)
-                                session.mouseMove(newX.toInt().toShort(), newY.toInt().toShort())
                             }
                         }
                     }
                     .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, gestureZoom, _ ->
-                            zoom = (zoom * gestureZoom).coerceIn(1f, 5f)
-                            if (zoom > 1f) {
-                                panOffset = Offset(
-                                    panOffset.x + pan.x / zoom,
-                                    panOffset.y + pan.y / zoom
-                                )
-                            } else {
-                                panOffset = Offset.Zero
-                            }
+                        detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                            val next = (zoom * gestureZoom).coerceIn(1f, 5f)
+                            val ratio = next / zoom
+                            val nextPan = Offset(
+                                currentShift().x * ratio + (centroid.x - viewSize.width / 2f) * (1f - ratio) + pan.x,
+                                currentShift().y * ratio + (centroid.y - viewSize.height / 2f) * (1f - ratio) + pan.y
+                            )
+                            zoom = next
+                            panOffset = if (next > 1f) clampPan(nextPan, next) else Offset.Zero
                         }
                     }
             )

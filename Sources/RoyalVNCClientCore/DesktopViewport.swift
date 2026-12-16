@@ -35,4 +35,21 @@ public struct DesktopViewport {
         guard !image.isEmpty, image.contains(point) else { return nil }
         return CGPoint(x: (point.x - image.minX) / image.width, y: (point.y - image.minY) / image.height)
     }
+
+    /// Pans the viewport to keep a normalized cursor inside a central deadzone
+    /// (fraction of viewport extent on each side of center; 0 locks to center),
+    /// releasing smoothly at the desktop edges where pan clamps.
+    public mutating func follow(cursor: CGPoint, deadzone: CGFloat = 0.12, view: CGSize, frame: CGSize) {
+        let image = rect(view: view, frame: frame)
+        guard !image.isEmpty else { return }
+        let dx = image.minX + cursor.x * image.width - view.width / 2
+        let dy = image.minY + cursor.y * image.height - view.height / 2
+        let limitX = view.width * max(0, min(0.5, deadzone))
+        let limitY = view.height * max(0, min(0.5, deadzone))
+        let excessX = dx - min(limitX, max(-limitX, dx))
+        let excessY = dy - min(limitY, max(-limitY, dy))
+        guard excessX != 0 || excessY != 0 else { return }
+        pan(to: CGSize(width: offset.width - excessX, height: offset.height - excessY),
+            view: view, frame: frame)
+    }
 }

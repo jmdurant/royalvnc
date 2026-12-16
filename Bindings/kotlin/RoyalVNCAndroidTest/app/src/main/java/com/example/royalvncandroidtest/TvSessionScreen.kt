@@ -127,9 +127,15 @@ fun TvSessionScreen(
                 val x = (cursorX.toInt() + dx * cursorSpeed).coerceIn(0, fbWidth - 1)
                 val y = (cursorY.toInt() + dy * cursorSpeed).coerceIn(0, fbHeight - 1)
                 val point = origin + Offset(x * displayScale, y * displayScale)
-                val visible = Offset(point.x.coerceIn(0f, viewSize.width.toFloat()),
-                                     point.y.coerceIn(0f, viewSize.height.toFloat()))
-                pan = clamp(shift + visible - point)
+                val offX = point.x - viewSize.width / 2f
+                val offY = point.y - viewSize.height / 2f
+                val limitX = viewSize.width * 0.12f
+                val limitY = viewSize.height * 0.12f
+                val excessX = offX - offX.coerceIn(-limitX, limitX)
+                val excessY = offY - offY.coerceIn(-limitY, limitY)
+                if (excessX != 0f || excessY != 0f) {
+                    pan = clamp(shift - Offset(excessX, excessY))
+                }
                 session.mouseMove(x.toShort(), y.toShort())
             }
         }

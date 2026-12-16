@@ -352,6 +352,18 @@ struct SessionView: View {
         }
         .onChange(of: view) { size in viewport.pan(to: panOffset, view: size, frame: frame) }
         .onChange(of: frame) { size in viewport.pan(to: panOffset, view: view, frame: size) }
+        .onChange(of: inputMode) { mode in
+            guard mode == .trackpad else { return }
+            let rect = viewport.rect(view: view, frame: frame)
+            let screen = CGPoint(x: rect.minX + cursorX * rect.width, y: rect.minY + cursorY * rect.height)
+            if !CGRect(origin: .zero, size: view).contains(screen),
+               let center = viewport.location(CGPoint(x: view.width / 2, y: view.height / 2), view: view, frame: frame) {
+                cursorX = center.x
+                cursorY = center.y
+                let p = cursorPoint(frame)
+                session.connection?.mouseMove(x: p.x, y: p.y)
+            }
+        }
     }
 
     private func scale(_ view: CGSize, _ frame: CGSize) -> CGFloat {
@@ -367,6 +379,7 @@ struct SessionView: View {
         guard factor > 0 else { return }
         cursorX = min(1, max(0, cursorX + delta.x / (frame.width * factor)))
         cursorY = min(1, max(0, cursorY + delta.y / (frame.height * factor)))
+        viewport.follow(cursor: CGPoint(x: cursorX, y: cursorY), view: view, frame: frame)
     }
 
     private func position(_ point: CGPoint, view: CGSize, frame: CGSize) {

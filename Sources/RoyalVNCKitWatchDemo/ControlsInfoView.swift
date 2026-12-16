@@ -13,7 +13,7 @@ struct ControlsInfoView: View {
                 controlRow(icon: "hand.tap", title: "Tap", description: "Left click")
                 controlRow(icon: "hand.tap", title: "Double Tap", description: "Double click")
                 controlRow(icon: "hand.tap.fill", title: "Long Press", description: "Right click")
-                controlRow(icon: "hand.draw", title: "Drag", description: "Move mouse cursor")
+                controlRow(icon: "hand.draw", title: "Drag", description: "Move cursor and pan zoomed view")
                 controlRow(icon: "digitalcrown.arrow.clockwise", title: "Digital Crown", description: "Scroll wheel")
             }
 

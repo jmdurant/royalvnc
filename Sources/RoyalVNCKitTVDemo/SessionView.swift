@@ -222,11 +222,7 @@ struct SessionView: View {
                 let speed = CGFloat(ConnectionSettings.shared.cursorSensitivity)
                 cursor.x = min(1, max(0, cursor.x + x * speed / rect.width))
                 cursor.y = min(1, max(0, cursor.y + y * speed / rect.height))
-                let px = rect.minX + cursor.x * rect.width
-                let py = rect.minY + cursor.y * rect.height
-                viewport.pan(to: CGSize(width: viewport.offset.width + min(view.width-28, max(0, px)) - px,
-                                        height: viewport.offset.height + min(view.height-36, max(0, py)) - py),
-                             view: view, frame: frame)
+                viewport.follow(cursor: cursor, view: view, frame: frame)
                 session.connection?.mouseMove(x: position.0, y: position.1)
             }
         case let .select(down):
