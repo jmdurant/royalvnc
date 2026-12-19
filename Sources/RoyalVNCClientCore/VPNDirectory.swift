@@ -12,6 +12,7 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
     public let source: VPNSource
     public let name: String
     public let address: String
+    var directoryOnline: Bool?
     public var id: String { source.rawValue + ":" + address }
 
     public func savedProfile(in profiles: [ServerProfile]) -> ServerProfile? {
@@ -104,7 +105,7 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
         }
     }
 
-    static func devices(_ data: Data, onlineOnly: Bool = false) throws -> [VPNHost] {
+    static func devices(_ data: Data, onlineOnly: Bool = false, excluding local: Set<String> = []) throws -> [VPNHost] {
         struct Reply: Decodable { let devices: [Device] }
         struct Device: Decodable {
             let authorized: Bool
@@ -118,10 +119,13 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
             guard device.authorized, !onlineOnly || device.connectedToControl == true,
                   let addresses = device.addresses else { return nil }
             let ips = addresses.compactMap(tailscaleIP)
-            guard let ip = ips.first(where: { !$0.contains(":") }) ?? ips.first,
+            // Check both families before choosing the preferred address for this device.
+            guard local.isDisjoint(with: ips),
+                  let ip = ips.first(where: { !$0.contains(":") }) ?? ips.first,
                   seen.insert(ip).inserted else { return nil }
             let dns = (device.name ?? "").lowercased()
-            return VPNHost(source: .tailscale, name: validName(dns) ? dns : ip, address: ip)
+            return VPNHost(source: .tailscale, name: validName(dns) ? dns : ip, address: ip,
+                           directoryOnline: device.connectedToControl == true)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }
@@ -165,7 +169,8 @@ enum TailscaleDirectory {
         try Task.checkCancellation()
         var devices = URLRequest(url: URL(string: "https://api.tailscale.com/api/v2/tailnet/-/devices")!)
         devices.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        return try VPNHost.devices(await request(devices), onlineOnly: onlineOnly)
+        let data = try await request(devices)
+        return try VPNHost.devices(data, onlineOnly: onlineOnly, excluding: TunnelAddresses.current().local)
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {

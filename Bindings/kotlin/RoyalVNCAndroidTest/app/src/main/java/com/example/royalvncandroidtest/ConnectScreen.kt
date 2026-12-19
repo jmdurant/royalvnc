@@ -62,7 +62,7 @@ fun ConnectScreen(
         scope.launch { list.scrollToItem(0) }
     }
     if (showVpn) {
-        VpnDevicesScreen(routes, onBack = { showVpn = false }, onPick = ::pickVpnDevice)
+        VpnDevicesScreen(routes, profiles, onBack = { showVpn = false }, onPick = ::pickVpnDevice)
         return
     }
     val online = rememberOnlineTailscale()

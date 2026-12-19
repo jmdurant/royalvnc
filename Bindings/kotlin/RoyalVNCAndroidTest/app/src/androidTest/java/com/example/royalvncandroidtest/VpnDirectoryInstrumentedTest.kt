@@ -12,6 +12,20 @@ import org.junit.Test
 class VpnDirectoryInstrumentedTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun findServersAndReturnWithRemote() {
+        val list = ui.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasText("VPN Devices"))
+        ui.onNodeWithText("VPN Devices").performClick()
+        val find = ui.onNodeWithText("Find VNC Servers")
+        find.assertIsEnabled().performSemanticsAction(SemanticsActions.RequestFocus)
+        val remote = InstrumentationRegistry.getInstrumentation()
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        val back = ui.onNodeWithText("Show All Devices")
+        back.assertIsDisplayed().performSemanticsAction(SemanticsActions.RequestFocus)
+        remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+        find.assertIsDisplayed()
+    }
+
     @Test fun onlineListRequiresPositiveStatusAndApproval() {
         val input = """{"devices":[
             {"authorized":true, "connectedToControl":true, "addresses":["100.64.1.1"]},

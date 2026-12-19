@@ -40,6 +40,14 @@ internal fun negotiateVeNCrypt(input: DataInputStream, output: DataOutputStream)
     expect(input.readUnsignedByte() == 1)
 }
 
+internal fun Socket.startVerifiedTls(host: String, port: Int): SSLSocket {
+    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+    val tls = factory.createSocket(this, host, port, true) as SSLSocket
+    tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+    tls.startHandshake()
+    return tls
+}
+
 /** Only the two process-private socket endpoints can access decrypted bytes. */
 internal class SecureChannel : Closeable {
     private val raw = Socket()
@@ -56,10 +64,7 @@ internal class SecureChannel : Closeable {
         if (transport == Transport.VENCRYPT) {
             negotiateVeNCrypt(DataInputStream(raw.getInputStream()), DataOutputStream(raw.getOutputStream()))
         }
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val tls = factory.createSocket(raw, host, port, true) as SSLSocket
-        tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-        tls.startHandshake()
+        val tls = raw.startVerifiedTls(host, port)
         tls.soTimeout = 0
         return tls
     }

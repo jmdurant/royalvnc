@@ -28,15 +28,25 @@ The client handles RFB 3.3 server-selected security types (None or VNC Password)
 
 Connect your VPN, then open DesktopOnDemand. **Nearby Servers** continues to use local discovery. **Online in Tailscale** shows devices reported online by Tailscale when you share its device list. Neither the presence of a route nor Tailscale’s online status confirms that the device accepts VNC connections.
 
-On iPhone, iPad and Android, **VPN Devices → Open Tailscale to Sign In** attempts to open the Tailscale app and falls back to its store listing. Skip this step if you are already connected. Signing in there gives DesktopOnDemand no access to your account or device list by itself.
+If you’re already connected in Tailscale, keep that session. Tailscale sign-in alone does not share your device list with DesktopOnDemand. If disconnected, open Tailscale directly to connect. Android also provides **VPN Devices → Open Tailscale to Sign In**.
+
+#### Find VNC servers
+
+Choose **VPN Devices → Find VNC Servers** to check online Tailscale devices shared with the app, manually added VPN addresses and individual tunnel destinations reported by the system. The search runs on demand and uses the normal network routes on your device. It does not infer a subnet from your tunnel address. If the list is empty, share Tailscale devices or enter a remote computer’s address first.
+
+The app checks up to four devices at once. It uses the port from the matching saved profile or defaults to 5900. A Direct TLS profile must pass certificate verification before the app reads the VNC greeting. A VeNCrypt server sends its greeting before encryption negotiation. The check stops before VNC authentication and sends no VNC credentials.
+
+Select a result to review connection settings. A greeting confirms a VNC service responded, but the server may still require different security settings or credentials. **Cancel Search** stops a running check. **Show All Devices** returns to the unfiltered list, including computers that timed out or use other ports.
 
 #### iPhone and iPad with the Tailscale app
 
-To share online devices automatically without API credentials, set up a personal automation once on each device.
+Choose **VPN Devices → Show Online Devices Automatically** for the setup guide. To share online devices without API credentials, set up a personal automation once on each device. To connect to just one computer, add its Tailscale IP or MagicDNS name directly in **VPN Devices**.
+
+**Tunnel Addresses on This Device** lists private addresses iOS reports for active tunnels. These belong to your iPhone or iPad. They don’t identify the VPN provider or confirm that a remote desktop is reachable.
 
 1. In Shortcuts, open **Automation**, create an **App** automation for DesktopOnDemand and choose **Is Opened**. Select **Run Immediately** or disable **Ask Before Running** on older systems.
 2. Add [Tailscale’s Find Devices action](https://tailscale.com/docs/features/mac-ios-shortcuts) and filter by **Is Online**.
-3. Add DesktopOnDemand’s **Show Online Tailscale Devices** action. Tap **Tailscale Addresses**, choose the result from **Find Devices** and select the **IPv4 Address**, **IPv6 Address** or **MagicDNS Address** property. Choose MagicDNS for readable device names.
+3. Add DesktopOnDemand’s **Show Online Tailscale Devices** action. Tap **Tailscale Addresses**, choose the result from **Find Devices** and select the **IPv4 Address**, **IPv6 Address** or **MagicDNS Address** property. IP addresses let DesktopOnDemand filter out the local device. MagicDNS gives readable names and may include this device.
 4. Save the automation and reopen DesktopOnDemand. The list is held in memory for up to five minutes. To stop sharing, disable the automation. **Clear Shortcut Results** clears the current list.
 
 #### VPN addresses and optional directory

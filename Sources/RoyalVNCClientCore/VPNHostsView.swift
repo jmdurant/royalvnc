@@ -43,6 +43,7 @@ enum TailnetKeychain {
 @available(iOS 16, tvOS 16, watchOS 10, *)
 public struct VPNHostsView<Destination: View>: View {
     private let destination: (VPNHost, VPNHostLabel) -> Destination
+    private let profiles: [ServerProfile]
     @ObservedObject private var discovery = VPNDiscovery.shared
     @Environment(\.scenePhase) private var phase
     @AppStorage("vpn.hosts.v1") private var stored = Data()
@@ -58,11 +59,14 @@ public struct VPNHostsView<Destination: View>: View {
     @State private var loading = false
     @State private var reload = 0
     @State private var pendingLogin: TailscaleLogin?
-    #if os(iOS)
-    @State private var shortcutsHelp = false
-    #endif
 
-    public init(@ViewBuilder destination: @escaping (VPNHost, VPNHostLabel) -> Destination) {
+    @State private var searchID: UUID?
+    @State private var matches: [VPNServerCheck] = []
+    @State private var checked = 0
+    @State private var total = 0
+
+    public init(profiles: [ServerProfile] = [], @ViewBuilder destination: @escaping (VPNHost, VPNHostLabel) -> Destination) {
+        self.profiles = profiles
         self.destination = destination
     }
 
@@ -70,14 +74,119 @@ public struct VPNHostsView<Destination: View>: View {
         (try? JSONDecoder().decode([VPNHost].self, from: stored)) ?? []
     }
 
+    private var knownHosts: [VPNHost] {
+        devices + discovery.online + manual + discovery.tunnel
+    }
+
     public var body: some View {
         List {
+            if searchID != nil {
+                searchResults
+            } else {
+                Section {
+                    Button { searchID = UUID() } label: {
+                        Label("Find VNC Servers", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("vpn.find")
+                    .disabled(loading)
+                } footer: {
+                    Text("Check online Tailscale devices and listed VPN addresses for a VNC greeting. No sign-in required.")
+                }
+                allDevices
+                manualEntry
+                directory
+            }
+        }
+        .navigationTitle(searchID == nil ? "VPN Devices" : "VNC Servers")
+        .task(id: reload) { await refresh() }
+        .task(id: searchID) { if let searchID { await findServers(searchID) } }
+        #if os(watchOS)
+        .onChange(of: knownHosts) { clearSearch() }
+        .onChange(of: profiles) { clearSearch() }
+        #else
+        .onChange(of: knownHosts) { _ in clearSearch() }
+        .onChange(of: profiles) { _ in clearSearch() }
+        #endif
+        .onDisappear { clearSearch() }
+        .task(id: phase) {
+            if phase == .active { discovery.refreshTunnel() }
+            if phase == .background {
+                clearSearch()
+                discovery.clearOnlineDevices()
+            }
+        }
+    }
+
+    @MainActor private func findServers(_ id: UUID) async {
+        let targets: [VPNServerCheck]
+        #if DEBUG && targetEnvironment(simulator)
+        if let test = ProcessInfo.processInfo.environment["VPN_TEST_LOOPBACK_PORT"] {
+            let host = VPNHost(source: .wireGuard, name: "Test desktop", address: "127.0.0.1")
+            targets = UInt16(test).map { [VPNServerCheck(host: host, hostname: host.address, port: $0, directTLS: false)] } ?? []
+        } else {
+            targets = VPNServerCheck.targets(knownHosts, profiles: profiles, local: TunnelAddresses.current().local)
+        }
+        #else
+        targets = VPNServerCheck.targets(knownHosts, profiles: profiles, local: TunnelAddresses.current().local)
+        #endif
+        total = targets.count
+        await VPNServerCheck.run(targets) { target, valid in
+            guard id == searchID else { return }
+            if valid { matches.append(target) }
+            checked += 1
+        }
+    }
+
+    private func clearSearch() {
+        searchID = nil
+        matches = []
+        checked = 0
+        total = 0
+    }
+
+    @ViewBuilder private var searchResults: some View {
+        Section {
+            if checked < total {
+                ProgressView(value: Double(checked), total: Double(total))
+                Text("Checked \(checked) of \(total)")
+                Button("Cancel Search") { clearSearch() }
+            } else {
+                if total == 0 {
+                    Text("No devices to check. Add a remote VPN address or share online devices from Tailscale.")
+                } else if matches.isEmpty {
+                    Text("No VNC greeting from \(total) devices. Check the VPN, server settings and saved ports.")
+                } else {
+                    Text("Found \(matches.count) of \(total). Select a server to review its settings.")
+                }
+                Button("Show All Devices") { clearSearch() }
+                    .accessibilityIdentifier("vpn.showAll")
+            }
+        }
+        ForEach(matches) { match in
+            destination(match.host, VPNHostLabel(host: match.host, port: match.port))
+        }
+    }
+
+    @ViewBuilder private var allDevices: some View {
+        Group {
+            #if os(iOS)
+            shortcutSetup
+            if !discovery.localTunnelAddresses.isEmpty {
+                Section {
+                    ForEach(discovery.localTunnelAddresses, id: \.self) { address in
+                        Text(verbatim: address).font(.body.monospaced())
+                    }
+                } header: {
+                    Text("Tunnel Addresses on This Device")
+                } footer: {
+                    Text("To connect, use the remote computer’s address. A tunnel alone doesn’t share its device list.")
+                }
+            }
+            #else
             Section {
                 Text("Connect your VPN first. A device can be online without running VNC. Select it to review your connection.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            #if os(iOS)
-            shortcutSetup
             #endif
             if !discovery.tunnel.isEmpty {
                 Section("Tunnel Addresses") {
@@ -108,14 +217,6 @@ public struct VPNHostsView<Destination: View>: View {
                     }
                 }
             }
-            manualEntry
-            directory
-        }
-        .navigationTitle("VPN Devices")
-        .task(id: reload) { await refresh() }
-        .task(id: phase) {
-            if phase == .active { discovery.refreshTunnel() }
-            if phase == .background { discovery.clearOnlineDevices() }
         }
     }
 
@@ -124,33 +225,26 @@ public struct VPNHostsView<Destination: View>: View {
     }
 
     #if os(iOS)
-    @Environment(\.openURL) private var openURL
-
     private var shortcutSetup: some View {
         Section {
-            Button {
-                // No token, identity or callback is passed to the VPN app.
-                openURL(URL(string: "tailscale://")!) { opened in
-                    if !opened { openURL(URL(string: "https://apps.apple.com/app/id1470499037")!) }
-                }
-            } label: {
-                Label("Open Tailscale to Sign In", systemImage: "arrow.up.forward.app")
-            }
-            DisclosureGroup("Show Online Devices Automatically", isExpanded: $shortcutsHelp) {
-                Text("Already connected? Set up one personal automation in Shortcuts. No API key is needed.")
-                Text("1. Under Automation, choose App, then DesktopOnDemand. Select Is Opened and Run Immediately.")
-                Text("2. Add Tailscale’s Find Devices action and filter by Is Online.")
-                Text("3. Add Show Online Tailscale Devices. Set Tailscale Addresses to the IPv4 Address or MagicDNS Address property from Find Devices.")
-                Link("Open Shortcuts", destination: URL(string: "shortcuts://")!)
-            }
             if !discovery.online.isEmpty {
                 ForEach(discovery.online) { host in row(host) }
                 Button("Clear Shortcut Results") { discovery.clearOnlineDevices() }
             }
+            NavigationLink {
+                TailscaleAutomationGuide()
+            } label: {
+                Label("Show Online Devices Automatically", systemImage: "desktopcomputer")
+            }
+            .accessibilityIdentifier("vpn.automation")
         } header: {
             Text("Tailscale")
         } footer: {
-            Text("Sign in inside Tailscale. Sharing online devices requires a separate Shortcuts automation or the advanced directory. Shortcut results expire after five minutes.")
+            if !discovery.online.isEmpty {
+                Text("Shortcut results expire after five minutes. Select a device to review its VNC settings.")
+            } else if !configured {
+                Text("Already connected to Tailscale? Use Shortcuts to share your device list, or add a Tailscale IP or MagicDNS name below.")
+            }
         }
     }
     #endif
@@ -253,15 +347,58 @@ public struct VPNHostsView<Destination: View>: View {
     }
 }
 
+#if os(iOS)
+@available(iOS 16, *)
+private struct TailscaleAutomationGuide: View {
+    @Environment(\.openURL) private var openURL
+    @State private var shortcutsUnavailable = false
+
+    var body: some View {
+        List {
+            Section {
+                Text("Use your existing Tailscale connection. A one-time automation in Shortcuts can share online devices with DesktopOnDemand each time you open it.")
+                Text("If you’re disconnected, open Tailscale from your Home Screen and connect first.")
+                    .foregroundStyle(.secondary)
+            }
+            Section("In Shortcuts") {
+                Text("1. In Automation, create an App automation for DesktopOnDemand. Choose Is Opened and Run Immediately.")
+                Text("2. Add Tailscale’s Find Devices action. Filter by Is Online.")
+                Text("3. Add Show Online Tailscale Devices. For Tailscale Addresses, select IPv4 Address from the devices in step 2 to filter out this device. Choose MagicDNS Address for readable names.")
+                Text("4. Save the automation and reopen DesktopOnDemand. Look for Online in Tailscale on the connection screen.")
+            }
+            Section {
+                Button("Open Shortcuts") {
+                    openURL(URL(string: "shortcuts://")!) { opened in
+                        shortcutsUnavailable = !opened
+                    }
+                }
+                .accessibilityIdentifier("vpn.openShortcuts")
+                if shortcutsUnavailable {
+                    Text("Shortcuts couldn’t open. Check that Apple’s Shortcuts app is installed, or add a device manually in VPN Devices.")
+                }
+            } footer: {
+                Text("This automation needs no API key. The list stays in memory for up to five minutes. Online devices may not run VNC.")
+            }
+        }
+        .navigationTitle("Tailscale Discovery")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+#endif
+
 @available(iOS 16, tvOS 16, watchOS 10, *)
 public struct VPNHostLabel: View {
     let host: VPNHost
+    var port: UInt16?
 
     public var body: some View {
         VStack(alignment: .leading) {
             Text(verbatim: host.name).lineLimit(2)
             if host.name != host.address {
                 Text(verbatim: host.address).font(.caption).foregroundStyle(.secondary)
+            }
+            if let port {
+                Text(verbatim: "VNC · \(port)").font(.caption).foregroundStyle(.secondary)
             }
         }
     }

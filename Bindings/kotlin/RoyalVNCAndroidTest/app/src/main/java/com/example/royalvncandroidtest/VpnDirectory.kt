@@ -11,7 +11,8 @@ import org.json.JSONObject
 
 internal enum class VpnSource { Tailscale, WireGuard, Tunnel }
 
-internal data class VpnHost(val source: VpnSource, val address: String, val name: String = address) {
+internal data class VpnHost(val source: VpnSource, val address: String, val name: String = address,
+                            val directoryOnline: Boolean? = null) {
     val id get() = "$source:$address"
 
     fun profile(profiles: List<ServerProfile>): ServerProfile {
@@ -81,7 +82,7 @@ internal data class VpnHost(val source: VpnSource, val address: String, val name
                         address.address.take(6).map { it.toInt() and 255 } == listOf(0xfd,0x7a,0x11,0x5c,0xa1,0xe0)
                 } ?: return@mapNotNull null
                 val name = device.optString("name").lowercase().takeIf { validName(it) } ?: address
-                VpnHost(VpnSource.Tailscale, address, name)
+                VpnHost(VpnSource.Tailscale, address, name, directoryOnline = device.opt("connectedToControl") == true)
             }.distinctBy { it.id }.sortedBy { it.name }
         }
     }

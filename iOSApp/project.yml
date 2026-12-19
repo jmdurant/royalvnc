@@ -68,3 +68,25 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ADVQS8RXPZ
+
+  VPNDiscoveryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [UITests]
+    dependencies:
+      - target: RoyalVNCiOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: RoyalVNCiOS
+        SWIFT_VERSION: "5.0"
+        DEVELOPMENT_TEAM: ADVQS8RXPZ
+
+schemes:
+  RoyalVNCiOS:
+    build:
+      targets:
+        RoyalVNCiOS: all
+    test:
+      targets: [VPNDiscoveryUITests]

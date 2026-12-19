@@ -28,7 +28,7 @@ struct ConnectView: View {
                 }
                 VPNNearbySection(row: vpnRow)
                 NavigationLink {
-                    VPNHostsView(destination: vpnRow)
+                    VPNHostsView(profiles: savedProfiles, destination: vpnRow)
                 } label: {
                     Label("VPN Devices", systemImage: "network")
                 }

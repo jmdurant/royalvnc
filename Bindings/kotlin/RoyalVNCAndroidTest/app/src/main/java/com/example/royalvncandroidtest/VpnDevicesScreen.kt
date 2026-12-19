@@ -19,14 +19,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
-    BackHandler(onBack = onBack)
+internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfile>,
+                             onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
     val context = LocalContext.current.applicationContext
     val store = remember { VpnHosts(context) }
     val credentials = remember { CredentialStore(context) }
@@ -41,6 +45,11 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick:
     var login by remember { mutableStateOf<Pair<String, String>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
+    var search by remember(routes, devices, manual, profiles) { mutableStateOf<List<VpnServerCheck>?>(null) }
+    fun back() {
+        if (search != null) search = null else onBack()
+    }
+    BackHandler(onBack = ::back)
 
     LaunchedEffect(refresh) {
         val input = login
@@ -74,10 +83,15 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick:
     }
 
     Scaffold(topBar = {
-        TopAppBar(title = { Text("VPN Devices") }, navigationIcon = {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        TopAppBar(title = { Text(if (search == null) "VPN Devices" else "VNC Servers") }, navigationIcon = {
+            IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         })
     }) { padding ->
+        val targets = search
+        if (targets != null) {
+            VncResults(targets, padding, onDismiss = { search = null }, onPick = onPick)
+            return@Scaffold
+        }
         LazyColumn(
             state = list,
             modifier = Modifier.fillMaxSize().padding(padding).imePadding(),
@@ -85,7 +99,11 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick:
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                Text("Connect your VPN first. Pick a device to review Quick Connect settings. A listed device may not run VNC.")
+                Button(enabled = !loading, onClick = {
+                    search = VpnServerCheck.targets(devices + manual + routes, profiles)
+                }) { Text("Find VNC Servers") }
+                Text("Connect your VPN first. Check online Tailscale devices and listed VPN addresses for a VNC greeting.",
+                    style = MaterialTheme.typography.bodySmall)
             }
             val savedIds = manual.map { it.id }.toSet()
             val known = manual + devices.filter { it.id !in savedIds }
@@ -174,6 +192,58 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick:
                         else -> Button(onClick = { setup = true }) { Text("Advanced · OAuth Client") }
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VncResults(targets: List<VpnServerCheck>, padding: PaddingValues,
+                       onDismiss: () -> Unit, onPick: (VpnHost) -> Unit) {
+    var checked by remember(targets) { mutableIntStateOf(0) }
+    val matches = remember(targets) { mutableStateListOf<VpnServerCheck>() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) onDismiss() }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(targets) {
+        // The iterator and Compose state stay on Main. Only socket work moves to IO.
+        val pending = targets.iterator()
+        repeat(minOf(4, targets.size)) {
+            launch {
+                while (pending.hasNext()) {
+                    val target = pending.next()
+                    if (target.responds()) matches.add(target)
+                    checked++
+                }
+            }
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            when {
+                checked < targets.size -> {
+                    LinearProgressIndicator(progress = { checked.toFloat() / targets.size })
+                    Text("Checked $checked of ${targets.size}")
+                }
+                targets.isEmpty() -> Text("No devices to check. Add a remote VPN address or set up the Tailscale directory.")
+                matches.isEmpty() -> Text("No VNC servers responded. Check the VPN, server settings and saved ports.")
+                else -> Text("Found ${matches.size} of $checked. Select a server to review its settings.")
+            }
+            Button(onClick = onDismiss) {
+                Text(if (checked < targets.size) "Cancel Search" else "Show All Devices")
+            }
+        }
+        items(matches, key = { it.host.id }) { match ->
+            Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(match.host) }) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(match.host.name)
+                    if (match.host.address != match.host.name) Text(match.host.address)
+                    Text("VNC · ${match.profile.port}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

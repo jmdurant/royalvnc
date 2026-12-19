@@ -1,4 +1,5 @@
 #if canImport(Network)
+import Darwin
 import XCTest
 @testable import RoyalVNCClientCore
 import RoyalVNCKit
@@ -28,6 +29,45 @@ final class VPNDirectoryTests: XCTestCase {
         try discovery.replaceOnlineDevices(["mac.test.ts.net"])
         try discovery.replaceOnlineDevices([])
         XCTAssertTrue(discovery.suggestions.isEmpty)
+    }
+
+    func testLocalTunnelAddressWithoutRemoteEndpoint() {
+        var tunnel = TunnelAddresses()
+        let up = IFF_UP | IFF_POINTOPOINT
+        tunnel.observe(local: "100.64.1.2", interface: "utun2", flags: up, destination: "100.64.1.2")
+        tunnel.observe(local: "fd7a:115c:a1e0::2", interface: "utun2", flags: up, destination: nil)
+        XCTAssertEqual(tunnel.localTunnel, ["100.64.1.2", "fd7a:115c:a1e0::2"])
+        XCTAssertTrue(tunnel.candidates.isEmpty)
+
+        tunnel.observe(local: "10.44.0.2", interface: "utun3", flags: up, destination: "10.44.0.8")
+        XCTAssertEqual(tunnel.localTunnel, ["100.64.1.2", "fd7a:115c:a1e0::2", "10.44.0.2"])
+        XCTAssertEqual(tunnel.candidates.map(\.address), ["10.44.0.8"])
+    }
+
+    func testLocalTunnelIgnoresCellularInactiveAndLinkLocalAddresses() {
+        var tunnel = TunnelAddresses()
+        let up = IFF_UP | IFF_POINTOPOINT
+        tunnel.observe(local: "100.64.1.3", interface: "pdp_ip0", flags: up, destination: "100.64.1.4")
+        tunnel.observe(local: "192.168.1.2", interface: "en0", flags: IFF_UP, destination: nil)
+        tunnel.observe(local: "10.44.0.2", interface: "utun2", flags: IFF_POINTOPOINT, destination: "10.44.0.3")
+        for ip in ["fe80::3%utun1", "fe80::8", "169.254.1.5", "100.100.100.100", "fd7a:115c:a1e0::53"] {
+            tunnel.observe(local: ip, interface: "utun1", flags: up, destination: nil)
+        }
+        XCTAssertTrue(tunnel.localTunnel.isEmpty)
+        XCTAssertTrue(tunnel.candidates.isEmpty)
+        XCTAssertTrue(tunnel.local.contains("100.64.1.3"))
+    }
+
+    func testDirectorySkipsOwnDeviceWhenOnlyIPv6Matches() throws {
+        let data = Data(#"""
+        {"devices":[
+          {"authorized":true,"connectedToControl":true,"addresses":["100.64.1.2","fd7a:115c:a1e0::2"]},
+          {"authorized":true,"connectedToControl":true,"addresses":["100.64.1.3"]}]}
+        """#.utf8)
+        for onlineOnly in [true, false] {
+            let hosts = try VPNHost.devices(data, onlineOnly: onlineOnly, excluding: ["fd7a:115c:a1e0::2"])
+            XCTAssertEqual(hosts.map(\.address), ["100.64.1.3"])
+        }
     }
 
     func testTunnelDestinationsExcludeLocalAndSpecialAddresses() {
