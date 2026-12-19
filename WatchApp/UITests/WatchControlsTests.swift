@@ -1,6 +1,19 @@
 import XCTest
 
 final class WatchControlsTests: XCTestCase {
+    @MainActor func testVPNDevicesFromStandaloneLaunch() {
+        let app = XCUIApplication()
+        app.launch()
+        let vpn = app.buttons["VPN Devices"]
+        XCTAssertTrue(vpn.waitForExistence(timeout: 10))
+        vpn.tap()
+        let entry = app.descendants(matching: .any)["vpn.addresses"]
+        for _ in 0..<4 where !entry.exists {
+            XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
+        }
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testNewServerFromNormalLaunch() {
         let app = XCUIApplication()
         app.launch()

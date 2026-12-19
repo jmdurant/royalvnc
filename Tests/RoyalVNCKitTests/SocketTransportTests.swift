@@ -15,6 +15,11 @@ import Android
 
 #if !os(Windows)
 final class SocketTransportTests: XCTestCase {
+    func testNumericTunnelAddressesChooseTheMatchingSocketFamily() throws {
+        XCTAssertEqual(try AddressInfo(host: "fd01::7", port: 5900).family, AF_INET6)
+        XCTAssertEqual(try AddressInfo(host: "10.23.0.3", port: 5900).family, AF_INET)
+    }
+
 #if canImport(Network)
     func testVeNCryptUpgradesSameSocketBeforeAuthentication() async throws {
         let server = try LoopbackServer()

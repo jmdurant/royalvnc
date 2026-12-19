@@ -31,7 +31,7 @@ class TvRemoteTest {
         val listener = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         listener.soTimeout = 15000
         val wheelReleased = CountDownLatch(1)
-        val received = worker.submit<List<Int>> {
+        fun serve(): List<Int> {
             val masks = mutableListOf<Int>()
             listener.accept().use { socket ->
                 socket.soTimeout = 15000
@@ -85,12 +85,16 @@ class TvRemoteTest {
                     }
                 }
             }
-            masks
+            return masks
         }
         try {
             val fields = ui.onAllNodes(hasSetTextAction())
             fields[0].performTextReplacement("127.0.0.1")
             fields[1].performTextReplacement(listener.localPort.toString())
+            // Compose may wait for TV keyboard animations while filling the form.
+            // Start the accept deadline only once the client is ready to connect.
+            ui.onNodeWithText("Connect").assertIsEnabled()
+            val received = worker.submit<List<Int>> { serve() }
             ui.onNodeWithText("Connect").performClick()
             waitFor(hasContentDescription("Remote Screen"))
             fun press(code: Int) {

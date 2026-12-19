@@ -14,9 +14,16 @@ struct CreateConnectionView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var navigateToSession = false
+    @State private var conflict = false
 
-    init(onSaved: @escaping () -> Void) {
+    init(seed: ServerProfile? = nil, onSaved: @escaping () -> Void) {
         self.onSaved = onSaved
+        if let seed {
+            _options = State(initialValue: seed.options)
+            _name = State(initialValue: seed.name)
+            _hostname = State(initialValue: seed.hostname)
+            _port = State(initialValue: String(seed.port))
+        }
 #if DEBUG && targetEnvironment(simulator)
         if let value = ProcessInfo.processInfo.environment["WATCH_TEST_LOOPBACK_PORT"],
            let testPort = RemoteInput.port(value) {
@@ -80,6 +87,11 @@ struct CreateConnectionView: View {
             }
         }
         .navigationTitle("New Connection")
+        .alert("Server already saved", isPresented: $conflict) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Connect now or choose a different host or port to save a new profile.")
+        }
         .navigationDestination(isPresented: $navigateToSession) {
             if let portNumber {
                 SessionView(hostname: host, port: portNumber, options: options)
@@ -98,7 +110,11 @@ struct CreateConnectionView: View {
             port: portValue
         )
         profile.options = options
-        ProfileStore.add(profile)
+        guard let updated = ProfileStore.replacing(nil, with: profile, in: ProfileStore.loadAll()) else {
+            conflict = true
+            return
+        }
+        ProfileStore.saveAll(updated)
 
         // Keep credentials in memory until authentication succeeds
         if !username.isEmpty || !password.isEmpty {

@@ -39,6 +39,15 @@ struct ConnectView: View {
                         }
                     }
                 }
+                NavigationLink {
+                    VPNHostsView { host, label in
+                        Button {
+                            editor = host.savedProfile(in: saved) ?? host.draft
+                        } label: { label }
+                    }
+                } label: {
+                    Label("VPN Devices", systemImage: "network")
+                }
                 Section("Nearby") {
                     ForEach(browser.servers) { server in
                         Button {
@@ -60,17 +69,17 @@ struct ConnectView: View {
             .navigationTitle("DesktopOnDemand")
             .onAppear { browser.startBrowsing() }
             .onDisappear { browser.stopBrowsing() }
-            .fullScreenCover(item: $active) { SessionView(profile: $0) }
-            .sheet(item: $editor, onDismiss: {
-                saved = ProfileStore.loadAll()
-                if let pending {
-                    active = pending
-                    self.pending = nil
-                }
-            }) { profile in
-                CreateConnectionView(profile: profile, original: saved.first { $0.id == profile.id }) {
-                    pending = $0
-                }
+        }
+        .fullScreenCover(item: $active) { SessionView(profile: $0) }
+        .sheet(item: $editor, onDismiss: {
+            saved = ProfileStore.loadAll()
+            if let pending {
+                active = pending
+                self.pending = nil
+            }
+        }) { profile in
+            CreateConnectionView(profile: profile, original: saved.first { $0.id == profile.id }) {
+                pending = $0
             }
         }
     }

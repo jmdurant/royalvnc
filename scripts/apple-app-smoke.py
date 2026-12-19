@@ -46,7 +46,8 @@ def main():
     with log.open('w') as stream:
         result = subprocess.run([
             'xcodebuild', '-project', str(ROOT / folder / f'{scheme}.xcodeproj'),
-            '-scheme', scheme, '-sdk', sdk, '-configuration', 'Debug',
+            # The embedded watch target must use watchsimulator even in the iOS scheme.
+            '-scheme', scheme, '-configuration', 'Debug',
             '-destination', f'generic/platform={runtime} Simulator', f'ARCHS={platform.machine()}',
             '-derivedDataPath', str(derived), 'CODE_SIGNING_ALLOWED=NO', 'build',
         ], stdout=stream, stderr=subprocess.STDOUT, cwd=ROOT)
@@ -63,6 +64,14 @@ def main():
             raise SystemExit(f'{scheme}: {key} differs from version source: {info.get(key)!r} != {version[key]!r}')
     if info.get('CFBundleIdentifier') != bundle_id:
         raise SystemExit(f'Unexpected bundle identifier: {info.get("CFBundleIdentifier")}')
+    if args.platform == 'ios':
+        watch = app / 'Watch/DesktopOnDemandWatch.app'
+        watch_info = plistlib.loads((watch / 'Info.plist').read_bytes())
+        if (watch_info.get('DTPlatformName') != 'watchsimulator' or
+                watch_info.get('WKCompanionAppBundleIdentifier') != bundle_id or
+                watch_info.get('WKRunsIndependentlyOfCompanionApp') is not True or
+                not (watch / watch_info['CFBundleExecutable']).is_file()):
+            raise SystemExit('Expected an independently runnable embedded Watch app')
     executable = app / info['CFBundleExecutable']
     if not executable.is_file():
         raise SystemExit(f'{scheme}: missing app executable')

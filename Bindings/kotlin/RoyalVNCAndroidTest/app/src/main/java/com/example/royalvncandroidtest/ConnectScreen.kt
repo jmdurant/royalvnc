@@ -41,6 +41,7 @@ fun ConnectScreen(
     var showAddProfile by remember { mutableStateOf(false) }
     var transport by remember { mutableStateOf(Transport.PLAIN) }
     var viewOnly by remember { mutableStateOf(false) }
+    var showVpn by remember { mutableStateOf(false) }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<ServerProfile?>(null) }
@@ -49,6 +50,19 @@ fun ConnectScreen(
     var profileName by remember { mutableStateOf("") }
     var profileHost by remember { mutableStateOf("") }
     var profilePort by remember { mutableStateOf("5900") }
+
+    if (showVpn) {
+        VpnDevicesScreen(onBack = { showVpn = false }) { device ->
+            val profile = device.profile(profiles)
+            hostname = profile.hostname
+            port = profile.port.toString()
+            transport = profile.transport
+            viewOnly = profile.viewOnly
+            showVpn = false
+            scope.launch { list.scrollToItem(0) }
+        }
+        return
+    }
 
     Scaffold(
         topBar = {
@@ -121,6 +135,17 @@ fun ConnectScreen(
                             enabled = hostname.isNotBlank() && number != null
                         ) { Text("Connect") }
                     }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = { showVpn = true },
+                    modifier = Modifier.fillMaxWidth().tvFocusHighlight()
+                ) {
+                    Icon(Icons.Default.VpnLock, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("VPN Devices")
                 }
             }
 

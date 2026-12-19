@@ -19,6 +19,17 @@ class CredentialStoreTest {
     @Before fun reset() { prefs.edit().clear().commit() }
     @After fun cleanup() { prefs.edit().clear().commit() }
 
+    @Test fun directoryCredentialsAreEncryptedAndForgottenSeparately() {
+        val store = CredentialStore(context)
+        store.saveCredentials("host", 5900, "user", "vnc-password")
+        store.saveDirectoryLogin("client-id", "test-client-secret")
+        assertFalse(prefs.all.values.toString().contains("test-client-secret"))
+        assertEquals("client-id" to "test-client-secret", CredentialStore(context).directoryLogin())
+        store.forgetDirectory()
+        assertNull(store.directoryLogin())
+        assertEquals("user" to "vnc-password", store.loadCredentials("host", 5900))
+    }
+
     @Test fun encryptsWithFreshNonceAndRoundTripsAcrossInstances() {
         val store = CredentialStore(context)
         store.saveCredentials("host", 5900, "üser", "secret🔐")

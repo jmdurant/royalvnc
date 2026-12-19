@@ -42,6 +42,33 @@ class NativeLibrarySmokeTest {
         }
     }
 
+    @Test fun connectsToIPv6HostRoute() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val host = VpnHost.parse("::1/128", VpnSource.WireGuard).single()
+        ServerSocket(0, 1, InetAddress.getByName("::1")).use { server ->
+            server.soTimeout = 10_000
+            lateinit var session: VncSession
+            instrumentation.runOnMainSync {
+                val profile = host.profile(emptyList()).copy(port = server.localPort)
+                session = VncSession(profile, ConnectionSettings(context), CredentialStore(context)) {}
+                session.connect()
+            }
+            try {
+                server.accept().use { socket ->
+                    socket.soTimeout = 10_000
+                    val banner = "RFB 003.008\n".toByteArray()
+                    socket.getOutputStream().write(banner)
+                    val reply = ByteArray(banner.size)
+                    DataInputStream(socket.getInputStream()).readFully(reply)
+                    assertArrayEquals(banner, reply)
+                }
+            } finally {
+                instrumentation.runOnMainSync { session.close() }
+            }
+        }
+    }
+
     @Test fun rejectedSavedCredentialIsDeletedAndReconnectPrompts() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext

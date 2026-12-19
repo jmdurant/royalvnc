@@ -59,6 +59,19 @@ class CredentialStore(context: Context, private val transport: Transport = Trans
             .remove("${endpoint}_user").remove("${endpoint}_pass").commit()
     }
 
+    // No VNC endpoint key can equal this account. The encrypted preference file
+    // is excluded from both cloud and device-transfer backups.
+    internal fun saveDirectoryLogin(id: String, secret: String) {
+        check(prefs.edit().putString(DIRECTORY, encrypt(DIRECTORY, id, secret)).commit())
+    }
+
+    internal fun directoryLogin(): Pair<String, String>? =
+        prefs.getString(DIRECTORY, null)?.let { decrypt(DIRECTORY, it) }
+
+    internal fun forgetDirectory() {
+        check(prefs.edit().remove(DIRECTORY).commit())
+    }
+
     private fun migrateLegacyCredentials() {
         val entries = prefs.all
         val endpoints = entries.keys.filter { it.endsWith("_user") || it.endsWith("_pass") }
@@ -120,6 +133,7 @@ class CredentialStore(context: Context, private val transport: Transport = Trans
     }
 
     private companion object {
+        const val DIRECTORY = "tailscale.directory.v1"
         const val KEY_ALIAS = "royalvnc.credentials.v1"
     }
 }

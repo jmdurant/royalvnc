@@ -34,7 +34,9 @@ final class AddressInfo: @unchecked Sendable {
         var hints = addrinfo()
         // This is a client lookup; AI_PASSIVE is intended for listening sockets.
         hints.ai_flags = 0
-        hints.ai_family = AF_INET
+        // WireGuard peers can have an IPv6-only tunnel address. Keep the
+        // existing IPv4 preference for hostnames on this single-address path.
+        hints.ai_family = host.contains(":") ? AF_INET6 : AF_INET
         hints.ai_socktype = socktype
 
         var addrInfo: UnsafeMutablePointer<addrinfo>?

@@ -26,6 +26,16 @@ struct ConnectView: View {
                         }
                     }
                 }
+                NavigationLink {
+                    VPNHostsView { host, label in
+                        NavigationLink {
+                            CreateConnectionView(seed: host.savedProfile(in: savedProfiles) ?? host.draft,
+                                                 onSaved: reloadProfiles)
+                        } label: { label }
+                    }
+                } label: {
+                    Label("VPN Devices", systemImage: "network")
+                }
                 if !browser.servers.isEmpty {
                     Section("Nearby · Plain VNC") {
                         ForEach(browser.servers) { server in

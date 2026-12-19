@@ -3,6 +3,16 @@ import XCTest
 import Network
 
 final class TVSessionTests: XCTestCase {
+    @MainActor func testVPNDevicesWithRemote() {
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.buttons["New Server"].waitForExistence(timeout: 8))
+        let remote = XCUIRemote.shared
+        remote.press(.down)
+        remote.press(.select)
+        XCTAssertTrue(app.descendants(matching: .any)["vpn.addresses"].waitForExistence(timeout: 5))
+    }
+
     @MainActor private func launch(_ peer: DesktopPeer, viewOnly: Bool = false) throws -> XCUIApplication {
         wait(for: [peer.ready], timeout: 5)
         let app = XCUIApplication()

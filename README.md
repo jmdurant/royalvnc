@@ -24,6 +24,17 @@ The client handles RFB 3.3 server-selected security types (None or VNC Password)
 - To sync text, allow clipboard sync in Settings and enable it for the profile. Existing profiles start with sync off. The current clipboard may be sent on connection.
 - **View Only** blocks keyboard, pointer and clipboard sharing while retaining local zoom and pan.
 
+### VPN Devices
+
+On iPhone, iPad, Apple TV, Apple Watch, Android and Android TV, connect the VPN first and open **VPN Devices**. Nearby Servers continues to use local discovery. DesktopOnDemand does not start a tunnel, import VPN configurations, scan subnets or check whether listed devices are online or running VNC.
+
+- **WireGuard or manual Tailscale** — Select the network, enter individual tunnel addresses or DNS names separated by commas and choose **Add Addresses**. For example, enter `10.44.0.8/32, fd12::8/128, office.home.ts.net`. Use an address reachable from this device. WireGuard's [AllowedIPs](https://www.wireguard.com/#cryptokey-routing) can route an entire network through a peer. Only single-host routes are accepted. Leave out the VPN endpoint, port, configuration file and private key. A Tailscale IP or MagicDNS name works without directory credentials.
+- **Optional Tailscale directory** — Create a dedicated [Tailscale OAuth client](https://tailscale.com/docs/features/oauth-clients) with only the [`devices:core:read` permission](https://tailscale.com/docs/reference/trust-credentials). Choose **Set Up Tailscale**, enter its client ID and secret, then choose **Load Devices**. The list refreshes when you open VPN Devices or choose **Refresh Devices**. It includes approved tailnet devices, which may exceed the devices this client can reach. Connecting to the Tailscale VPN alone does not enable the directory.
+
+The verified client credentials are stored on this device using Apple Keychain or Android Keystore. **Forget Directory** clears that login and the fetched list. Revoke the OAuth client in Tailscale to disable it at the source. Manually added addresses and saved VNC profiles are separate and remain until you remove them.
+
+Select a device, review the host, port, transport and **View Only** setting, then choose **Connect**. For Direct TLS or VeNCrypt, use the hostname covered by the server certificate. On Watch, the destination must be reachable from the Watch itself.
+
 ### Apple Watch controls
 
 Open **Practice**, tap **Pan**, then select **Pointer**. Tap to click, double-tap to double-click, hold to right-click, drag to move and turn the Digital Crown to scroll. Return to Pan for local zoom and navigation. **Fit Screen** resets the viewport. Type or dictate a draft in Keyboard and tap Send to submit the whole draft.

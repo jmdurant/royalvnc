@@ -54,6 +54,16 @@ struct ConnectView: View {
                 profileSection("Favorites", profiles: savedProfiles.filter { $0.isFavorite })
                 profileSection("Saved", profiles: savedProfiles.filter { !$0.isFavorite })
 
+                NavigationLink {
+                    VPNHostsView { host, label in
+                        NavigationLink {
+                            CreateConnectionView(profile: host.savedProfile(in: savedProfiles),
+                                                 seed: host.draft, onSaved: reloadProfiles)
+                        } label: { label }
+                    }
+                } label: {
+                    Label("VPN Devices", systemImage: "network")
+                }
                 // Create New Connection
                 Section {
                     NavigationLink {
@@ -150,6 +160,7 @@ struct ConnectView: View {
 
 struct CreateConnectionView: View {
     let profile: ServerProfile?
+    let canConnect: Bool
     let onSaved: () -> Void
     @State private var isFavorite = false
     @ObservedObject private var settings = ConnectionSettings.shared
@@ -158,8 +169,10 @@ struct CreateConnectionView: View {
     @State private var deletionFailed = false
     @State private var conflict = false
 
-    init(profile: ServerProfile? = nil, onSaved: @escaping () -> Void) {
+    init(profile: ServerProfile? = nil, seed: ServerProfile? = nil, onSaved: @escaping () -> Void) {
         self.profile = profile
+        canConnect = profile == nil || seed != nil
+        let profile = profile ?? seed
         _options = State(initialValue: profile?.options ?? SessionOptions())
         self.onSaved = onSaved
         _name = State(initialValue: profile?.name ?? "")
@@ -254,7 +267,7 @@ struct CreateConnectionView: View {
                     }
                     .disabled(host.isEmpty)
 
-                    if profile == nil {
+                    if canConnect {
                         Button("Connect") {
                             if !username.isEmpty || !password.isEmpty {
                                 CredentialStore.stage(host: host, port: portValue, username: username, password: password, transport: options.transport)
