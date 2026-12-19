@@ -26,10 +26,25 @@ The client handles RFB 3.3 server-selected security types (None or VNC Password)
 
 ### VPN Devices
 
-On iPhone, iPad, Apple TV, Apple Watch, Android and Android TV, connect the VPN first and open **VPN Devices**. Nearby Servers continues to use local discovery. DesktopOnDemand does not start a tunnel, import VPN configurations, scan subnets or check whether listed devices are online or running VNC.
+Connect your VPN, then open DesktopOnDemand. **Nearby Servers** continues to use local discovery. **Online in Tailscale** shows devices reported online by Tailscale when you share its device list. Neither the presence of a route nor Tailscale’s online status confirms that the device accepts VNC connections.
+
+On iPhone, iPad and Android, **VPN Devices → Open Tailscale to Sign In** attempts to open the Tailscale app and falls back to its store listing. Skip this step if you are already connected. Signing in there gives DesktopOnDemand no access to your account or device list by itself.
+
+#### iPhone and iPad with the Tailscale app
+
+To share online devices automatically without API credentials, set up a personal automation once on each device.
+
+1. In Shortcuts, open **Automation**, create an **App** automation for DesktopOnDemand and choose **Is Opened**. Select **Run Immediately** or disable **Ask Before Running** on older systems.
+2. Add [Tailscale’s Find Devices action](https://tailscale.com/docs/features/mac-ios-shortcuts) and filter by **Is Online**.
+3. Add DesktopOnDemand’s **Show Online Tailscale Devices** action. Tap **Tailscale Addresses**, choose the result from **Find Devices** and select the **IPv4 Address**, **IPv6 Address** or **MagicDNS Address** property. Choose MagicDNS for readable device names.
+4. Save the automation and reopen DesktopOnDemand. The list is held in memory for up to five minutes. To stop sharing, disable the automation. **Clear Shortcut Results** clears the current list.
+
+#### VPN addresses and optional directory
+
+Android and Android TV can show **VPN Host Routes** when the active VPN exposes individual host destinations. iOS, tvOS and watchOS can show **Tunnel Addresses** when the system reports a distinct point-to-point destination. These may be gateways. Many tunnels expose only a subnet or a default route. DesktopOnDemand never expands routes into address ranges or reads another app’s VPN configuration.
 
 - **WireGuard or manual Tailscale** — Select the network, enter individual tunnel addresses or DNS names separated by commas and choose **Add Addresses**. For example, enter `10.44.0.8/32, fd12::8/128, office.home.ts.net`. Use an address reachable from this device. WireGuard's [AllowedIPs](https://www.wireguard.com/#cryptokey-routing) can route an entire network through a peer. Only single-host routes are accepted. Leave out the VPN endpoint, port, configuration file and private key. A Tailscale IP or MagicDNS name works without directory credentials.
-- **Optional Tailscale directory** — Create a dedicated [Tailscale OAuth client](https://tailscale.com/docs/features/oauth-clients) with only the [`devices:core:read` permission](https://tailscale.com/docs/reference/trust-credentials). Choose **Set Up Tailscale**, enter its client ID and secret, then choose **Load Devices**. The list refreshes when you open VPN Devices or choose **Refresh Devices**. It includes approved tailnet devices, which may exceed the devices this client can reach. Connecting to the Tailscale VPN alone does not enable the directory.
+- **Optional Tailscale directory** — Create a dedicated [Tailscale OAuth client](https://tailscale.com/docs/features/oauth-clients) with only the [`devices:core:read` permission](https://tailscale.com/docs/reference/trust-credentials). Choose **VPN Devices → Advanced · OAuth Client**, enter its client ID and secret, then choose **Load Devices**. The connection screen fetches approved devices marked online each time it opens. The full directory in **VPN Devices** also includes offline devices. Both lists can include devices that VPN access rules prevent you from reaching.
 
 The verified client credentials are stored on this device using Apple Keychain or Android Keystore. **Forget Directory** clears that login and the fetched list. Revoke the OAuth client in Tailscale to disable it at the source. Manually added addresses and saved VNC profiles are separate and remain until you remove them.
 

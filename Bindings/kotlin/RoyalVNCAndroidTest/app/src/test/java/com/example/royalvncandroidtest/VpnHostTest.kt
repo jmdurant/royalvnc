@@ -2,8 +2,22 @@ package com.example.royalvncandroidtest
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.net.InetAddress
 
 class VpnHostTest {
+    @Test fun osRoutesAreIndividualHostsOnly() {
+        fun ip(value: String) = InetAddress.getByName(value)
+        val routes = listOf(
+            ip("0.0.0.0") to 0, ip("10.0.0.0") to 8, ip("10.1.2.0") to 24, ip("fd10::") to 64,
+            ip("100.100.100.100") to 32, ip("fd7a:115c:a1e0::53") to 128,
+            ip("10.1.2.1") to 32, ip("10.1.2.2") to 32, ip("::1") to 128,
+            ip("10.1.2.3") to 32, ip("10.1.2.3") to 32, ip("fd10::42") to 128
+        )
+        val result = vpnRouteHosts(routes, setOf(ip("10.1.2.1"), ip("10.1.2.2")))
+        assertEquals(listOf(ip("10.1.2.3"), ip("fd10::42")), result.map { ip(it.address) })
+        assertTrue(result.all { it.source == VpnSource.Tunnel })
+    }
+
     @Test fun acceptsIndividualHostsAndDeduplicates() {
         val hosts = VpnHost.parse("10.1.2.3/32, 10.1.2.3\nFd10::5/128, OFFICE.lan", VpnSource.WireGuard)
         assertEquals(listOf("10.1.2.3", "fd10::5", "office.lan"), hosts.map { it.address })

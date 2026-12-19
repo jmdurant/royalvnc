@@ -1,5 +1,7 @@
 package com.example.royalvncandroidtest
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,7 +25,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VpnDevicesScreen(onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
+internal fun VpnDevicesScreen(routes: List<VpnHost>, onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current.applicationContext
     val store = remember { VpnHosts(context) }
@@ -86,11 +88,16 @@ internal fun VpnDevicesScreen(onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
                 Text("Connect your VPN first. Pick a device to review Quick Connect settings. A listed device may not run VNC.")
             }
             val savedIds = manual.map { it.id }.toSet()
-            val hosts = manual + devices.filter { it.id !in savedIds }
+            val known = manual + devices.filter { it.id !in savedIds }
+            val addresses = known.map { it.address }.toSet()
+            val hosts = known + routes.filter { it.address !in addresses }
             for (source in VpnSource.entries) {
                 val section = hosts.filter { it.source == source }
                 if (section.isEmpty()) continue
-                item { Text(source.name, style = MaterialTheme.typography.titleMedium) }
+                item {
+                    Text(if (source == VpnSource.Tunnel) "VPN Host Routes" else source.name,
+                        style = MaterialTheme.typography.titleMedium)
+                }
                 items(section, key = { it.id }) { host ->
                     Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(host) }) {
                         Row(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -116,7 +123,21 @@ internal fun VpnDevicesScreen(onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Tailscale Directory", style = MaterialTheme.typography.titleMedium)
+                    Text("Tailscale", style = MaterialTheme.typography.titleMedium)
+                    if (!setup && !configured) {
+                        OutlinedButton(onClick = {
+                            val pkg = "com.tailscale.ipn"
+                            val pm = context.packageManager
+                            val intent = pm.getLeanbackLaunchIntentForPackage(pkg)
+                                ?: pm.getLaunchIntentForPackage(pkg)
+                                ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg))
+                            if (runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isFailure) {
+                                error = "Open Tailscale on this device to sign in."
+                            }
+                        }) { Text("Open Tailscale to Sign In") }
+                        Text("Sign in inside Tailscale. To share the device list, set up the directory separately.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     when {
                         loading -> LinearProgressIndicator()
                         configured -> {
@@ -131,7 +152,7 @@ internal fun VpnDevicesScreen(onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
                             }) { Text("Forget Directory") }
                         }
                         setup -> {
-                            Text("Use a dedicated Tailscale OAuth client with only devices:core:read. After verification it’s stored using Android Keystore. The list refreshes when you open VPN Devices.")
+                            Text("Use a dedicated Tailscale OAuth client with only devices:core:read. It’s stored using Android Keystore. The home screen refreshes online devices when opened.")
                             OutlinedTextField(clientId, { clientId = it }, label = { Text("Client ID") },
                                 modifier = Modifier.fillMaxWidth().fieldNavigation(), singleLine = true)
                             OutlinedTextField(secret, { secret = it }, label = { Text("Client Secret") },
@@ -150,7 +171,7 @@ internal fun VpnDevicesScreen(onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
                                 error = null
                             }) { Text("Cancel") }
                         }
-                        else -> Button(onClick = { setup = true }) { Text("Set Up Tailscale") }
+                        else -> Button(onClick = { setup = true }) { Text("Advanced · OAuth Client") }
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -167,7 +188,7 @@ private fun AddVpnHosts(onAdd: (List<VpnHost>) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Add VPN Devices", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            VpnSource.entries.forEach {
+            listOf(VpnSource.Tailscale, VpnSource.WireGuard).forEach {
                 FilterChip(source == it, onClick = { source = it }, label = { Text(it.name) })
             }
         }

@@ -65,6 +65,9 @@ def main():
     if info.get('CFBundleIdentifier') != bundle_id:
         raise SystemExit(f'Unexpected bundle identifier: {info.get("CFBundleIdentifier")}')
     if args.platform == 'ios':
+        actions = json.loads((app / 'Metadata.appintents/extract.actionsdata').read_text())['actions']
+        if not actions.get('ShowTailscaleDevicesIntent', {}).get('isDiscoverable'):
+            raise SystemExit('Expected the Show Online Tailscale Devices action in Shortcuts')
         watch = app / 'Watch/DesktopOnDemandWatch.app'
         watch_info = plistlib.loads((watch / 'Info.plist').read_bytes())
         if (watch_info.get('DTPlatformName') != 'watchsimulator' or

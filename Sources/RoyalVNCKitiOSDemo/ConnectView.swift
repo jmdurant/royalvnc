@@ -54,13 +54,9 @@ struct ConnectView: View {
                 profileSection("Favorites", profiles: savedProfiles.filter { $0.isFavorite })
                 profileSection("Saved", profiles: savedProfiles.filter { !$0.isFavorite })
 
+                VPNNearbySection(row: vpnRow)
                 NavigationLink {
-                    VPNHostsView { host, label in
-                        NavigationLink {
-                            CreateConnectionView(profile: host.savedProfile(in: savedProfiles),
-                                                 seed: host.draft, onSaved: reloadProfiles)
-                        } label: { label }
-                    }
+                    VPNHostsView(destination: vpnRow)
                 } label: {
                     Label("VPN Devices", systemImage: "network")
                 }
@@ -73,6 +69,7 @@ struct ConnectView: View {
                     }
                 }
             }
+            .refreshVPNDevices()
             .navigationTitle("DesktopOnDemand")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -153,6 +150,13 @@ struct ConnectView: View {
                 }
             }
         }
+    }
+
+    private func vpnRow(_ host: VPNHost, _ label: VPNHostLabel) -> some View {
+        NavigationLink {
+            CreateConnectionView(profile: host.savedProfile(in: savedProfiles),
+                                 seed: host.draft, onSaved: reloadProfiles)
+        } label: { label }
     }
 }
 

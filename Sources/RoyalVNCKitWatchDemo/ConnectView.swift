@@ -26,13 +26,9 @@ struct ConnectView: View {
                         }
                     }
                 }
+                VPNNearbySection(row: vpnRow)
                 NavigationLink {
-                    VPNHostsView { host, label in
-                        NavigationLink {
-                            CreateConnectionView(seed: host.savedProfile(in: savedProfiles) ?? host.draft,
-                                                 onSaved: reloadProfiles)
-                        } label: { label }
-                    }
+                    VPNHostsView(destination: vpnRow)
                 } label: {
                     Label("VPN Devices", systemImage: "network")
                 }
@@ -59,6 +55,7 @@ struct ConnectView: View {
                     Label("Settings", systemImage: "gearshape")
                 }
             }
+            .refreshVPNDevices()
             .navigationTitle("Desktop")
             .onAppear {
                 browser.startBrowsing()
@@ -83,6 +80,13 @@ struct ConnectView: View {
 
     private func reloadProfiles() {
         savedProfiles = ProfileStore.loadAll()
+    }
+
+    private func vpnRow(_ host: VPNHost, _ label: VPNHostLabel) -> some View {
+        NavigationLink {
+            CreateConnectionView(seed: host.savedProfile(in: savedProfiles) ?? host.draft,
+                                 onSaved: reloadProfiles)
+        } label: { label }
     }
 }
 #endif

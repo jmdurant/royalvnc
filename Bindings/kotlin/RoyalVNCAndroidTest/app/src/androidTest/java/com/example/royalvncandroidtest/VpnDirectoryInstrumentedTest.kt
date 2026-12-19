@@ -12,6 +12,16 @@ import org.junit.Test
 class VpnDirectoryInstrumentedTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
 
+    @Test fun onlineListRequiresPositiveStatusAndApproval() {
+        val input = """{"devices":[
+            {"authorized":true, "connectedToControl":true, "addresses":["100.64.1.1"]},
+            {"authorized":false,"connectedToControl":true, "addresses":["100.64.1.2"]},
+            {"authorized":true, "connectedToControl":false,"addresses":["100.64.1.3"]},
+            {"authorized":true, "addresses":["100.64.1.4"]}]}"""
+        assertEquals(listOf("100.64.1.1"), VpnHost.devices(input, onlineOnly = true).map { it.address })
+        assertEquals(3, VpnHost.devices(input).size)
+    }
+
     @Test fun directoryRequestsReadAccessAndFiltersUnapprovedDevices() {
         var calls = 0
         val hosts = TailscaleDirectory.fetch("a+b", "s&=t") { path, body, token ->

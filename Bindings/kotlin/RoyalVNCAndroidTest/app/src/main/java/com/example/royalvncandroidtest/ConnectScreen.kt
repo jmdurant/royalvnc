@@ -51,18 +51,21 @@ fun ConnectScreen(
     var profileHost by remember { mutableStateOf("") }
     var profilePort by remember { mutableStateOf("5900") }
 
+    val routes = rememberVpnRoutes()
+    fun pickVpnDevice(device: VpnHost) {
+        val profile = device.profile(profiles)
+        hostname = profile.hostname
+        port = profile.port.toString()
+        transport = profile.transport
+        viewOnly = profile.viewOnly
+        showVpn = false
+        scope.launch { list.scrollToItem(0) }
+    }
     if (showVpn) {
-        VpnDevicesScreen(onBack = { showVpn = false }) { device ->
-            val profile = device.profile(profiles)
-            hostname = profile.hostname
-            port = profile.port.toString()
-            transport = profile.transport
-            viewOnly = profile.viewOnly
-            showVpn = false
-            scope.launch { list.scrollToItem(0) }
-        }
+        VpnDevicesScreen(routes, onBack = { showVpn = false }, onPick = ::pickVpnDevice)
         return
     }
+    val online = rememberOnlineTailscale()
 
     Scaffold(
         topBar = {
@@ -146,6 +149,29 @@ fun ConnectScreen(
                     Icon(Icons.Default.VpnLock, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text("VPN Devices")
+                }
+            }
+
+            val listed = online.map { it.address }.toSet()
+            for ((heading, entries) in listOf(
+                "Online in Tailscale" to online,
+                "VPN Host Routes" to routes.filter { it.address !in listed }
+            )) {
+                if (entries.isEmpty()) continue
+                item {
+                    Column {
+                        Text(heading, style = MaterialTheme.typography.titleMedium)
+                        Text("Select to review settings. VNC availability hasn’t been checked.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                items(entries, key = { "vpn:" + it.id }) { host ->
+                    Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { pickVpnDevice(host) }) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(host.name)
+                            if (host.name != host.address) Text(host.address)
+                        }
+                    }
                 }
             }
 

@@ -5,6 +5,7 @@ import Network
 public enum VPNSource: String, Codable, CaseIterable, Sendable {
     case tailscale = "Tailscale"
     case wireGuard = "WireGuard"
+    case tunnel = "Tunnel Addresses"
 }
 
 public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
@@ -69,26 +70,56 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
         return ip.debugDescription
     }
 
-    static func devices(_ data: Data) throws -> [VPNHost] {
+    private static func tailscaleIP(_ value: String) -> String? {
+        guard !value.contains("%") else { return nil }
+        if let ip = IPv4Address(value), ip.debugDescription == value,
+           ip.rawValue[0] == 100, (64...127).contains(ip.rawValue[1]),
+           !value.hasPrefix("100.100.100."), !value.hasPrefix("100.100.0."),
+           !value.hasPrefix("100.115.92."), !value.hasPrefix("100.115.93.") {
+            return value
+        }
+        if let ip = IPv6Address(value), ip.rawValue.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]),
+           ip.debugDescription != "fd7a:115c:a1e0::53" { return ip.debugDescription }
+        return nil
+    }
+
+    static func shortcutDevices(_ input: [String]) throws -> [VPNHost] {
+        guard input.count <= 1000, input.reduce(0, { $0 + $1.utf8.count }) <= 65536 else {
+            throw DirectoryError.host
+        }
+        var seen = Set<String>()
+        let fields = input.flatMap { $0.split(whereSeparator: { $0 == "," || $0.isNewline }) }
+        guard fields.count <= 1000 else { throw DirectoryError.host }
+        return try fields.compactMap { field in
+            var value = field.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if value.hasSuffix(".ts.net.") { value.removeLast() }
+            let host: String
+            if let address = tailscaleIP(value) {
+                host = address
+            } else if value.hasSuffix(".ts.net"), validName(value), !value.hasPrefix("tskey-") {
+                host = value
+            } else { throw DirectoryError.host }
+            guard seen.insert(host).inserted else { return nil }
+            return VPNHost(source: .tailscale, name: host, address: host)
+        }
+    }
+
+    static func devices(_ data: Data, onlineOnly: Bool = false) throws -> [VPNHost] {
         struct Reply: Decodable { let devices: [Device] }
         struct Device: Decodable {
             let authorized: Bool
+            let connectedToControl: Bool?
             let name: String?
             let addresses: [String]?
         }
         let response = try JSONDecoder().decode(Reply.self, from: data)
         var seen = Set<String>()
         return response.devices.compactMap { device -> VPNHost? in
-            guard device.authorized, let addresses = device.addresses else { return nil }
-            let v4 = addresses.first { address in
-                guard let ip = IPv4Address(address), !address.contains("%") else { return false }
-                return ip.rawValue[0] == 100 && (64...127).contains(ip.rawValue[1])
-            }
-            let v6 = addresses.first { address in
-                guard let ip = IPv6Address(address), !address.contains("%") else { return false }
-                return ip.rawValue.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0])
-            }
-            guard let ip = v4 ?? v6, seen.insert(ip).inserted else { return nil }
+            guard device.authorized, !onlineOnly || device.connectedToControl == true,
+                  let addresses = device.addresses else { return nil }
+            let ips = addresses.compactMap(tailscaleIP)
+            guard let ip = ips.first(where: { !$0.contains(":") }) ?? ips.first,
+                  seen.insert(ip).inserted else { return nil }
             let dns = (device.name ?? "").lowercased()
             return VPNHost(source: .tailscale, name: validName(dns) ? dns : ip, address: ip)
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -116,7 +147,7 @@ struct TailscaleLogin: Codable, Sendable {
 enum TailscaleDirectory {
     typealias Request = (URLRequest) async throws -> Data
 
-    static func fetch(_ login: TailscaleLogin, request: Request = send) async throws -> [VPNHost] {
+    static func fetch(_ login: TailscaleLogin, onlineOnly: Bool = false, request: Request = send) async throws -> [VPNHost] {
         struct Token: Decodable { let access_token: String }
         var grant = URLRequest(url: URL(string: "https://api.tailscale.com/api/v2/oauth/token")!)
         grant.httpMethod = "POST"
@@ -134,7 +165,7 @@ enum TailscaleDirectory {
         try Task.checkCancellation()
         var devices = URLRequest(url: URL(string: "https://api.tailscale.com/api/v2/tailnet/-/devices")!)
         devices.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        return try VPNHost.devices(await request(devices))
+        return try VPNHost.devices(await request(devices), onlineOnly: onlineOnly)
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {

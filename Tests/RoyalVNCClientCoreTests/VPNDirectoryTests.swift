@@ -5,6 +5,51 @@ import RoyalVNCKit
 
 @available(macOS 12, *)
 final class VPNDirectoryTests: XCTestCase {
+    func testShortcutInputsUseTailscaleAddressesOnly() throws {
+        let hosts = try VPNHost.shortcutDevices(["100.64.1.5\n100.64.1.5", "MAC.Home.ts.net.",
+                                                 "fd7a:115c:a1e0::a"])
+        XCTAssertEqual(hosts.map(\.address), ["100.64.1.5", "mac.home.ts.net", "fd7a:115c:a1e0::a"])
+        for invalid in ["100.100.100.100", "100.100.0.3", "100.115.92.5", "100.115.93.9",
+                        "fd7a:115c:a1e0::53", "10.2.0.5", "host", "127.0.0.1", "100.64.0.0/10",
+                        "host.example.test", "tskey-client-test", "https://host.ts.net"] {
+            XCTAssertThrowsError(try VPNHost.shortcutDevices(["100.64.1.5", invalid]))
+        }
+        XCTAssertThrowsError(try VPNHost.shortcutDevices(Array(repeating: "100.64.0.1", count: 1001)))
+    }
+
+    @MainActor func testShortcutReplacementAndClearing() throws {
+        let discovery = VPNDiscovery()
+        try discovery.replaceOnlineDevices(["mac.test.ts.net"])
+        XCTAssertEqual(discovery.suggestions.map(\.address), ["mac.test.ts.net"])
+        try discovery.replaceOnlineDevices(["tv.test.ts.net"])
+        XCTAssertEqual(discovery.suggestions.map(\.address), ["tv.test.ts.net"])
+        XCTAssertThrowsError(try discovery.replaceOnlineDevices(["bad input"]))
+        XCTAssertTrue(discovery.online.isEmpty)
+        try discovery.replaceOnlineDevices(["mac.test.ts.net"])
+        try discovery.replaceOnlineDevices([])
+        XCTAssertTrue(discovery.suggestions.isEmpty)
+    }
+
+    func testTunnelDestinationsExcludeLocalAndSpecialAddresses() {
+        let tunnel = TunnelAddresses(local: ["10.50.1.1"], destinations: [
+            "10.50.1.1", "10.50.1.2", "fd12::8", "fe80::42", "::1", "127.0.0.1", "100.100.100.100",
+            "224.0.0.251", "0.0.0.0", "10.50.1.0/24", "169.254.0.2", "fd7a:115c:a1e0::53"
+        ])
+        XCTAssertEqual(tunnel.candidates.map(\.address), ["10.50.1.2", "fd12::8"])
+    }
+
+    func testHomeScreenRequiresExplicitOnlineStateAndAuthorization() throws {
+        let data = Data(#"""
+        {"devices":[
+          {"authorized":true,"addresses":["100.64.1.1"],"connectedToControl":true},
+          {"authorized":false,"addresses":["100.64.1.2"],"connectedToControl":true},
+          {"authorized":true,"addresses":["100.64.1.3"],"connectedToControl":false},
+          {"authorized":true,"addresses":["100.64.1.4"]}]}
+        """#.utf8)
+        XCTAssertEqual(try VPNHost.devices(data, onlineOnly: true).map(\.address), ["100.64.1.1"])
+        XCTAssertEqual(try VPNHost.devices(data).count, 3)
+    }
+
     func testHostsOnlyNoVPNConfigsOrSubnets() throws {
         let hosts = try VPNHost.parse("10.1.2.3/32, 10.1.2.3\nFd10::5/128, office.lan", source: .wireGuard)
         XCTAssertEqual(hosts.map(\.address), ["10.1.2.3", "fd10::5", "office.lan"])

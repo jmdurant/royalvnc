@@ -39,12 +39,9 @@ struct ConnectView: View {
                         }
                     }
                 }
+                VPNNearbySection(row: vpnRow)
                 NavigationLink {
-                    VPNHostsView { host, label in
-                        Button {
-                            editor = host.savedProfile(in: saved) ?? host.draft
-                        } label: { label }
-                    }
+                    VPNHostsView(destination: vpnRow)
                 } label: {
                     Label("VPN Devices", systemImage: "network")
                 }
@@ -66,6 +63,7 @@ struct ConnectView: View {
                 Text("Swipe to move · Select to click · Play/Pause for controls · Hold a saved server to edit")
                     .foregroundStyle(.secondary).font(.caption)
             }
+            .refreshVPNDevices()
             .navigationTitle("DesktopOnDemand")
             .onAppear { browser.startBrowsing() }
             .onDisappear { browser.stopBrowsing() }
@@ -82,6 +80,12 @@ struct ConnectView: View {
                 pending = $0
             }
         }
+    }
+
+    private func vpnRow(_ host: VPNHost, _ label: VPNHostLabel) -> some View {
+        Button {
+            editor = host.savedProfile(in: saved) ?? host.draft
+        } label: { label }
     }
 }
 
