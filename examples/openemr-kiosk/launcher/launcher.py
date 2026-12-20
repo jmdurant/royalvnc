@@ -3,17 +3,23 @@ import ipaddress
 import json
 import math
 import os
-from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import time
+from pathlib import Path
+
+import idle
+from capture import QUIET
+from idle import MAINTENANCE, STATE, launch_lock
 
 from endpoint import interface_address
-from idle import MAINTENANCE, STATE, launch_lock
 
 UNIT = "dod-kiosk.service"
 TOKENS = Path("/run/dod-kiosk-access/tokens.json")
+REVOKED = Path("/etc/dod-revoked")
+LEASE_SECONDS = 30
 PAGE = Path(__file__).with_name("launch.html").read_bytes()
 HOST = os.environ["DOD_LAUNCH_HOST"]
 ASSIGNEE = os.environ["DOD_ASSIGNEE"]
@@ -52,15 +58,70 @@ class Maintenance(Exception):
     pass
 
 
+class Revoked(Exception):
+    pass
+
+
+def renew(session):
+    # Only dod-launch can write here. Use the systemd invocation, never a
+    # browser-supplied filename or timestamp. The directory is boot-local.
+    tmp = idle.LOCK / "lease.tmp"
+    tmp.write_text(json.dumps([session, time.monotonic() + LEASE_SECONDS]))
+    tmp.replace(idle.LOCK / "lease")
+
+
+def controller(session):
+    try:
+        issued, expires = json.loads((idle.LOCK / "lease").read_bytes())
+        table = json.loads(TOKENS.read_bytes())
+        token, = table
+        if (not REVOKED.exists() and issued == session
+                and 0 < expires - time.monotonic() <= LEASE_SECONDS
+                and re.fullmatch("[0-9a-f]{64}", token)
+                and table[token].get("role") == "controller"):
+            return token
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
+def last_release():
+    # This signal comes from the kiosk user. Never follow a link or read
+    # file contents. Distinguish consecutive releases between status polls.
+    try:
+        info = QUIET.lstat()
+    except (FileNotFoundError, PermissionError):
+        return None  # The monitor has not published its first sample yet.
+    return str(info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
+
+
+def enforce():
+    with launch_lock():
+        session, remaining = active_session()
+        if session and (not remaining or not controller(session)):
+            systemctl("stop")
+
+
 def launch():
     # Starting an already active unit preserves its original RuntimeMaxSec deadline.
     with launch_lock():
+        if REVOKED.exists():
+            raise Revoked()
         if MAINTENANCE.exists():
             raise Maintenance()
         if (STATE / "powering-off").exists():
             raise RuntimeError("Desktop shutdown is already queued")
-        systemctl("start")
-    session, _ = active_session()
+        session, remaining = active_session()
+        if session and (not remaining or not controller(session)):
+            systemctl("stop")
+            session = None
+        resumed = bool(session)
+        if not session:
+            systemctl("start")
+            session, _ = active_session()
+            if not session:
+                raise RuntimeError("Desktop did not start")
+            renew(session)
     address = interface_address(os.environ["DOD_INTERFACE"])
     deadline = time.monotonic() + 12
     while session and time.monotonic() < deadline:
@@ -71,13 +132,17 @@ def launch():
             time.sleep(0.25)
     else:
         raise RuntimeError("Desktop failed to start")
-    table = json.loads(TOKENS.read_bytes())
-    token, = table
-    current, remaining = active_session()
-    if (not re.fullmatch("[0-9a-f]{64}", token)
-            or table[token].get("role") != "controller" or current != session or not remaining):
-        raise RuntimeError("Desktop changed during launch")
-    return json.dumps(dict(token=token, session=session, remaining=remaining)).encode()
+    with launch_lock():
+        current, remaining = active_session()
+        token = controller(current)
+        if current != session or not remaining or not token:
+            raise RuntimeError("Desktop changed during launch")
+        renew(session)
+        grant = {
+            "token": token, "session": session, "remaining": remaining,
+            "resumed": resumed, "lastRelease": last_release(),
+        }
+    return json.dumps(grant).encode()
 
 
 def application(env, start_response):
@@ -86,9 +151,10 @@ def application(env, start_response):
             ("Content-Type", mime + "; charset=utf-8"), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
             ("X-Content-Type-Options", "nosniff"),
-            ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; "
+            ("Permissions-Policy", "camera=(self), microphone=(self)"),
+            ("Content-Security-Policy", ("default-src 'none'; frame-ancestors 'none'; "
              "base-uri 'none'; connect-src 'self'; frame-src 'self'; "
-             "script-src 'unsafe-inline'; style-src 'unsafe-inline'"),
+             "script-src 'unsafe-inline'; style-src 'unsafe-inline'")),
         ])
         return [body]
 
@@ -97,6 +163,8 @@ def application(env, start_response):
             env.get("HTTP_X_NETBIRD_USER") != ASSIGNEE):
         return reply("403 Forbidden", b"This desktop is not assigned to this account.")
     path = env["PATH_INFO"]
+    if path != "/end" and REVOKED.exists():
+        return reply("403 Forbidden")
     if env["REQUEST_METHOD"] == "GET" and path == "/":
         return reply("200 OK", PAGE, "text/html")
     if (env["REQUEST_METHOD"] != "POST" or env.get("HTTP_ORIGIN") != "https://" + HOST
@@ -112,15 +180,31 @@ def application(env, start_response):
         if path == "/begin":
             return reply("200 OK", launch(), "application/json")
         if path in ("/status", "/end"):
-            session, remaining = active_session()
-            if not session or env.get("HTTP_X_DOD_SESSION") != session:
-                return reply("410 Gone")
-            if path == "/end":
-                systemctl("stop")
-                return reply("204 No Content")
-            return reply("200 OK", json.dumps(dict(remaining=remaining)).encode(), "application/json")
+            with launch_lock():
+                session, remaining = active_session()
+                if not session or env.get("HTTP_X_DOD_SESSION") != session:
+                    return reply("410 Gone")
+                if path == "/end":
+                    systemctl("stop")
+                    return reply("204 No Content")
+                if not remaining or not controller(session):
+                    systemctl("stop")
+                    return reply("410 Gone")
+                status = {"remaining": remaining, "lastRelease": last_release()}
+                renew(session)
+            return reply("200 OK", json.dumps(status).encode(), "application/json")
+    except Revoked:
+        return reply("403 Forbidden")
     except Maintenance:
         return reply("409 Conflict", b"Desktop maintenance")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return reply("503 Service Unavailable", b"Desktop unavailable.")
     return reply("404 Not Found")
+
+
+if __name__ == "__main__":
+    # Independent of HTTP traffic and Gunicorn worker restarts. An unexpected
+    # exit takes down dod-launch and its bound kiosk.
+    while True:
+        enforce()
+        time.sleep(2)

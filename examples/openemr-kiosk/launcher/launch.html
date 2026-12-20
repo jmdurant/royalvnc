@@ -11,7 +11,7 @@ h1 { font-size:1.5rem; margin:0 }
 p { line-height:1.55; color:#435f70 }
 button { background:#056558; color:white; font:inherit; font-weight:600; border:0; padding:.75rem 1rem; border-radius:.5rem; cursor:pointer }
 button:disabled { opacity:.6 }
-nav { display:flex; align-items:center; justify-content:space-between; padding:.5rem 1rem; background:#102f3e; color:white }
+nav { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap; padding:.5rem 1rem; background:#102f3e; color:white }
 nav button { background:white; color:#123549; padding:.5rem .8rem }
 time { font-variant-numeric:tabular-nums; margin:0 .6rem }
 time.soon { color:#ffdb87; font-weight:bold }
@@ -21,13 +21,14 @@ iframe { border:0; width:100%; flex:1; background:#102f3e }
 </style>
 <main>
   <h1>OpenEMR workspace</h1>
-  <p id="notice" role="status">Use test data only. End your session to clear the desktop. Closing the tab leaves it running until the time limit.</p>
+  <p id="notice" role="status">Use test data only. Keep this tab open. After 30 seconds without a connection check, the desktop closes and unsaved work is lost.</p>
   <button id="begin">Open desktop</button>
 </main>
-<nav hidden><span>OpenEMR lab</span><time role="timer"></time><button id="end">End session</button></nav>
+<nav hidden><span>OpenEMR lab</span><time role="timer"></time><button id="media">Stop camera &amp; mic</button><button id="end">End session</button></nav>
 <script>
 const get = selector => document.querySelector(selector);
-let session, poll, timer, deadline;
+let session, timer, deadline, leaseDeadline, token, lastRelease, ping = 0;
+const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
 const request = async (action, prefix='/open', signal) => {
     const response = await fetch(prefix + '/' + action, {
         method:'POST', redirect:'error', cache:'no-store',
@@ -60,54 +61,100 @@ async function prepare() {
     throw new DOMException('Timed out', 'TimeoutError');
 }
 function reset(message) {
-    clearInterval(poll);
     clearInterval(timer);
-    session = null;
+    session = token = null;
     get('iframe')?.remove();
     get('nav').hidden = true;
     get('main').hidden = false;
     get('#notice').textContent = message;
     get('#begin').disabled = false;
 }
+function display(media) {
+    // Recreate the document so pending permissions and live tracks are
+    // discarded together. A screen-only viewer cannot request either input.
+    get('iframe')?.remove();
+    const view = document.createElement('iframe');
+    view.title = 'Remote OpenEMR desktop';
+    view.dataset.media = String(media);
+    view.allow = media
+        ? "camera 'self'; microphone 'self'; autoplay 'self'; fullscreen 'self'"
+        : "camera 'none'; microphone 'none'; autoplay 'self'; fullscreen 'self'";
+    view.src = '/#token=' + encodeURIComponent(token);
+    get('#media').textContent = media ? 'Stop camera & mic' : 'Allow camera & mic';
+    get('#media').onclick = () => display(!media);
+    document.body.append(view);
+    view.focus();
+    pingViewer(view);
+}
+function pingViewer(view) {
+    if (!view.isConnected) return;
+    const id = ++ping;
+    let answered = false;
+    function receive(event) {
+        if (event.origin === location.origin && event.source === view.contentWindow &&
+            event.data?.type === 'pagePong' && event.data.id === id &&
+            Number.isFinite(event.data.rtt_ms) && !event.data.error) {
+            answered = true;
+        }
+    }
+    window.addEventListener('message', receive);
+    view.contentWindow.postMessage({type:'pagePing', id}, location.origin);
+    setTimeout(async () => {
+        window.removeEventListener('message', receive);
+        if (!view.isConnected) return;
+        if (answered) await check(view);
+        if (view.isConnected) pingViewer(view);
+    }, 4000);
+}
 function countdown() {
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+    if (!left || Date.now() >= leaseDeadline) return reset('Connection expired. Open the desktop to reconnect.');
     const clock = get('time');
     clock.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' remaining';
     clock.classList.toggle('soon', left <= 120);
 }
-async function check(previous) {
+function updateDeadline(remaining) {
+    if (!Number.isInteger(remaining) || remaining < 1) throw Error();
+    deadline = Date.now() + remaining * 1000;
+    leaseDeadline = Date.now() + 30000;
+}
+async function check(view) {
     try {
-        const response = await request('status');
-        if (session !== previous) return;
+        const signal = AbortSignal.timeout(5000);
+        if (workspace && (await request('access', '/workspace', signal)).status !== 204) throw Error();
+        if (!view.isConnected) return;
+        const response = await request('status', '/open', signal);
+        if (!view.isConnected) return;
         if (response.status === 410) return reset('Session ended. Open a new desktop to continue.');
         if (!response.ok) throw Error();
         const status = await response.json();
-        if (session === previous) deadline = Date.now() + status.remaining * 1000;
+        if (!view.isConnected) return;
+        updateDeadline(status.remaining);
+        if (status.lastRelease && status.lastRelease !== lastRelease) {
+            lastRelease = status.lastRelease;
+            if (view.dataset.media === 'true') display(false);
+        }
     } catch {
-        if (session === previous) reset('Access check failed. Refresh to sign in again. The desktop may still be running.');
+        if (view.isConnected) reset('Access check failed. Refresh to sign in again.');
     }
 }
 get('#begin').onclick = async () => {
     get('#begin').disabled = true;
     get('#notice').textContent = 'Opening your desktop…';
     try {
-        if (location.pathname.replace(/\/$/, '') === '/workspace') await prepare();
+        if (workspace) await prepare();
         const response = await request('begin');
         if (!response.ok) throw Error();
         const grant = await response.json();
         session = grant.session;
-        deadline = Date.now() + grant.remaining * 1000;
+        token = grant.token;
+        lastRelease = grant.lastRelease;
+        updateDeadline(grant.remaining);
         countdown();
         timer = setInterval(countdown, 1000);
-        const view = document.createElement('iframe');
-        view.title = 'Remote OpenEMR desktop';
-        view.allow = 'camera; microphone; autoplay; fullscreen';
-        view.src = '/#token=' + encodeURIComponent(grant.token);
         get('main').hidden = true;
         get('nav').hidden = false;
-        document.body.append(view);
-        view.focus();
-        poll = setInterval(() => check(session), 5000);
+        display(!grant.resumed);
     } catch (error) {
         reset(error.name === 'Maintenance'
             ? 'This desktop is being updated. Try again after the maintenance window.'
@@ -118,16 +165,21 @@ get('#begin').onclick = async () => {
 };
 get('#end').onclick = async () => {
     const previous = session;
+    get('iframe')?.remove();
+    clearInterval(timer);
+    get('#media').disabled = true;
     get('#end').disabled = true;
     try {
-        const response = await request('end');
+        const response = await request('end', '/open', AbortSignal.timeout(15000));
         if (!response.ok && response.status !== 410) throw Error();
         if (previous === session) reset('Desktop closed. You are still signed into NetBird.');
     } catch {
         if (session === previous) reset('Could not confirm shutdown. Refresh and reconnect to end the session.');
     } finally {
         get('#end').disabled = false;
+        get('#media').disabled = false;
     }
 };
+window.addEventListener('pagehide', () => reset('Open the desktop to reconnect.'));
 </script>
 </html>

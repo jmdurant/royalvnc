@@ -19,7 +19,7 @@ from test_workspace import CLOUD, ENTRY, LOCAL, PROXY, request
 from broker.assign import write
 from broker.assignment import read
 from broker.workspace import Workspace
-from launcher import idle
+from launcher import capture, idle
 from maintenance import advisories, fleet, guest
 from maintenance.identity import asset
 
@@ -175,11 +175,14 @@ class LifecycleTests(unittest.TestCase):
                 DOD_ASSIGNEE=LOCAL.email,
                 DOD_PROXY_IP=LOCAL.proxy,
             ),
-            patch.dict(sys.modules, {"idle": idle}),
+            patch.dict(sys.modules, {"idle": idle, "capture": capture}),
         ):
             app = importlib.import_module("launcher.launcher")
             idle.MAINTENANCE.touch()
+            idle.TOKENS.write_text('{"' + 'a' * 64 + '":{"role":"controller"}}')
+            app.renew("visit")
             with (
+                patch.object(app, "TOKENS", idle.TOKENS),
                 patch.object(app, "systemctl") as control,
                 patch.object(app, "active_session", return_value=("visit", 11)),
             ):

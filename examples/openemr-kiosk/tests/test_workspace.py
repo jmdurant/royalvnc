@@ -104,6 +104,22 @@ class WorkspaceTests(unittest.TestCase):
         for provider in self.providers.values():
             provider.ready.assert_not_called()
 
+    def test_live_access_tracks_removal_and_replacement_without_waking_vm(self):
+        self.app.assignments = self.folder
+        self.assertEqual(request(self.app, LOCAL, "/access")[0], 204)
+        self.assertEqual(request(self.app, LOCAL, "/access", HTTP_ORIGIN="")[0], 403)
+        path = self.folder / "local.json"
+        path.unlink()
+        for route in ("/access", "/wake", "/ready"):
+            self.assertEqual(request(self.app, LOCAL, route)[0], 403)
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 204)
+        write(path, replace(LOCAL, vmid=2201))
+        self.assertEqual(request(self.app, LOCAL, "/access")[0], 403)
+        path.write_text("{")
+        self.assertEqual(request(self.app, LOCAL, "/access")[0], 503)
+        for provider in self.providers.values():
+            provider.ready.assert_not_called()
+
     def test_misconfiguration_fails_closed(self):
         path = self.folder / "cloud.json"
         for fields in (

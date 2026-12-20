@@ -90,6 +90,9 @@ if [[ $DOD_MEDIA != 0 ]]; then
         --printing-enabled=false --gamepad-enabled=false --enable-resize=false \
         --enable-sharing=false --enable-collab=false --enable-shared=false \
         --desktop=false --session-switch=false --ui-sidebar-show-apps=false &
+    if [[ $DOD_MEDIA == browser && ${DOD_WATCH_CAPTURE:-0} == 1 ]]; then
+        python3 -B /usr/local/lib/dod-kiosk/capture.py &
+    fi
     export LD_PRELOAD="$interposer"
 fi
 

@@ -72,10 +72,10 @@ sudo systemctl stop dod-kiosk
 
 ## Ending capture
 
-In the [local media probe](tests/media/README.md), the viewer camera and microphone remained active for about 2 and 10 seconds after the guest closed the call. Ending the entire desktop released both in under a second in that test. Use **End session** when finished and check the browser capture indicators. Closing the tab alone leaves the guest session running until its time limit.
+In the [local media probe](tests/media/README.md), the viewer camera and microphone remained active for about 2 and 10 seconds after the guest closed the call. Ending the entire desktop released both in under a second in that test. With the manual grant above, close the kiosk and revoke explicitly. The [managed launcher](launcher/README.md#session-behavior) adds a screen-only mode, a **Stop camera & mic** button and a 30-second renewal deadline. Use **End session** when finished and check the browser capture indicators.
 
 ## Before a user pilot
 
 - **Network exposure.** A standard NetBird reverse proxy can publish an internet-facing address. Our experiment stayed on an isolated network. [NetBird-Only Access](https://docs.netbird.io/manage/reverse-proxy/authentication) requires a connected peer and excludes service SSO on that same endpoint. Keep both the TLS-terminating proxy and VM inside the trusted environment. Jitsi E2EE does not protect media from these systems.
 - **Identity.** Configure [Google Workspace SSO](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace), enforce MFA in Workspace and test group enforcement with allowed and denied accounts. Standard Google OIDC omits group membership. Configure group sync or use explicit NetBird assignments.
-- **Session lifecycle.** The [launcher](launcher/README.md) checks one assigned user, provisions a grant and terminates the kiosk on expiry or explicit shutdown. Identity-provider sign-out and permission changes still need server-side revocation of live sessions. Test revocation while a call is active. Closing a tab alone leaves the VM running.
+- **Session lifecycle.** The [launcher](launcher/README.md) checks one assigned user, provisions a grant and terminates the kiosk on expiry or explicit shutdown. Test the guest revocation marker during a call and verify how quickly the identity provider and proxy propagate account changes. Closing a tab can stop the managed kiosk after the grace period. Powering down the VM is a separate option.

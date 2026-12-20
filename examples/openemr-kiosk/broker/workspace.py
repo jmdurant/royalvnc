@@ -15,7 +15,7 @@ from .assignment import VPN, directory, hostname
 
 
 class Workspace:
-    def __init__(self, entry, proxy, desks, providers, holds=None):
+    def __init__(self, entry, proxy, desks, providers, holds=None, assignments=None):
         self.entry = hostname(entry)
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
@@ -23,6 +23,7 @@ class Workspace:
         self.desks = desks
         self.providers = providers
         self.holds = holds
+        self.assignments = assignments
         self.locks = {email: Lock() for email in desks}
         self.page = (
             Path(__file__).resolve().parents[1] / "launcher/launch.html"
@@ -43,6 +44,7 @@ class Workspace:
                     ("Cache-Control", "no-store"),
                     ("Referrer-Policy", "no-referrer"),
                     ("X-Content-Type-Options", "nosniff"),
+                    ("Permissions-Policy", "camera=(self), microphone=(self)"),
                     (
                         "Content-Security-Policy",
                         (
@@ -65,6 +67,15 @@ class Workspace:
         ):
             return reply("403 Forbidden", b"No desktop assigned to this account.")
         path = env["PATH_INFO"]
+        if self.assignments is not None:
+            # Never route to a removed or replaced assignment while waiting for
+            # a broker reload. A maintenance drain still permits existing calls.
+            try:
+                current = directory(self.assignments, self.entry).get(desk.email)
+            except (OSError, ValueError, TypeError):
+                return reply("503 Service Unavailable")
+            if current != desk:
+                return reply("403 Forbidden")
         if env["REQUEST_METHOD"] == "GET" and path == "/":
             if entry:
                 return reply(
@@ -78,6 +89,8 @@ class Workspace:
             or env.get("HTTP_ORIGIN") != "https://" + desk.host
         ):
             return reply("403 Forbidden")
+        if path == "/access":
+            return reply("204 No Content")
         if path not in ("/wake", "/ready"):
             return reply("404 Not Found")
         try:
@@ -117,6 +130,7 @@ def create():
         desks,
         providers,
         Path(os.environ["DOD_ASSIGNMENTS"]).parent / "maintenance",
+        Path(os.environ["DOD_ASSIGNMENTS"]),
     )
     # The private receipt disappears when systemd stops this invocation.
     if os.environ.get("RUNTIME_DIRECTORY") and os.environ.get("INVOCATION_ID"):
