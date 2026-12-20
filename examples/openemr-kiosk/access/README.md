@@ -9,17 +9,19 @@ This is an opt-in pilot for synthetic users. The [existing NetBird browser setup
 | `google` | Google Directory account and two-step verification checks. No Defguard software, token, group membership or server is required. |
 | `google+defguard` | The same Google checks and an independent approval from the practice's local Defguard EHR role check. Missing or stale approval denies this desktop. |
 
-A missing binding or unknown policy denies access in directory mode. VPN choice is independent of this table. Someone using the Defguard mobile VPN can use a `google` desktop. A Defguard role does not establish that a request came through its VPN.
+A missing binding or unknown policy denies access in directory mode. For the mobile pilot, use `google` for every protected assignment and leave the optional role service uninstalled.
 
 ## Mobile connectivity
 
-For the first mobile trial, keep the existing web login and use a private HTTPS listener reachable through **one** VPN on the phone. Both [Defguard](https://docs.defguard.net/using-defguard-for-end-users/mobile-client) and [NetBird](https://docs.netbird.io/get-started/install/mobile) offer Android and iOS clients. [Defguard's mobile flow](https://docs.defguard.net/using-defguard-for-end-users/mobile-client/instance-connect) can open Google for external MFA.
+**Use NetBird as the only VPN** on the phone, management peer and guests. The browser displays the desktop through Selkies. Google Workspace supplies the employee identity. Keep the existing browser SSO and OpenEMR login. There is no Defguard enrollment, server, token or role check in this trial.
 
-1. In a separate phone-reachable test environment, route the workspace and assigned desktop hostnames to the private frontend. Verify DNS, trusted certificates, redirects, HTTPS and WebSocket upgrades through the selected VPN. Keep the management API, guest ports and hypervisor unreachable from the phone. Check both hostnames are unreachable off VPN if private access is required. The Alienware loopback-only Defguard pilot needs a separate reachable endpoint for this trial.
-2. Keep the NetBird SSO proxy in front of the broker and Selkies. The backend still uses NetBird peers. A Defguard connection can carry traffic to the frontend without installing NetBird on the phone. The proxy must preserve the host and strip and replace identity headers. [NetBird-Only Access](https://docs.netbird.io/manage/reverse-proxy/authentication) replaces service SSO on that endpoint. Keep SSO and restrict reachability at the network layer. Check that there is no public path around it.
-3. Open the same workspace bookmark in Safari on iOS and Chrome on Android. Complete browser SSO, open the assigned desktop, then sign in to the demo app. Test touch, keyboard, rotation, media permissions, camera and microphone release, app switching, lock, Wi-Fi to cellular handoff and reconnect. Try a second test identity. Verify a dropped tunnel cannot keep a session alive beyond the [launcher grace period](../launcher/README.md#session-behavior). Check device indicators after ending a session.
+1. Set up the [NetBird SSO routes](../proxmox/workspace.md#set-up-the-two-netbird-services). Make the NetBird sign-in and enrollment endpoints reachable before the phone connects. Restrict access to the workspace and desktop HTTPS listeners to the authorized NetBird peers using private DNS, network policy and firewall rules. Allow the phone to reach the frontend on TCP 443. Keep the guest ports, broker backend and hypervisor private.
+2. Keep service SSO on every path, including WebSocket upgrades. Preserve the host and let the trusted proxy strip and replace identity headers. Leave the proxy's [NetBird-Only Access](https://docs.netbird.io/manage/reverse-proxy/authentication) setting off. That setting replaces browser SSO with peer authentication and can supply a peer name when an owner's email is unavailable. This pilot requires the signed-in user's exact email.
+3. Install the official [iOS](https://docs.netbird.io/get-started/install/ios) or [Android](https://docs.netbird.io/get-started/install/android) client. Enroll the device against the pilot management server using the assigned test identity. Confirm that both workspace and desktop hostnames are inaccessible with the tunnel disconnected, even with a cached sign-in. Connect NetBird and verify DNS, trusted certificates and redirects for both names.
+4. Open the shared workspace bookmark in Safari on iOS or Chrome on Android. Complete browser SSO, open the assigned desktop and sign in to the demo app. Confirm a second test identity cannot open the first desktop. Test touch, keyboard, rotation, camera, microphone, app switching, lock and Wi-Fi to cellular handoff.
+5. Disconnect the phone's VPN during the sole active viewer session. Confirm the stream drops, the guest stops after the [launcher grace period](../launcher/README.md#session-behavior) and the old grant fails after reconnect. Verify device indicators after ending the session.
 
-This is a proposed mobile test. The VPN clients do not provide a desktop viewer. The managed browser path uses Selkies. Native VNC and manual grants are outside this policy.
+This is a proposed physical-device test. Native VNC and manual grants are outside this policy.
 
 ## Install the Google check
 
@@ -71,7 +73,7 @@ Verify the installed service drop-ins require the directory mode file on **both*
 
 ## Optional Defguard role check
 
-Skip this entire section for Google-only access, including when using Defguard only as the phone's VPN. This adapter is specific to the practice-stack local pilot. Use it only on a manager colocated with that pilot at `https://localhost:18443`. The installer copies the reviewed policy scripts, local configuration and public CA. It does not change VPN routes, users or roles.
+Skip this separate compatibility experiment for the NetBird pilot. This adapter is specific to the practice-stack local pilot. Use it only on a manager colocated with that pilot at `https://localhost:18443`. The installer copies the reviewed policy scripts, local configuration and public CA. It does not change VPN routes, users or roles.
 
 The reader makes GET requests. **Defguard Core 2.2.1's API token carries administrative authority.** Leave this adapter disabled unless a dedicated token can be isolated and that privilege is acceptable. Never supply a recovery password. On the manager, create root-only `/etc/dod-defguard` (0700) with root-owned `defguard.token` and `defguard.json` (0600). Use the token alone on one line and a separate binding for the same fingerprint.
 

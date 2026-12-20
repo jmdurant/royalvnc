@@ -16,7 +16,7 @@ For a single bookmark that opens each tester's assigned desktop, [prepare a Prox
 | `DOD_MEDIA=1` | VNC plus a browser tab for camera and audio. |
 | `DOD_MEDIA=browser` | [Open the assigned desktop after NetBird sign-in](launcher/README.md) or [grant access manually](browser.md). Selkies carries screen, input and media in one browser tab. No VNC listener. |
 
-The [optional Google Workspace checks](access/README.md) can withdraw access from a running desktop. Defguard can provide mobile VPN access independently. Selected test desktops can also require a Defguard EHR role. See the [phone test plan](access/README.md#mobile-connectivity).
+The [optional Google Workspace checks](access/README.md) can withdraw access from a running desktop. The [mobile pilot](access/README.md#mobile-connectivity) uses NetBird as the sole VPN on iOS, Android and the workspace servers. Choose the `google` policy for protected desktops.
 
 ## Desktop providers
 

@@ -109,7 +109,7 @@ Repeat with the controller's install and scan procedure. Compare a pre-update in
 
 ## Desktop account checks on 2026-12-20
 
-The [directory pilot](access/README.md) uses Google independently. Defguard can provide a phone's VPN connection or an extra EHR role check on selected assignments. These are separate choices.
+The [mobile pilot](access/README.md#mobile-connectivity) uses NetBird throughout with Google Workspace as the identity provider. Keep the optional Defguard compatibility checks below separate from mobile acceptance.
 
 | Check | Observed result and limits |
 | --- | --- |
@@ -120,7 +120,7 @@ The [directory pilot](access/README.md) uses Google independently. Defguard can 
 
 Repeat the HTTPS test as a regular sudo-capable user on a disposable Linux guest with Python, Gunicorn, OpenSSL, iproute2 and util-linux. Run `./tests/check-access` from this folder. The harness uses a private network namespace and temporary certificates. It exercises the broker path without contacting any provider or using a VPN. Run `systemd-analyze verify access/dod-{access,defguard}.{service,timer}` in Bash to check the units.
 
-No directory services were deployed. Live Google SSO, delegated Directory reads, dedicated Defguard token polling, offboarding during an active call and [physical iOS and Android tests](access/README.md#mobile-connectivity) remain open.
+No directory services were deployed. Live Google SSO, delegated Directory reads, offboarding during an active call and [physical iOS and Android tests using NetBird](access/README.md#mobile-connectivity) remain open. The separate Defguard experiment has not exercised dedicated token polling.
 
 ## Next tests for an employee pilot
 

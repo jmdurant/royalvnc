@@ -1,6 +1,6 @@
 # One sign-in URL for assigned OpenEMR desktops
 
-Give testers one bookmark, such as `https://workspace.nb.example.invalid/`. After NetBird sign-in, the browser goes to the signed-in tester's assigned hostname. **Open desktop** starts that tester's VM if necessary, waits for the guest launcher, then opens or resumes the session. The tester still signs in to OpenEMR separately. The browser needs no VPN client, VNC viewer or DesktopOnDemand installation.
+Give testers one bookmark, such as `https://workspace.nb.example.invalid/`. After NetBird sign-in, the browser goes to the signed-in tester's assigned hostname. **Open desktop** starts that tester's VM if necessary, waits for the guest launcher, then opens or resumes the session. The tester still signs in to OpenEMR separately. A browser that can already reach the proxy needs no additional software. For the [private mobile pilot](../access/README.md#mobile-connectivity), connect NetBird first. No VNC viewer or DesktopOnDemand installation is needed.
 
 [See the browser after reconnecting to VM 2101](assigned-workspace.png). The username is test input. No login was submitted.
 
@@ -79,7 +79,7 @@ The installer sets file ownership, installs code under `/opt/dod-workspace` and 
 
 ## Optional directory checks
 
-Follow the [Google Workspace guide](../access/README.md) before enabling routes for a directory-protected desktop. Add the guest-to-manager HTTPS rule described there for these guests only. Each assignment can require Google alone or Google plus a Defguard EHR role. The role check is independent of the phone's VPN client.
+Follow the [Google Workspace guide](../access/README.md) before enabling routes for a directory-protected desktop. Add the guest-to-manager HTTPS rule described there for these guests only. Use the `google` policy for all protected desktops in the NetBird mobile pilot.
 
 ## Test and operate
 
