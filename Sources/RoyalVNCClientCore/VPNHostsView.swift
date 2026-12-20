@@ -60,10 +60,19 @@ public struct VPNHostsView<Destination: View>: View {
     @State private var reload = 0
     @State private var pendingLogin: TailscaleLogin?
 
+    @StateObject private var nearby = BonjourBrowser()
+    @State private var browsing = false
     @State private var searchID: UUID?
     @State private var matches: [VPNServerCheck] = []
     @State private var checked = 0
     @State private var total = 0
+    @State private var sharedTargets: [VPNHost]?
+    #if os(iOS)
+    @Environment(\.openURL) private var openURL
+    @AppStorage("vpn.tailscale.shortcutReady") private var shortcutReady = false
+    @State private var shortcutUnavailable = false
+    @State private var showGuide = false
+    #endif
 
     public init(profiles: [ServerProfile] = [], @ViewBuilder destination: @escaping (VPNHost, VPNHostLabel) -> Destination) {
         self.profiles = profiles
@@ -74,8 +83,10 @@ public struct VPNHostsView<Destination: View>: View {
         (try? JSONDecoder().decode([VPNHost].self, from: stored)) ?? []
     }
 
-    private var knownHosts: [VPNHost] {
-        devices + discovery.online + manual + discovery.tunnel
+    private var onlineDevices: [VPNHost] {
+        let online = devices.filter { $0.directoryOnline == true }
+        let known = Set(online.flatMap { [$0.name, $0.address] })
+        return online + discovery.online.filter { !known.contains($0.address) }
     }
 
     public var body: some View {
@@ -84,13 +95,12 @@ public struct VPNHostsView<Destination: View>: View {
                 searchResults
             } else {
                 Section {
-                    Button { searchID = UUID() } label: {
+                    Button { beginSearch() } label: {
                         Label("Find VNC Servers", systemImage: "magnifyingglass")
                     }
                     .accessibilityIdentifier("vpn.find")
-                    .disabled(loading)
                 } footer: {
-                    Text("Check online Tailscale devices and listed VPN addresses for a VNC greeting. No sign-in required.")
+                    Text("Looks for nearby VNC servers and checks saved computers, VPN addresses and shared Tailscale devices.")
                 }
                 allDevices
                 manualEntry
@@ -99,17 +109,35 @@ public struct VPNHostsView<Destination: View>: View {
         }
         .navigationTitle(searchID == nil ? "VPN Devices" : "VNC Servers")
         .task(id: reload) { await refresh() }
-        .task(id: searchID) { if let searchID { await findServers(searchID) } }
-        #if os(watchOS)
-        .onChange(of: knownHosts) { clearSearch() }
-        .onChange(of: profiles) { clearSearch() }
-        #else
-        .onChange(of: knownHosts) { _ in clearSearch() }
-        .onChange(of: profiles) { _ in clearSearch() }
+        .task(id: searchID) {
+            guard let id = searchID else { return }
+            if let sharedTargets {
+                let targets = VPNServerCheck.targets(sharedTargets, profiles: profiles,
+                                                     local: TunnelAddresses.current().local, includeSaved: false)
+                await check(targets, id: id)
+            } else {
+                await findServers(id)
+            }
+        }
+        #if os(iOS)
+        .onChange(of: discovery.receivedShortcutList) { received in
+            if !received { clearSearch() }
+        }
+        .sheet(isPresented: $showGuide) {
+            NavigationStack {
+                TailscaleAutomationGuide(shortcutReady: $shortcutReady)
+                    .toolbar { Button("Done") { showGuide = false } }
+            }
+        }
+        .task(id: discovery.requestedSearch?.id) {
+            guard let request = discovery.requestedSearch else { return }
+            showGuide = false
+            discovery.consumeSearchRequest(request.id)
+            beginSearch(from: request.hosts)
+        }
         #endif
         .onDisappear { clearSearch() }
         .task(id: phase) {
-            if phase == .active { discovery.refreshTunnel() }
             if phase == .background {
                 clearSearch()
                 discovery.clearOnlineDevices()
@@ -117,19 +145,30 @@ public struct VPNHostsView<Destination: View>: View {
         }
     }
 
+    private func beginSearch(from hosts: [VPNHost]? = nil) {
+        clearSearch()
+        sharedTargets = hosts
+        browsing = true
+        searchID = UUID()
+    }
+
     @MainActor private func findServers(_ id: UUID) async {
-        let targets: [VPNServerCheck]
-        #if DEBUG && targetEnvironment(simulator)
-        if let test = ProcessInfo.processInfo.environment["VPN_TEST_LOOPBACK_PORT"] {
-            let host = VPNHost(source: .wireGuard, name: "Test desktop", address: "127.0.0.1")
-            targets = UInt16(test).map { [VPNServerCheck(host: host, hostname: host.address, port: $0, directTLS: false)] } ?? []
-        } else {
-            targets = VPNServerCheck.targets(knownHosts, profiles: profiles, local: TunnelAddresses.current().local)
-        }
-        #else
-        targets = VPNServerCheck.targets(knownHosts, profiles: profiles, local: TunnelAddresses.current().local)
-        #endif
+        guard id == searchID, !Task.isCancelled else { return }
+        // The home screen stops its own Bonjour browser when we navigate here.
+        nearby.startBrowsing()
+        do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+        guard id == searchID, !Task.isCancelled else { return }
+        nearby.stopBrowsing()
+        let tunnel = TunnelAddresses.current()
+        let targets = VPNServerCheck.targets(onlineDevices + manual + tunnel.candidates,
+                                             profiles: profiles, local: tunnel.local, nearby: nearby.servers)
+        await check(targets, id: id)
+    }
+
+    @MainActor private func check(_ targets: [VPNServerCheck], id: UUID) async {
+        guard id == searchID, !Task.isCancelled else { return }
         total = targets.count
+        browsing = false
         await VPNServerCheck.run(targets) { target, valid in
             guard id == searchID else { return }
             if valid { matches.append(target) }
@@ -138,32 +177,72 @@ public struct VPNHostsView<Destination: View>: View {
     }
 
     private func clearSearch() {
+        nearby.stopBrowsing()
         searchID = nil
+        browsing = false
+        sharedTargets = nil
         matches = []
         checked = 0
         total = 0
     }
 
+    @ViewBuilder private var tailscaleStatus: some View {
+        if let sharedTargets {
+            Text("Received from Shortcuts · \(sharedTargets.count)")
+        } else if let directoryError {
+            Text(directoryError).foregroundStyle(.red)
+        } else if loading {
+            Text("Loading the Tailscale directory…")
+        } else if !onlineDevices.isEmpty {
+            Text("Online devices from Tailscale · \(onlineDevices.count)")
+        } else if configured || discovery.receivedShortcutList {
+            Text("Tailscale reported no other online devices.")
+        } else {
+            Text("No device list from Tailscale. Connecting the VPN alone doesn’t share the list.")
+        }
+    }
+
     @ViewBuilder private var searchResults: some View {
         Section {
-            if checked < total {
-                ProgressView(value: Double(checked), total: Double(total))
-                Text("Checked \(checked) of \(total)")
+            if browsing || checked < total {
+                if browsing {
+                    ProgressView("Looking for nearby VNC servers…")
+                } else {
+                    ProgressView(value: Double(checked), total: Double(total))
+                    Text("Checked \(checked) of \(total)")
+                }
                 Button("Cancel Search") { clearSearch() }
             } else {
                 if total == 0 {
-                    Text("No devices to check. Add a remote VPN address or share online devices from Tailscale.")
+                    if sharedTargets != nil {
+                        Text("No remote addresses received. Choose IPv4 Address from Find Devices in Shortcuts.")
+                    } else {
+                        Text("No nearby VNC servers advertised and no remote addresses to check.")
+                    }
                 } else if matches.isEmpty {
-                    Text("No VNC greeting from \(total) devices. Check the VPN, server settings and saved ports.")
+                    Text("Checked \(total). No VNC servers responded. Check your VPN and the saved ports.")
                 } else {
-                    Text("Found \(matches.count) of \(total). Select a server to review its settings.")
+                    Text("Checked \(checked) · Found \(matches.count)")
                 }
                 Button("Show All Devices") { clearSearch() }
                     .accessibilityIdentifier("vpn.showAll")
+                Button(sharedTargets == nil ? "Search Again" : "Search All Sources") { beginSearch() }
             }
         }
         ForEach(matches) { match in
             destination(match.host, VPNHostLabel(host: match.host, port: match.port))
+        }
+        if !browsing && checked == total {
+            Section("Tailscale") {
+                tailscaleStatus
+                #if os(iOS)
+                shortcutLink
+                #endif
+            }
+            if matches.isEmpty {
+                manualEntry
+                if !configured || directoryError != nil { directory }
+            }
         }
     }
 
@@ -171,28 +250,7 @@ public struct VPNHostsView<Destination: View>: View {
         Group {
             #if os(iOS)
             shortcutSetup
-            if !discovery.localTunnelAddresses.isEmpty {
-                Section {
-                    ForEach(discovery.localTunnelAddresses, id: \.self) { address in
-                        Text(verbatim: address).font(.body.monospaced())
-                    }
-                } header: {
-                    Text("Tunnel Addresses on This Device")
-                } footer: {
-                    Text("To connect, use the remote computer’s address. A tunnel alone doesn’t share its device list.")
-                }
-            }
-            #else
-            Section {
-                Text("Connect your VPN first. A device can be online without running VNC. Select it to review your connection.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
             #endif
-            if !discovery.tunnel.isEmpty {
-                Section("Tunnel Addresses") {
-                    ForEach(discovery.tunnel) { host in row(host) }
-                }
-            }
             ForEach([VPNSource.tailscale, .wireGuard], id: \.self) { network in
                 let saved = manual.filter { $0.source == network }
                 let remote = network == .tailscale ? devices.filter { device in
@@ -225,25 +283,36 @@ public struct VPNHostsView<Destination: View>: View {
     }
 
     #if os(iOS)
+    @ViewBuilder private var shortcutLink: some View {
+        if shortcutReady {
+            Button("Find Servers in Tailscale") {
+                openURL(URL(string: "shortcuts://run-shortcut?name=DesktopOnDemand%20VNC")!) { opened in
+                    shortcutUnavailable = !opened
+                }
+            }
+            if shortcutUnavailable { Text("Couldn’t open Shortcuts. Check your shortcut setup.") }
+        }
+        Button { showGuide = true } label: {
+            Label("Set Up Tailscale Devices", systemImage: "desktopcomputer")
+        }
+        .accessibilityIdentifier("vpn.automation")
+    }
+
     private var shortcutSetup: some View {
         Section {
+            tailscaleStatus
             if !discovery.online.isEmpty {
                 ForEach(discovery.online) { host in row(host) }
                 Button("Clear Shortcut Results") { discovery.clearOnlineDevices() }
             }
-            NavigationLink {
-                TailscaleAutomationGuide()
-            } label: {
-                Label("Show Online Devices Automatically", systemImage: "desktopcomputer")
-            }
-            .accessibilityIdentifier("vpn.automation")
+            shortcutLink
         } header: {
             Text("Tailscale")
         } footer: {
             if !discovery.online.isEmpty {
                 Text("Shortcut results expire after five minutes. Select a device to review its VNC settings.")
             } else if !configured {
-                Text("Already connected to Tailscale? Use Shortcuts to share your device list, or add a Tailscale IP or MagicDNS name below.")
+                Text("Use Shortcuts to share online devices or add a computer’s IP or MagicDNS name below.")
             }
         }
     }
@@ -264,6 +333,7 @@ public struct VPNHostsView<Destination: View>: View {
                     store(prior + hosts.filter { !prior.contains($0) })
                     addresses = ""
                     inputError = nil
+                    if searchID != nil { beginSearch() }
                 } catch { inputError = DirectoryError.host.message }
             }.disabled(addresses.isEmpty)
             if let inputError { Text(inputError).foregroundStyle(.red) }
@@ -332,6 +402,9 @@ public struct VPNHostsView<Destination: View>: View {
             setup = false
             configured = true
             devices = result
+            if searchID != nil, sharedTargets == nil, !browsing, result.contains(where: { $0.directoryOnline == true }) {
+                beginSearch()
+            }
         } catch {
             guard !Task.isCancelled else { return }
             directoryError = ((error as? DirectoryError) ?? .unavailable).message
@@ -350,21 +423,18 @@ public struct VPNHostsView<Destination: View>: View {
 #if os(iOS)
 @available(iOS 16, *)
 private struct TailscaleAutomationGuide: View {
+    @Binding var shortcutReady: Bool
     @Environment(\.openURL) private var openURL
     @State private var shortcutsUnavailable = false
 
     var body: some View {
         List {
-            Section {
-                Text("Use your existing Tailscale connection. A one-time automation in Shortcuts can share online devices with DesktopOnDemand each time you open it.")
-                Text("If you’re disconnected, open Tailscale from your Home Screen and connect first.")
-                    .foregroundStyle(.secondary)
-            }
-            Section("In Shortcuts") {
-                Text("1. In Automation, create an App automation for DesktopOnDemand. Choose Is Opened and Run Immediately.")
-                Text("2. Add Tailscale’s Find Devices action. Filter by Is Online.")
-                Text("3. Add Show Online Tailscale Devices. For Tailscale Addresses, select IPv4 Address from the devices in step 2 to filter out this device. Choose MagicDNS Address for readable names.")
-                Text("4. Save the automation and reopen DesktopOnDemand. Look for Online in Tailscale on the connection screen.")
+            Section("One-time setup") {
+                Text("1. In Shortcuts, create a shortcut named DesktopOnDemand VNC.")
+                Text("2. Add Tailscale’s Find Devices and filter by Is Online.")
+                Text("3. Add DesktopOnDemand’s Find VNC Servers in Tailscale. Tap Tailscale Addresses and choose the IPv4 Address property of the devices from step 2.")
+                Text("4. Save it and turn on the switch below. Use Find Servers in Tailscale in VPN Devices to run it.")
+                Toggle("I created DesktopOnDemand VNC", isOn: $shortcutReady)
             }
             Section {
                 Button("Open Shortcuts") {
@@ -377,7 +447,7 @@ private struct TailscaleAutomationGuide: View {
                     Text("Shortcuts couldn’t open. Check that Apple’s Shortcuts app is installed, or add a device manually in VPN Devices.")
                 }
             } footer: {
-                Text("This automation needs no API key. The list stays in memory for up to five minutes. Online devices may not run VNC.")
+                Text("Use your existing Tailscale connection. No API key is needed. The list stays in memory for up to five minutes.")
             }
         }
         .navigationTitle("Tailscale Discovery")
@@ -398,7 +468,7 @@ public struct VPNHostLabel: View {
                 Text(verbatim: host.address).font(.caption).foregroundStyle(.secondary)
             }
             if let port {
-                Text(verbatim: "VNC · \(port)").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: "\(host.source.rawValue) · VNC · \(port)").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -426,14 +496,7 @@ public struct VPNNearbySection<Row: View>: View {
                     Text("Reported by Tailscale. VNC availability hasn’t been checked.")
                 }
             }
-            let tunnel = discovery.tunnel.filter { host in
-                !devices.contains(where: { $0.address == host.address })
-            }
-            if !tunnel.isEmpty {
-                Section("Tunnel Addresses") {
-                    ForEach(tunnel) { host in row(host, VPNHostLabel(host: host)) }
-                }
-            }
+
         }
     }
 }

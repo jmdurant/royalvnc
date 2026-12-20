@@ -52,8 +52,7 @@ fun ConnectScreen(
     var profilePort by remember { mutableStateOf("5900") }
 
     val routes = rememberVpnRoutes()
-    fun pickVpnDevice(device: VpnHost) {
-        val profile = device.profile(profiles)
+    fun reviewVpnProfile(profile: ServerProfile) {
         hostname = profile.hostname
         port = profile.port.toString()
         transport = profile.transport
@@ -62,7 +61,7 @@ fun ConnectScreen(
         scope.launch { list.scrollToItem(0) }
     }
     if (showVpn) {
-        VpnDevicesScreen(routes, profiles, onBack = { showVpn = false }, onPick = ::pickVpnDevice)
+        VpnDevicesScreen(routes, profiles, servers, onBack = { showVpn = false }, onPick = ::reviewVpnProfile)
         return
     }
     val online = rememberOnlineTailscale()
@@ -166,7 +165,7 @@ fun ConnectScreen(
                     }
                 }
                 items(entries, key = { "vpn:" + it.id }) { host ->
-                    Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { pickVpnDevice(host) }) {
+                    Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { reviewVpnProfile(host.profile(profiles)) }) {
                         Column(Modifier.padding(12.dp)) {
                             Text(host.name)
                             if (host.name != host.address) Text(host.address)

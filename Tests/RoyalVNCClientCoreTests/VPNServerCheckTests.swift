@@ -5,6 +5,31 @@ import XCTest
 @testable import RoyalVNCClientCore
 
 final class VPNServerCheckTests: XCTestCase {
+    func testSavedComputersAndNearbyServicesWorkWithNoVPNList() {
+        let first = ServerProfile(name: "Desk", hostname: "desk.home.ts.net", port: 5900)
+        var second = ServerProfile(name: "Other display", hostname: first.hostname, port: 5911)
+        second.options.transport = .directTLS
+        let saved = [first, second]
+        let nearby = [DiscoveredServer(id: "a", name: "Desk", host: first.hostname, port: 5911),
+                      DiscoveredServer(id: "b", name: "Other", host: "other.local", port: 5905)]
+        let checks = VPNServerCheck.targets([], profiles: saved, local: [], nearby: nearby)
+        XCTAssertEqual(checks.map(\.port), [5900, 5911, 5905])
+        XCTAssertEqual(checks.map(\.directTLS), [false, true, false])
+        XCTAssertEqual(checks[1].host.savedProfile(in: saved), second)
+        XCTAssertEqual(checks[2].host.draft.port, 5905)
+        XCTAssertEqual(Set(checks.map(\.id)).count, 3)
+    }
+
+    func testShortcutChecksOnlySharedDevicesAndKeepsMatchingSettings() throws {
+        let office = ServerProfile(name: "Work", hostname: "office.home.ts.net", port: 5910)
+        let other = ServerProfile(name: "Home", hostname: "home.local", port: 5901)
+        let hosts = try VPNHost.shortcutDevices([office.hostname, "100.64.0.8"])
+        let checks = VPNServerCheck.targets(hosts, profiles: [other, office], local: ["100.64.0.8"], includeSaved: false)
+        XCTAssertEqual(checks.map(\.hostname), [office.hostname])
+        XCTAssertEqual(checks.first?.host.savedProfile(in: [office]), office)
+        XCTAssertTrue(VPNServerCheck.targets([], profiles: [office], local: [], includeSaved: false).isEmpty)
+    }
+
     func testTargetsUseOnlineDirectoryEntriesManualAddressesAndMatchingProfiles() throws {
         let data = Data(#"""
         {"devices":[

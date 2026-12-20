@@ -29,8 +29,8 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfile>,
-                             onBack: () -> Unit, onPick: (VpnHost) -> Unit) {
+internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfile>, nearby: List<DiscoveredServer>,
+                             onBack: () -> Unit, onPick: (ServerProfile) -> Unit) {
     val context = LocalContext.current.applicationContext
     val store = remember { VpnHosts(context) }
     val credentials = remember { CredentialStore(context) }
@@ -45,7 +45,7 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfil
     var login by remember { mutableStateOf<Pair<String, String>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     val list = rememberLazyListState()
-    var search by remember(routes, devices, manual, profiles) { mutableStateOf<List<VpnServerCheck>?>(null) }
+    var search by remember { mutableStateOf<List<VpnServerCheck>?>(null) }
     fun back() {
         if (search != null) search = null else onBack()
     }
@@ -89,7 +89,12 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfil
     }) { padding ->
         val targets = search
         if (targets != null) {
-            VncResults(targets, padding, onDismiss = { search = null }, onPick = onPick)
+            val sourceStatus = when {
+                error != null -> error.orEmpty()
+                configured -> "Online devices from Tailscale · ${devices.count { it.directoryOnline == true }}"
+                else -> "No device list from Tailscale. Add an address or set up the directory in VPN Devices."
+            }
+            VncResults(targets, padding, sourceStatus, onDismiss = { search = null }, onPick = onPick)
             return@Scaffold
         }
         LazyColumn(
@@ -100,9 +105,9 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfil
         ) {
             item {
                 Button(enabled = !loading, onClick = {
-                    search = VpnServerCheck.targets(devices + manual + routes, profiles)
+                    search = VpnServerCheck.targets(devices + manual + routes, profiles, nearby)
                 }) { Text("Find VNC Servers") }
-                Text("Connect your VPN first. Check online Tailscale devices and listed VPN addresses for a VNC greeting.",
+                Text("Check nearby servers, saved computers, VPN addresses and shared Tailscale devices.",
                     style = MaterialTheme.typography.bodySmall)
             }
             val savedIds = manual.map { it.id }.toSet()
@@ -117,7 +122,7 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfil
                         style = MaterialTheme.typography.titleMedium)
                 }
                 items(section, key = { it.id }) { host ->
-                    Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(host) }) {
+                    Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(host.profile(profiles)) }) {
                         Row(Modifier.fillMaxWidth().padding(12.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(host.name)
@@ -199,8 +204,8 @@ internal fun VpnDevicesScreen(routes: List<VpnHost>, profiles: List<ServerProfil
 }
 
 @Composable
-private fun VncResults(targets: List<VpnServerCheck>, padding: PaddingValues,
-                       onDismiss: () -> Unit, onPick: (VpnHost) -> Unit) {
+private fun VncResults(targets: List<VpnServerCheck>, padding: PaddingValues, sourceStatus: String,
+                       onDismiss: () -> Unit, onPick: (ServerProfile) -> Unit) {
     var checked by remember(targets) { mutableIntStateOf(0) }
     val matches = remember(targets) { mutableStateListOf<VpnServerCheck>() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -230,20 +235,21 @@ private fun VncResults(targets: List<VpnServerCheck>, padding: PaddingValues,
                     LinearProgressIndicator(progress = { checked.toFloat() / targets.size })
                     Text("Checked $checked of ${targets.size}")
                 }
-                targets.isEmpty() -> Text("No devices to check. Add a remote VPN address or set up the Tailscale directory.")
-                matches.isEmpty() -> Text("No VNC servers responded. Check the VPN, server settings and saved ports.")
+                targets.isEmpty() -> Text("No nearby VNC servers advertised and no remote addresses to check.")
+                matches.isEmpty() -> Text("Checked $checked. No VNC servers responded. Check your VPN and the saved ports.")
                 else -> Text("Found ${matches.size} of $checked. Select a server to review its settings.")
             }
             Button(onClick = onDismiss) {
                 Text(if (checked < targets.size) "Cancel Search" else "Show All Devices")
             }
+            Text(sourceStatus, style = MaterialTheme.typography.bodySmall)
         }
-        items(matches, key = { it.host.id }) { match ->
-            Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(match.host) }) {
+        items(matches, key = { it.id }) { match ->
+            Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { onPick(match.profile) }) {
                 Column(Modifier.padding(12.dp)) {
                     Text(match.host.name)
                     if (match.host.address != match.host.name) Text(match.host.address)
-                    Text("VNC · ${match.profile.port}", style = MaterialTheme.typography.bodySmall)
+                    Text("${match.host.source} · VNC · ${match.profile.port}", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

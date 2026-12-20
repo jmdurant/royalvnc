@@ -5,8 +5,10 @@ import RoyalVNCKit
 
 struct ConnectView: View {
     @StateObject private var browser = BonjourBrowser()
+    @ObservedObject private var vpn = VPNDiscovery.shared
+    @State private var showVPN = false
     @State private var editing: ServerProfile?
-    @State private var savedProfiles: [ServerProfile] = []
+    @State private var savedProfiles = ProfileStore.loadAll()
 
     private var nearbyServers: [DiscoveredServer] {
         browser.servers.filter { server in
@@ -55,9 +57,7 @@ struct ConnectView: View {
                 profileSection("Saved", profiles: savedProfiles.filter { !$0.isFavorite })
 
                 VPNNearbySection(row: vpnRow)
-                NavigationLink {
-                    VPNHostsView(profiles: savedProfiles, destination: vpnRow)
-                } label: {
+                Button { showVPN = true } label: {
                     Label("VPN Devices", systemImage: "network")
                 }
                 // Create New Connection
@@ -70,6 +70,12 @@ struct ConnectView: View {
                 }
             }
             .refreshVPNDevices()
+            .navigationDestination(isPresented: $showVPN) {
+                VPNHostsView(profiles: savedProfiles, destination: vpnRow)
+            }
+            .onChange(of: vpn.requestedSearch?.id) { request in
+                if request != nil { showVPN = true }
+            }
             .navigationTitle("DesktopOnDemand")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -93,6 +99,7 @@ struct ConnectView: View {
             .onAppear {
                 browser.startBrowsing()
                 reloadProfiles()
+                if vpn.requestedSearch != nil { showVPN = true }
             }
             .onDisappear {
                 browser.stopBrowsing()

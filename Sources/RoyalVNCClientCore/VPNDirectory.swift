@@ -6,6 +6,8 @@ public enum VPNSource: String, Codable, CaseIterable, Sendable {
     case tailscale = "Tailscale"
     case wireGuard = "WireGuard"
     case tunnel = "Tunnel Addresses"
+    case saved = "Saved"
+    case nearby = "Nearby"
 }
 
 public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
@@ -13,9 +15,16 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
     public let name: String
     public let address: String
     var directoryOnline: Bool?
+    // Search results retain the exact endpoint, including multiple displays on a single host.
+    var resultPort: UInt16?
     public var id: String { source.rawValue + ":" + address }
 
     public func savedProfile(in profiles: [ServerProfile]) -> ServerProfile? {
+        if let resultPort {
+            return profiles.first {
+                $0.port == resultPort && $0.hostname.caseInsensitiveCompare(address) == .orderedSame
+            }
+        }
         let matches = profiles.filter {
             $0.hostname.caseInsensitiveCompare(address) == .orderedSame ||
             (source == .tailscale && name.hasSuffix(".ts.net") &&
@@ -24,7 +33,7 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
         return matches.first(where: { $0.port == 5900 }) ?? (matches.count == 1 ? matches[0] : nil)
     }
 
-    public var draft: ServerProfile { ServerProfile(name: name, hostname: address, port: 5900) }
+    public var draft: ServerProfile { ServerProfile(name: name, hostname: address, port: resultPort ?? 5900) }
 
     // Accept host routes only. An AllowedIPs subnet is a route, not a list of servers.
     static func parse(_ text: String, source: VPNSource) throws -> [VPNHost] {

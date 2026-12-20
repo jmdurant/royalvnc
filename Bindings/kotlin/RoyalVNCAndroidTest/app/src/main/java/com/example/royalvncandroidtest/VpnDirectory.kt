@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class VpnSource { Tailscale, WireGuard, Tunnel }
+internal enum class VpnSource { Tailscale, WireGuard, Tunnel, Saved, Nearby }
 
 internal data class VpnHost(val source: VpnSource, val address: String, val name: String = address,
                             val directoryOnline: Boolean? = null) {

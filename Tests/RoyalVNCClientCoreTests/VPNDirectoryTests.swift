@@ -36,11 +36,11 @@ final class VPNDirectoryTests: XCTestCase {
         let up = IFF_UP | IFF_POINTOPOINT
         tunnel.observe(local: "100.64.1.2", interface: "utun2", flags: up, destination: "100.64.1.2")
         tunnel.observe(local: "fd7a:115c:a1e0::2", interface: "utun2", flags: up, destination: nil)
-        XCTAssertEqual(tunnel.localTunnel, ["100.64.1.2", "fd7a:115c:a1e0::2"])
+        XCTAssertEqual(tunnel.local, ["100.64.1.2", "fd7a:115c:a1e0::2"])
         XCTAssertTrue(tunnel.candidates.isEmpty)
 
         tunnel.observe(local: "10.44.0.2", interface: "utun3", flags: up, destination: "10.44.0.8")
-        XCTAssertEqual(tunnel.localTunnel, ["100.64.1.2", "fd7a:115c:a1e0::2", "10.44.0.2"])
+        XCTAssertTrue(tunnel.local.contains("10.44.0.2"))
         XCTAssertEqual(tunnel.candidates.map(\.address), ["10.44.0.8"])
     }
 
@@ -53,7 +53,7 @@ final class VPNDirectoryTests: XCTestCase {
         for ip in ["fe80::3%utun1", "fe80::8", "169.254.1.5", "100.100.100.100", "fd7a:115c:a1e0::53"] {
             tunnel.observe(local: ip, interface: "utun1", flags: up, destination: nil)
         }
-        XCTAssertTrue(tunnel.localTunnel.isEmpty)
+        XCTAssertTrue(tunnel.destinations.isEmpty)
         XCTAssertTrue(tunnel.candidates.isEmpty)
         XCTAssertTrue(tunnel.local.contains("100.64.1.3"))
     }

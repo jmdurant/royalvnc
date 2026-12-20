@@ -13,6 +13,18 @@ class VpnServerCheckTest {
     private val loopback = InetAddress.getByName("127.0.0.1")
     private val host = VpnHost(VpnSource.WireGuard, "127.0.0.1")
 
+    @Test fun targetsIncludeSavedDisplaysAndAdvertisedPortsWithoutVpnList() {
+        val desk = ServerProfile(name = "Desk", hostname = "office.home.ts.net", port = 5900)
+        val display = desk.copy(port = 5901, transport = Transport.TLS)
+        val nearby = listOf(DiscoveredServer("Desk", desk.hostname, 5901),
+            DiscoveredServer("Other", "other.local", 5910))
+        val checks = VpnServerCheck.targets(emptyList(), listOf(desk, display), nearby)
+        assertEquals(listOf(5900, 5901, 5910), checks.map { it.profile.port })
+        assertEquals(display, checks[1].profile)
+        assertEquals(VpnSource.Nearby, checks[2].host.source)
+        assertEquals(3, checks.distinctBy { it.id }.size)
+    }
+
     @Test fun targetsSkipOfflineHostsAndKeepSavedSettings() {
         val mac = VpnHost(VpnSource.Tailscale, "100.64.1.5", "mac.home.ts.net", true)
         val saved = ServerProfile(name = "Mac", hostname = "Mac.home.ts.net", port = 5912,

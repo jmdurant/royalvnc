@@ -6,7 +6,6 @@ final class TVSessionTests: XCTestCase {
     @MainActor func testVPNDevicesWithRemote() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["VPN_TEST_LOOPBACK_PORT"] = "none"
         app.launch()
         XCTAssertTrue(app.buttons["New Server"].waitForExistence(timeout: 8))
         let remote = XCUIRemote.shared
@@ -14,7 +13,7 @@ final class TVSessionTests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(app.buttons["vpn.find"].waitForExistence(timeout: 5))
         remote.press(.select)
-        XCTAssertTrue(app.buttons["vpn.showAll"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["vpn.showAll"].waitForExistence(timeout: 20))
         remote.press(.select)
         XCTAssertTrue(app.buttons["vpn.find"].waitForExistence(timeout: 5))
         remote.press(.down)

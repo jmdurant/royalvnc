@@ -3,31 +3,52 @@ import Foundation
 import Network
 import RoyalVNCKit
 
-/// One endpoint per known device, using the same profile as the connection editor.
+/// Use the exact endpoint and transport offered in connection review.
 struct VPNServerCheck: Equatable, Sendable, Identifiable {
     let host: VPNHost
     let hostname: String
     let port: UInt16
     let directTLS: Bool
-    var id: String { host.id }
+    var id: String { "\(hostname.lowercased())|\(port)" }
 
-    static func targets(_ hosts: [VPNHost], profiles: [ServerProfile], local: Set<String>) -> [Self] {
+    static func targets(_ hosts: [VPNHost], profiles: [ServerProfile], local: Set<String>,
+                        nearby: [DiscoveredServer] = [], includeSaved: Bool = true) -> [Self] {
         var seen = local
+        var endpoints = Set<String>()
         var checks = [Self]()
+        func add(_ host: VPNHost, profile: ServerProfile?) {
+            let hostname = profile?.hostname ?? host.address
+            let port = profile?.port ?? host.resultPort ?? 5900
+            guard port > 0, !hostname.isEmpty, hostname.lowercased() != "localhost",
+                  !hostname.contains("/"), !local.contains(hostname.lowercased()) else { return }
+            if IPv4Address(hostname) != nil || IPv6Address(hostname) != nil {
+                guard TunnelAddresses.isRemoteIP(hostname) else { return }
+            }
+            var result = host
+            result.resultPort = port
+            let item = Self(host: result, hostname: hostname, port: port,
+                            directTLS: profile?.options.transport == .directTLS)
+            if endpoints.insert(item.id).inserted { checks.append(item) }
+        }
         for host in hosts where host.directoryOnline != false {
             var aliases = [host.address]
             if host.source == .tailscale && host.name.hasSuffix(".ts.net") { aliases.append(host.name) }
             guard seen.isDisjoint(with: aliases) else { continue }
             seen.formUnion(aliases)
-            let profile = host.savedProfile(in: profiles)
-            let hostname = profile?.hostname ?? host.address
-            let port = profile?.port ?? 5900
-            guard port > 0, hostname.lowercased() != "localhost" else { continue }
-            if IPv4Address(hostname) != nil || IPv6Address(hostname) != nil {
-                guard TunnelAddresses.isRemoteIP(hostname), !local.contains(hostname) else { continue }
+            let matching = profiles.filter { aliases.contains($0.hostname.lowercased()) }
+            if matching.isEmpty { add(host, profile: nil) }
+            for profile in matching {
+                let exact = VPNHost(source: host.source, name: host.name, address: profile.hostname)
+                add(exact, profile: profile)
             }
-            checks.append(Self(host: host, hostname: hostname, port: port,
-                               directTLS: profile?.options.transport == .directTLS))
+        }
+        for profile in profiles where includeSaved {
+            let host = VPNHost(source: .saved, name: profile.name, address: profile.hostname)
+            add(host, profile: profile)
+        }
+        for server in nearby {
+            let host = VPNHost(source: .nearby, name: server.name, address: server.host, resultPort: server.port)
+            add(host, profile: host.savedProfile(in: profiles))
         }
         return checks
     }

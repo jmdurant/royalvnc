@@ -14,19 +14,34 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Check only the endpoint that Quick Connect will offer for each listed device. */
 internal data class VpnServerCheck(val host: VpnHost, val profile: ServerProfile) {
+    val id get() = "${profile.hostname.lowercase()}|${profile.port}"
+
     companion object {
-        fun targets(hosts: List<VpnHost>, profiles: List<ServerProfile>): List<VpnServerCheck> {
+        fun targets(hosts: List<VpnHost>, profiles: List<ServerProfile>,
+                    nearby: List<DiscoveredServer> = emptyList()): List<VpnServerCheck> {
             val seen = mutableSetOf<String>()
-            return hosts.mapNotNull { host ->
-                if (host.directoryOnline == false) return@mapNotNull null
+            val checks = mutableListOf<VpnServerCheck>()
+            for (host in hosts) {
+                if (host.directoryOnline == false) continue
                 val alias = host.name.takeIf { host.source == VpnSource.Tailscale && it.endsWith(".ts.net") }
-                if (host.address in seen || alias in seen) return@mapNotNull null
+                if (host.address in seen || alias in seen) continue
                 seen.add(host.address)
                 if (alias != null) seen.add(alias)
-                val profile = host.profile(profiles)
-                if (profile.port !in 1..65535) return@mapNotNull null
-                VpnServerCheck(host, profile)
+                val matching = profiles.filter {
+                    host.address.equals(it.hostname, true) || it.hostname.equals(alias, true)
+                }
+                if (matching.isEmpty()) checks.add(VpnServerCheck(host, host.profile(emptyList())))
+                for (entry in matching) checks.add(VpnServerCheck(host, entry))
             }
+            for (profile in profiles) {
+                checks.add(VpnServerCheck(VpnHost(VpnSource.Saved, profile.hostname, profile.name), profile))
+            }
+            for (server in nearby) {
+                val host = VpnHost(VpnSource.Nearby, server.hostname, server.name)
+                checks.add(VpnServerCheck(host, ServerProfile(name = server.name, hostname = server.hostname, port = server.port)))
+            }
+            return checks.filter { it.profile.port in 1..65535 && it.profile.hostname.isNotBlank() &&
+                '/' !in it.profile.hostname }.distinctBy { it.id }
         }
 
         private val greeting = Regex("RFB 003\\.([0-9]{3})\n")
