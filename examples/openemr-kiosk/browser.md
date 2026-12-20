@@ -31,7 +31,7 @@ We ran self-hosted NetBird 0.85.2, Selkies 2.3.1 and Chromium 156 inside one Deb
 | Disable the whole proxy service, then restore it | The connection dropped. Reconnecting recovered previously typed text. This did not test removal of a single user's SSO access. |
 | Stop the kiosk | The runtime Chromium profile disappeared. |
 
-We tested the media check with Selkies password authentication and the controller grant separately. There was no physical camera, microphone or speaker test, two-party Jitsi call, WAN latency measurement or Google MFA challenge. See [the remaining visit checks](README.md#before-testing-a-visit).
+We tested the media check with Selkies password authentication and the controller grant separately. The [two-party Jitsi calls](TESTING.md#vpn-workspace-calls-on-2026-12-20) used Tailscale and a temporary grant. A call through this NetBird proxy, physical peripherals, WAN latency and Google MFA remain unverified. See [the remaining visit checks](README.md#before-testing-a-visit).
 
 ## Repeat in an isolated lab
 

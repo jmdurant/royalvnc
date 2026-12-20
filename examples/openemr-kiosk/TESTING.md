@@ -1,6 +1,6 @@
 # OpenEMR workspace test record
 
-**2026-12-20 · Synthetic lab only.** The browser opened an assigned desktop, resumed it and cleared its profile at session end. Four guests ran side by side. Two local Chrome browsers also completed a protected media test on the demo. The next milestone is the same call through an assigned Flutter workspace. No employee or real patient signed in.
+**2026-12-20 · Synthetic lab only.** Three consecutive [protected visits through Selkies and Tailscale](#vpn-workspace-calls-on-2026-12-20) carried audio and video both ways after a bridge routing correction. Separate tests covered assigned desktop launch, resume, profile cleanup and four concurrent guests. No employee or real patient signed in.
 
 ## Source revisions
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | RoyalVNC | The version of `examples/openemr-kiosk` containing this record. Run `git log -1 --format=%H -- examples/openemr-kiosk` at the repository root before retesting. |
 | app-flutter-openemr | `codex/kiosk-wasm`, based on `a1817618`. Use `99f55616` for the login benchmark and `0f4ba649` for Build Customizer provider and patient web visits. |
-| Telesalud | `dd4158d` on top of `8bf7de9`, including the protected visit response policy. |
+| Telesalud | Local policy tests used `dd4158d` on top of `8bf7de9`. The live demo used `a1997ca` and lacked the visit response policy. |
 | Media fixtures | [prepare.mjs](tests/media/prepare.mjs) pins lib-jitsi-meet `9419dc17` and verifies the browser fixture. The offline practice-stack verdict test ran at `f9858ab0`. |
 
 These commits live in separate repositories. Check each revision locally with `git show -s <revision>`. A RoyalVNC checkout alone does not supply the other code or a running environment. The saved VM template predates the dual Flutter build. Raw logs, VM backups, generated front ends, deployment settings and the optional Git bundle stay outside version control. See [rebuild the template](proxmox/README.md#rebuild-the-template-from-scratch) if the local archive is unavailable.
@@ -36,7 +36,7 @@ node --check tests/startup.cjs
 node --check tests/media/prepare.mjs
 ```
 
-- **Kiosk** passed 38 tests on macOS and Debian Arm64, including the original 22 broker, assignment, EC2 stub and idle tests. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
+- **Kiosk** passed 38 tests on macOS and Debian Arm64, including the original 22 broker, assignment, EC2 stub and idle tests. With the new visit input test, 39 passed on macOS. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
 - **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
 - **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
 - **Practice Stack** passed 17 verdict tests and 9 synthetic driver tests at `e722a96be` on Alienware. From its root run `python3 -B tests/test-jitsi-vc-verdict.py` and `python3 -B tests/test-jitsi-synthetic-visit.py`. The OpenEMR tunnel at `117a4d9` confirmed authenticated demo mode, verified TLS and the shared SimClinic clock. The full offline tunnel suite passed on retry after an interrupted run under high disk load.
@@ -53,6 +53,26 @@ The next attempt used the updated time helper and Practice Stack's synthetic vis
 | Patient, participant | 65,198 | 894,805 | 321 | 321 |
 
 Both peers reported E2EE enabled, P2P inactive and advancing audio and video in both directions on stable streams. JVB reported one conference with two endpoints. Both selected UDP 10000 over the host's Docker meeting bridge. This path did not exercise WireGuard. Telesalud recorded check-in and start. Both browsers hung up, the bridge released the conference, and the temporary room was removed. The driver did not request recording. This check did not run the full appointment, consent, clinical completion, notification or server recording audit workflow. Flutter, Selkies and physical devices remain separate checks.
+
+## VPN workspace calls on 2026-12-20
+
+**What crossed the VPN.** A Chrome 159 Selkies viewer on Alienware supplied the provider's synthetic camera and microphone. Selkies 2.3.1 ran in a Debian 13 Arm64 VM on the Mac (2 vCPUs, 3 GiB). The viewer and HTTPS sites used loopback SSH forwards over Tailscale. The guest's Jitsi media used UDP through Lima NAT and the Mac's Tailscale connection to Alienware's published JVB port. The patient ran in a separate Chrome 159 profile on Alienware and reached JVB over Docker. Jitsi E2EE terminated in the guest and patient browser. The guest could access clear media.
+
+The guest ran Chromium 156 and the Flutter 3.50.3 dual web build on its JS fallback. A temporary entry point opened the provider's `TelehealthWebViewScreen` from `0f4ba649` directly. Each visit used a fresh disposable Telesalud room, the same demo revisions and SimClinic clock as the direct call, verified HTTPS, browser test permissions and recording disabled. Both roles used the protected frame and reported E2EE enabled with P2P inactive. Browser automation drove the visit controls. There was no employee login, assigned launcher, schedule, clinical completion or NetBird proxy in these calls.
+
+**Seven attempts.** Mapping several bridge candidates to one VPN destination carried media once, then stalled. Two attempts mapping only the isolated `meet-jitsi` address also stalled. In all three stalls the provider's ICE pair succeeded on the bridge's `web` interface and validated on a different address. JVB logged `No valid socket` during DTLS setup. Patient check-in alone did not resolve this. One earlier provider-first attempt also returned HTTP 409 on patient presence and had no recorded check-in. Retest that order separately. The first call ended before provider release was confirmed.
+
+For attempts 5–7 the guest mapped only the bridge's `web` candidate, matching Docker's actual UDP forwarding destination. All three used confirmed patient check-in before provider entry. No bridge, application or shared network configuration changed. Each had one moderator, one participant, one two-endpoint conference and increasing audio and video counters on stable streams. Counts below are from the final stable samples and from a separate 88-second UDP observation on Alienware's `tailscale0`, filtered to the Mac and bridge port.
+
+| Attempt | Provider decoded / encoded in ~16 s | Patient decoded / encoded in 24 s | VPN packets to / from JVB | Additional checks |
+| --- | ---: | ---: | ---: | --- |
+| 5 | 322 / 241 | 360 / 480 | 2,505 / 3,906 | Both tones arrived. A probe picked a receiver without frames, so the color check was inconclusive. |
+| 6 | 241 / 240 | 360 / 361 | 5,406 / 5,158 | Patient displayed red 199 times and green 183 times. Viewer displayed blue 45 times and yellow 43 times. The steady 440 Hz tone met the patient threshold in only 27 of 400 samples. |
+| 7 | 241 / 240 | 355 / 360 | 2,528 / 2,801 | With pulsed audio, the patient detected a source frequency in 199 of 200 samples across five intervals. Both video patterns reached their destinations. |
+
+In attempt 7 the provider received 89,022 audio bytes and 181,879 video bytes. The patient received 133,321 and 423,048 respectively. The patient displayed 100 red and 100 green samples. The viewer displayed 22 blue and 22 yellow samples in 50 checks and detected 810 Hz in 264 of 436 playback windows including setup. These detectors confirm delivery. They cannot measure intelligibility or packet loss. The cause of the weak steady-tone result remains open.
+
+**Cleanup and limits.** On attempts 5–7 the provider released presence and JVB released the conference. The viewer microphone was still live after the patient left. Stopping the kiosk ended both tracks and removed the profile. We removed the disposable rooms, grants, routes, certificates, test services and forwards, then stopped the VM. The final Telesalud page lacked its camera and microphone `Permissions-Policy` header. The Flutter test host set its own policy. Verify the visit response after deployment before an employee pilot. [Repeat the media check](tests/media/README.md#repeat-the-vpn-workspace-check) with a directly advertised VPN route, then exercise real sign-in and physical devices.
 
 ## Fleet maintenance test on 2026-12-20
 

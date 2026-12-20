@@ -32,7 +32,7 @@ Browser (optional) <------- HTTPS/WSS, TCP 8443 ------> Selkies ↔ camera and a
                                                                              Jitsi during a visit
 ```
 
-**Where calls run matters.** Chromium in the VM would join Jitsi. In the VNC setup, the device supplies camera and microphone through a separate browser connection. VNC carries the display and input. There is no general USB forwarding or native media button in DesktopOnDemand here. Even with Jitsi E2EE enabled, the VM is a trusted participant with access to clear media and the chart. Disconnecting the viewer does not end a visit or sign the user out.
+**Where calls run matters.** Chromium in the VM joins Jitsi. In the VNC setup, the device supplies camera and microphone through a separate browser connection. VNC carries the display and input. There is no general USB forwarding or native media button in DesktopOnDemand here. Even with Jitsi E2EE enabled, the VM is a trusted participant with access to clear media and the chart. Disconnecting the viewer does not end a visit or sign the user out.
 
 ## What worked in the lab
 
@@ -46,7 +46,7 @@ Browser (optional) <------- HTTPS/WSS, TCP 8443 ------> Selkies ↔ camera and a
 | [Media check](media-check.html) | Chromium opened the virtual microphone and camera. Selkies requested both from its client, encoded a test tone and released both inputs after the check. No physical audio or video verified. |
 | Isolation checks | The launcher rejected Ethernet and off-machine HTTP. Stopping the service removed its runtime profile. The default configuration listened only on 127.0.0.1 with no media listener. |
 
-This leaves physical camera frames, speech, speaker playback, switching apps on mobile, a native DesktopOnDemand connection, Tailscale and a two-party Jitsi visit to verify. The same-VM tunnel provides no useful estimate of real network latency.
+The [two-party Jitsi test through Selkies and Tailscale](TESTING.md#vpn-workspace-calls-on-2026-12-20) delivered synthetic video and audio both ways through the Flutter visit screen. Physical camera frames, speech, speaker playback, mobile app switching and a native DesktopOnDemand connection remain unverified. The same-VM VNC tunnel provides no useful estimate of real network latency.
 
 ## Reopen the saved Lima lab
 
