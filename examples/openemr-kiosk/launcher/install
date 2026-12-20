@@ -1,0 +1,25 @@
+#!/bin/bash
+# Optional component for a dedicated disposable NetBird guest only.
+set -euo pipefail
+cd "$(dirname "$0")"
+[[ $EUID == 0 && -s /etc/dod-kiosk/launcher ]] || {
+    echo "Create /etc/dod-kiosk/launcher first and run as root" >&2
+    exit 1
+}
+grep -qx 'DOD_MEDIA=browser' /etc/dod-kiosk/config
+/usr/bin/python3 -m gunicorn --version
+[[ -d /etc/polkit-1/rules.d && -x /usr/local/lib/dod-kiosk/start ]]
+systemctl stop dod-kiosk.service
+if ! id dod-launch &>/dev/null; then
+    useradd --system --user-group --home-dir /nonexistent --no-create-home \
+        --shell /usr/sbin/nologin dod-launch
+fi
+install -m 644 launcher.py idle.py launch.html /usr/local/lib/dod-kiosk/
+install -m 755 serve-launcher /usr/local/lib/dod-kiosk/
+install -m 700 ../browser-access /usr/local/lib/dod-kiosk/
+install -m 644 dod-launch.service dod-idle.service dod-idle.timer /etc/systemd/system/
+install -d -m 755 /etc/systemd/system/dod-kiosk.service.d
+install -m 644 managed.conf /etc/systemd/system/dod-kiosk.service.d/
+install -m 644 dod-launch.rules /etc/polkit-1/rules.d/50-dod-launch.rules
+systemctl daemon-reload
+systemctl restart dod-launch.service

@@ -1,0 +1,32 @@
+[Unit]
+Description=DesktopOnDemand single-user OpenEMR kiosk
+Wants=network-online.target
+After=network-online.target tailscaled.service
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+Type=simple
+User=dod-kiosk
+Group=dod-kiosk
+RuntimeDirectory=dod-kiosk
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/dod-kiosk
+Environment=HOME=/run/dod-kiosk XDG_RUNTIME_DIR=/run/dod-kiosk
+EnvironmentFile=/etc/dod-kiosk/config
+LoadCredential=vnc.passwd:/etc/dod-kiosk/vnc.passwd
+LoadCredential=media.password:/etc/dod-kiosk/media.password
+LoadCredential=server.crt:/etc/dod-kiosk/server.crt
+LoadCredential=server.key:/etc/dod-kiosk/server.key
+ExecStart=/usr/bin/dbus-run-session -- /usr/local/lib/dod-kiosk/start
+UMask=0077
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

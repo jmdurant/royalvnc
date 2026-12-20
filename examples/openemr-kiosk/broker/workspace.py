@@ -1,0 +1,104 @@
+"""Always-on NetBird target. Only a preassigned VM can be started."""
+
+import http.client
+import ipaddress
+import logging
+import os
+from pathlib import Path
+from threading import Lock
+
+from ec2.desktop import EC2
+from proxmox.desktop import Proxmox
+
+from .assignment import VPN, directory, hostname
+
+
+class Workspace:
+    def __init__(self, entry, proxy, desks, providers):
+        self.entry = hostname(entry)
+        if ipaddress.IPv4Address(proxy) not in VPN:
+            raise ValueError("Expected the entry proxy's tunnel address")
+        self.proxy = proxy
+        self.desks = desks
+        self.providers = providers
+        self.locks = {email: Lock() for email in desks}
+        self.page = (Path(__file__).resolve().parents[1] / "launcher/launch.html").read_bytes()
+
+    def ready(self, desk, wake):
+        # Each assignment is unique. Only the local assignment selects a provider.
+        with self.locks[desk.email]:
+            return self.providers[desk.provider].ready(desk, wake)
+
+    def __call__(self, env, start_response):
+        def reply(status, body=b"", extra=()):
+            start_response(
+                status,
+                [
+                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Content-Length", str(len(body))),
+                    ("Cache-Control", "no-store"),
+                    ("Referrer-Policy", "no-referrer"),
+                    ("X-Content-Type-Options", "nosniff"),
+                    (
+                        "Content-Security-Policy",
+                        (
+                            "default-src 'none'; frame-ancestors 'none'; "
+                            "base-uri 'none'; connect-src 'self'; frame-src 'self'; "
+                            "script-src 'unsafe-inline'; style-src 'unsafe-inline'"
+                        ),
+                    ),
+                    *extra,
+                ],
+            )
+            return [body]
+
+        desk = self.desks.get(env.get("HTTP_X_NETBIRD_USER"))
+        entry = env.get("HTTP_HOST") == self.entry
+        if (
+            not desk
+            or env.get("REMOTE_ADDR") != (self.proxy if entry else desk.proxy)
+            or (not entry and env.get("HTTP_HOST") != desk.host)
+        ):
+            return reply("403 Forbidden", b"No desktop assigned to this account.")
+        path = env["PATH_INFO"]
+        if env["REQUEST_METHOD"] == "GET" and path == "/":
+            if entry:
+                return reply("302 Found", extra=[("Location", f"https://{desk.host}/workspace")])
+            return reply("200 OK", self.page)
+        if (
+            entry
+            or env["REQUEST_METHOD"] != "POST"
+            or env.get("HTTP_X_DOD_REQUEST") != "1"
+            or env.get("HTTP_ORIGIN") != "https://" + desk.host
+        ):
+            return reply("403 Forbidden")
+        if path not in ("/wake", "/ready"):
+            return reply("404 Not Found")
+        try:
+            if self.ready(desk, path == "/wake"):
+                return reply("204 No Content")
+            return reply("202 Accepted", extra=[("Retry-After", "3")])
+        except (
+            RuntimeError,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            http.client.HTTPException,
+        ) as error:
+            logging.getLogger(__name__).error(
+                "Could not prepare assigned %s desktop (%s)", desk.provider, type(error).__name__
+            )
+            return reply("503 Service Unavailable")
+
+
+def create():
+    entry = os.environ["DOD_ENTRY_HOST"]
+    desks = directory(Path(os.environ["DOD_ASSIGNMENTS"]), entry)
+    providers = {}
+    kinds = {desk.provider for desk in desks.values()}
+    if "proxmox" in kinds:
+        providers["proxmox"] = Proxmox.configured()
+    if "ec2" in kinds:
+        providers["ec2"] = EC2.configured(desks.values())
+    return Workspace(entry, os.environ["DOD_ENTRY_PROXY"], desks, providers)

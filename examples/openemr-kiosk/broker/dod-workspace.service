@@ -1,0 +1,29 @@
+[Unit]
+Description=OpenEMR lab assigned desktop entry behind NetBird SSO
+Wants=network-online.target
+After=network-online.target netbird.service
+
+[Service]
+User=dod-workspace
+WorkingDirectory=/opt/dod-workspace
+EnvironmentFile=/etc/dod-workspace/config
+Environment=DOD_ASSIGNMENTS=/etc/dod-workspace/assignments DOD_PVE_CA=/etc/dod-workspace/pve-ca.pem
+LoadCredential=server.crt:/etc/dod-workspace/server.crt
+LoadCredential=server.key:/etc/dod-workspace/server.key
+ExecStart=/opt/dod-workspace/broker/serve-workspace
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

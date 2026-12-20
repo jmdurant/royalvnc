@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+[[ $DOD_MEDIA == browser && $DOD_INTERFACE != lo ]] || exit 1
+bind=$(./endpoint.py)
+if [[ -n ${DOD_EXPECTED_PEER:-} && "$bind" != "$DOD_EXPECTED_PEER" ]]; then
+    echo "Assigned NetBird address changed" >&2
+    exit 1
+fi
+exec /usr/bin/python3 -m gunicorn --bind "$bind:8444" --workers 1 --worker-class sync \
+    --forwarded-allow-ips='' --header-map refuse --timeout 35 \
+    --certfile "$CREDENTIALS_DIRECTORY/server.crt" --keyfile "$CREDENTIALS_DIRECTORY/server.key" \
+    launcher:application

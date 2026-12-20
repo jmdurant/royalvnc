@@ -1,0 +1,123 @@
+"""Proxmox identity, task tracking and guest-agent readiness."""
+
+import os
+import re
+import socket
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import UUID
+
+from broker.assignment import Assignment
+
+from .provision import PVE, interfaces
+
+
+def vm_path(node, vmid):
+    if (
+        not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", node)
+        or type(vmid) is not int
+        or not 100 <= vmid <= 999999999
+    ):
+        raise ValueError("Invalid Proxmox node or VMID")
+    return f"/nodes/{node}/qemu/{vmid}"
+
+
+def clone_uuid(api, node, vmid):
+    config = api.request("GET", vm_path(node, vmid) + "/config")
+    if config.get("template") or config.get("lock") or config.get("name") != f"dod-{vmid}":
+        raise ValueError("Expected an unlocked dedicated clone")
+    fields = dict(pair.split("=", 1) for pair in config["smbios1"].split(","))
+    return str(UUID(fields["uuid"]))
+
+
+def tunnel_ip(api, path):
+    for link in interfaces(api, path):
+        if link["name"] == "wt0":
+            addresses = [
+                a["ip-address"]
+                for a in link.get("ip-addresses", [])
+                if a["ip-address-type"] == "ipv4"
+            ]
+            if addresses:
+                (ip,) = addresses
+                return ip
+    return None
+
+
+@dataclass(frozen=True)
+class ProxmoxDesktop(Assignment):
+    node: str
+    vmid: int
+    uuid: str
+    provider = "proxmox"
+
+    @property
+    def identifiers(self):
+        return (self.vmid, self.uuid)
+
+    @property
+    def path(self):
+        return vm_path(self.node, self.vmid)
+
+    def __post_init__(self):
+        super().__post_init__()
+        vm_path(self.node, self.vmid)
+        if str(UUID(self.uuid)) != self.uuid or UUID(self.uuid).int == 0:
+            raise ValueError("Invalid clone UUID")
+
+    def verify_local(self):
+        if (
+            socket.gethostname() != f"dod-{self.vmid}"
+            or Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower() != self.uuid
+        ):
+            raise ValueError("Run on the matching assigned clone")
+
+
+def bind(args):
+    api = PVE.from_file(args.host, args.ca, args.token_file)
+    uid = clone_uuid(api, args.node, args.vmid)
+    peer = tunnel_ip(api, vm_path(args.node, args.vmid))
+    if not peer:
+        raise ValueError("Enroll this running clone in NetBird before binding")
+    return ProxmoxDesktop(
+        args.email, args.desktop_host, peer, args.proxy, args.node, args.vmid, uid
+    )
+
+
+class Proxmox:
+    def __init__(self, api):
+        self.api = api
+        self.starts = {}
+
+    @classmethod
+    def configured(cls):
+        credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
+        return cls(
+            PVE(
+                os.environ["DOD_PVE_HOST"],
+                Path(os.environ["DOD_PVE_CA"]),
+                (credentials / "wake.token").read_text(),
+            )
+        )
+
+    def ready(self, desk, wake):
+        if clone_uuid(self.api, desk.node, desk.vmid) != desk.uuid:
+            raise RuntimeError("Clone identity changed")
+        task = self.starts.get(desk.vmid)
+        if task:
+            if not self.api.finished(desk.node, task):
+                return False
+            del self.starts[desk.vmid]
+        state = self.api.request("GET", desk.path + "/status/current")
+        if state["status"] == "stopped":
+            if task:
+                raise RuntimeError("Guest stopped during startup")
+            if wake:
+                self.starts[desk.vmid] = self.api.submit(desk.node, desk.path + "/status/start")
+            return False
+        if state["status"] != "running":
+            raise RuntimeError("Unexpected VM state")
+        peer = tunnel_ip(self.api, desk.path)
+        if peer and peer != desk.peer:
+            raise RuntimeError("Desktop NetBird address changed")
+        return bool(peer)

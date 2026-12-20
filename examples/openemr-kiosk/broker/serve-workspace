@@ -1,0 +1,7 @@
+#!/bin/bash
+set -euo pipefail
+bind=$(/usr/bin/python3 -c 'from endpoint import interface_address; print(interface_address("wt0"))')
+exec /usr/bin/python3 -m gunicorn --bind "$bind:8445" --workers 1 --threads 4 \
+    --forwarded-allow-ips='' --header-map refuse --timeout 70 \
+    --certfile "$CREDENTIALS_DIRECTORY/server.crt" --keyfile "$CREDENTIALS_DIRECTORY/server.key" \
+    'broker.workspace:create()'

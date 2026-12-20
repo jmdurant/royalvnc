@@ -1,0 +1,32 @@
+#!/bin/bash
+# Single-user lab only. Run as root in the guest, from a private terminal.
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo "Run as root in the guest" >&2; exit 1; }
+umask 077
+case "${1:-}" in
+    grant|prepare)
+        # Only systemd uses prepare. Never print its credential to the journal.
+        [[ $1 == grant || ${DOD_MEDIA:-} == browser ]] || exit 1
+        token=$(openssl rand -hex 32)
+        [[ ${#token} == 64 ]] || exit 1
+        ;;
+    revoke) token= ;;
+    *) echo "Usage: $0 grant|revoke" >&2; exit 1 ;;
+esac
+
+dir=/run/dod-kiosk-access
+install -d -o root -g dod-kiosk -m 0750 "$dir"
+tmp=$(mktemp "$dir/.tokens.XXXXXXXX")
+trap 'rm -f "$tmp"' EXIT
+if [[ -n $token ]]; then
+    printf '{"%s":{"role":"controller","slot":null}}\n' "$token" >"$tmp"
+else
+    # Selkies needs a valid empty table to revoke the current session.
+    printf '{}\n' >"$tmp"
+fi
+chgrp dod-kiosk "$tmp"
+chmod 0640 "$tmp"
+mv -f "$tmp" "$dir/tokens.json"
+if [[ $1 == grant ]]; then
+    printf '#token=%s\n' "$token"
+fi

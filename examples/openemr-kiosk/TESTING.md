@@ -1,0 +1,53 @@
+# OpenEMR workspace test record
+
+**2026-12-20 · Synthetic lab only.** The browser opened an assigned desktop, resumed it and cleared its profile at session end. Four guests ran side by side. The next milestone is a complete protected provider and patient visit on the local demo. No employee or patient has signed in as part of these checks.
+
+## Source revisions
+
+| Project | Revision and purpose |
+| --- | --- |
+| RoyalVNC | The version of `examples/openemr-kiosk` containing this record. Run `git log -1 --format=%H -- examples/openemr-kiosk` at the repository root before retesting. |
+| app-flutter-openemr | `codex/kiosk-wasm`, based on `a1817618`. Use `99f55616` for the login benchmark and `0f4ba649` for Build Customizer provider and patient web visits. |
+| Telesalud | `dd4158d` on top of `8bf7de9`, including the protected visit response policy. |
+| Media fixtures | [prepare.mjs](tests/media/prepare.mjs) pins lib-jitsi-meet `9419dc17` and verifies the browser fixture. The offline practice-stack verdict test ran at `f9858ab0`. |
+
+These commits live in separate repositories. Check each revision locally with `git show -s <revision>`. A RoyalVNC checkout alone does not supply the other code or a running environment. The saved VM template predates the dual Flutter build. Raw logs, VM backups, generated front ends, deployment settings and the optional Git bundle stay outside version control. See [rebuild the template](proxmox/README.md#rebuild-the-template-from-scratch) if the local archive is unavailable.
+
+## What passed and where it stops
+
+| Check | Observation | Reproduce |
+| --- | --- | --- |
+| WireGuard and TigerVNC | Keyboard and pointer worked over a same-VM tunnel. NetBird's dashboard viewer rejected the configured VNC security subtype. The browser path uses the NetBird proxy and Selkies. | [VNC](README.md#what-worked-in-the-lab) · [Browser](browser.md#repeat-in-an-isolated-lab) |
+| Proxmox and NetBird | Two separate Arm64 clones and a restore worked. One local SSO identity woke an assigned VM. Three overlapping requests made one start task. An early blank page needed refresh. Two later cold launches showed login in about 68 and 61 seconds. | [Clone](proxmox/README.md#what-ran) · [Wake and reconnect](proxmox/workspace.md#test-and-operate) |
+| Session isolation | Four separate viewer sessions retained distinct typed test names. Ending one left the others intact. Wrong identities returned 403 and stale requests 410. Profiles and grants cleared. This used fixture identities and stopped before login. | [Four desktops](tests/media/README.md#independent-flutter-login-check) · [Launcher checks](launcher/README.md#live-checks) |
+| Power and broker | A shortened 60-second idle test shut down an unused guest after the session and admin login ended. Launch was blocked during shutdown. Idle power-off defaults to disabled. EC2 checks used SDK stubs. | [Idle shutdown](launcher/README.md#optional-idle-shutdown) · [EC2](ec2/README.md#start-without-aws) |
+| Flutter startup | [65 early](proxmox/flutter-a32344e7.csv) and [35 later](proxmox/flutter-99f55616.csv) completed launches, plus one nested-VM timeout. In a [12-launch repeat](proxmox/repeat-99f55616.csv) on M4 Chrome 159, median navigation to first frame was 197 ms on skwasm and 512.5 ms on JS. Direct Debian Xvfb selected JS and measured 1,035 ms in the earlier comparison. | [Build, timing and host effects](proxmox/startup.md#records-and-repeat-procedure) |
+| Synthetic media | In [20 short windows](tests/media/arm64-20261220.csv) across two and four VMs, zero transform errors, 480/480 incoming tones and 1,920/1,940 playback windows. With four moving 720p sources the kiosk service averaged 0.358 cores per guest and peaked at 396 MiB sampled. These omit viewer CPU and use loopback traffic. | [Media setup](tests/media/README.md#reproduce-the-standalone-probe) · [Measurement scope](tests/media/README.md#concurrent-sessions-on-arm64) |
+
+**Capture and trust boundary.** The viewer sends camera and microphone to the VM over Selkies. The VM runs the Jitsi endpoint and can see the chart and clear media. The fixture used two peers in one guest with a shared test key. It did not exercise conference signaling or key distribution. After guest hang-up the viewer microphone stayed open for up to 11.06 seconds. **End session** released both tracks within 0.51 seconds. Closing a tab can leave a session running.
+
+## Repeat the local checks
+
+From `examples/openemr-kiosk`, with Python 3.13 and boto3, run the following without provisioning any machines.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+node --check tests/startup.cjs
+node --check tests/media/prepare.mjs
+```
+
+- **Kiosk** passed 22 broker, assignment, EC2 stub and idle tests. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
+- **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
+- **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
+- **Practice Stack** passed 16 verdict tests with `python3 -B tests/test-jitsi-vc-verdict.py` from its root. That tests the scoring logic. A live visit has a separate procedure below.
+- **Demo availability** was intermittent. The last check on 2026-12-20 reported authenticated local demo mode and verified TLS through the OpenEMR connector. This check read no patient records and created no appointment or room. The guest browser route and Jitsi media path remain unverified.
+
+## Next tests for an employee pilot
+
+1. **Verify the demo route.** Use the Alienware local demo and synthetic accounts. No staging environment is required. Confirm access from the guest and patient browser to the app, API, visit site, protected Jitsi assets and bridge. An API status check alone cannot establish this. Do not use real patient data.
+2. **Build both roles through the Customizer.** Follow [visit prerequisites](README.md#before-testing-a-visit). Inspect the generated deployment URL, role, public web client ID and exact approved HTTPS origins. For Docker, explicitly supply the origins build argument and verify the resulting site. Check the final visit response policy after the proxy. Stop on a certificate error, missing policy or unexpected stock client.
+3. **Compare direct and remote calls.** Follow the [two-person demo procedure](tests/media/README.md#two-person-visit-on-the-local-demo) with fresh appointments. Require the correct roles, E2EE on both ends, an active Jitsi Videobridge connection with P2P off, increasing counters on the same streams and two-way audible and visible media. Repeat through Selkies using viewer inputs. Check mute, hang-up, **End session** and actual device indicators. A synthetic loopback pass cannot substitute for this visit.
+4. **Test access and offboarding.** Exercise real Google Workspace MFA with designated allowed and denied test users, separate assignments and cross-user denial. Revoke access mid-call and confirm the stream, old grants and reconnect all stop. Live revocation still needs implementation and verification. Check downloads, clipboard, printing, navigation and session cleanup before introducing sensitive data. See [pilot considerations](browser.md#before-a-user-pilot).
+5. **Test the intended host and network.** Repeat cold starts and resumes through a usable login and input, including blank-page recovery. Run sustained concurrent calls with physical cameras, microphones and speakers over a representative remote link. Record whole-host CPU and memory, latency, dropouts and device release. Try guest power-off and wake. Leave EC2 capacity and cost unestimated until a [separate cloud trial](ec2/README.md#next-measurements).
+
+For each run record date, source and bundle revisions, host, browser, renderer, concurrent users, duration and whether devices and identities were synthetic. Report attempts, failures and timeouts as well as passes. Include aggregate timings, media counter deltas, role and encryption checks, cleanup and the next action. Keep room links, tokens, personal identifiers, clinical content and raw logs out of Git.

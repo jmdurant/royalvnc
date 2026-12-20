@@ -1,5 +1,7 @@
 # Usage
 
+For a server example, see [Run the OpenEMR Flutter Web app in a single-user Linux VM](examples/openemr-kiosk/README.md). It supports TigerVNC over a VPN and a [browser-only lab using NetBird and Selkies](examples/openemr-kiosk/launcher/README.md).
+
 ## Building a headless client
 - Create an instance of `VNCConnection.Settings` by providing the configuration parameters for your target host.
     - If you don't want to customize the order and enabled state of `frameEncodings`, use `[VNCFrameEncodingType].default`.

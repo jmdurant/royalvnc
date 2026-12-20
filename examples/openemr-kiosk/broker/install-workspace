@@ -1,0 +1,56 @@
+#!/bin/bash
+# Run on a dedicated, always-on management peer with a populated /etc/dod-workspace.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $EUID == 0 ]] || { echo "Run as root on the management peer" >&2; exit 1; }
+/usr/bin/python3 -m gunicorn --version
+config=/etc/dod-workspace
+kinds=$(/usr/bin/python3 -B - "$config" <<'PY'
+from pathlib import Path
+import sys
+from broker.assignment import directory
+desks = directory(Path(sys.argv[1]) / "assignments", None)
+print(*sorted({desk.provider for desk in desks.values()}))
+PY
+)
+private=("$config"/{config,server.crt,server.key})
+readable=("$config"/assignments/*.json)
+if [[ $kinds == *proxmox* ]]; then
+    private+=("$config/wake.token")
+    readable+=("$config/pve-ca.pem")
+fi
+if [[ $kinds == *ec2* ]]; then
+    /usr/bin/python3 -c 'import boto3'
+fi
+for file in "${private[@]}" "${readable[@]}"; do
+    [[ -f "$file" && -s "$file" && ! -L "$file" ]] || { echo "Check $file" >&2; exit 1; }
+done
+if ! id dod-workspace &>/dev/null; then
+    useradd --system --user-group --home-dir /nonexistent --no-create-home \
+        --shell /usr/sbin/nologin dod-workspace
+fi
+install -d -m 750 -g dod-workspace "$config" "$config/assignments"
+chown root:root "${private[@]}"
+chmod 600 "${private[@]}"
+chown root:dod-workspace "${readable[@]}"
+chmod 640 "${readable[@]}"
+
+dest=/opt/dod-workspace
+install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher}
+install -m 644 endpoint.py "$dest/"
+install -m 644 launcher/launch.html "$dest/launcher/"
+install -m 644 broker/{__init__,workspace,assignment}.py "$dest/broker/"
+install -m 644 proxmox/{__init__,desktop,provision}.py "$dest/proxmox/"
+install -m 644 ec2/{__init__,desktop}.py "$dest/ec2/"
+install -m 755 broker/serve-workspace "$dest/broker/"
+install -m 644 broker/dod-workspace.service /etc/systemd/system/
+drop=/etc/systemd/system/dod-workspace.service.d
+install -d -m 755 "$drop"
+if [[ $kinds == *proxmox* ]]; then
+    printf '[Service]\nLoadCredential=wake.token:%s/wake.token\n' "$config" > "$drop/proxmox.conf"
+else
+    rm -f "$drop/proxmox.conf"
+fi
+systemctl daemon-reload
+systemctl enable dod-workspace.service
+systemctl restart dod-workspace.service

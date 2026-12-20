@@ -1,0 +1,66 @@
+environment,graphics,network,flutter,openemr,profile,build,firebase_scripts,cross_origin_isolated,renderer,browser_to_navigation_ms,navigation_to_flutter_first_frame_ms,navigation_to_logo_response_ms
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,1,JS,yes,False,CanvasKit,378,1108,1134
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,1,JS,no,False,CanvasKit,291,1010,1025
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,1,--wasm,no,False,CanvasKit,275,1057,1077
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,1,--wasm,no,True,CanvasKit,275,1093,1102
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,2,JS,no,False,CanvasKit,311,993,1003
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,2,--wasm,no,False,CanvasKit,287,1050,1083
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,2,--wasm,no,True,CanvasKit,311,1019,1024
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,2,JS,yes,False,CanvasKit,276,1081,1105
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,3,--wasm,no,False,CanvasKit,282,1018,1044
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,3,--wasm,no,True,CanvasKit,294,986,1020
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,3,JS,yes,False,CanvasKit,310,1093,1117
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,3,JS,no,False,CanvasKit,309,991,1007
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,4,--wasm,no,True,CanvasKit,305,1025,1038
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,4,JS,yes,False,CanvasKit,287,1080,1106
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,4,JS,no,False,CanvasKit,293,970,985
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,4,--wasm,no,False,CanvasKit,292,1142,1153
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,5,JS,yes,False,CanvasKit,418,1469,1476
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,5,JS,no,False,CanvasKit,467,1128,1141
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,5,--wasm,no,False,CanvasKit,317,1249,1278
+Debian Chromium 156,Xvfb default,normal,3.50.3,a32344e7,5,--wasm,no,True,CanvasKit,523,1300,1320
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,1,JS,no,False,CanvasKit,278,1070,1088
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,1,--wasm,no,False,CanvasKit,271,1016,1017
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,1,--wasm,no,True,CanvasKit,280,984,997
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,2,--wasm,no,False,CanvasKit,286,961,957
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,2,--wasm,no,True,CanvasKit,309,1018,1025
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,2,JS,no,False,CanvasKit,304,980,991
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,3,--wasm,no,True,CanvasKit,262,1031,1047
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,3,JS,no,False,CanvasKit,350,1000,1015
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,3,--wasm,no,False,CanvasKit,276,962,986
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,4,JS,no,False,CanvasKit,300,972,987
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,4,--wasm,no,False,CanvasKit,290,977,992
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,4,--wasm,no,True,CanvasKit,303,1014,1022
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,5,--wasm,no,False,CanvasKit,309,1019,1045
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,5,--wasm,no,True,CanvasKit,289,997,1010
+Debian Chromium 156,Xvfb default,external DNS blocked,3.50.3,a32344e7,5,JS,no,False,CanvasKit,296,1013,1032
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,1,JS,no,False,CanvasKit,284,1444,1450
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,1,--wasm,no,False,Skwasm,255,526,532
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,1,--wasm,no,True,Skwasm,280,551,452
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,2,--wasm,no,False,Skwasm,277,514,530
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,2,--wasm,no,True,Skwasm,283,548,449
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,2,JS,no,False,CanvasKit,271,1222,1513
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,3,--wasm,no,True,Skwasm,275,580,472
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,3,JS,no,False,CanvasKit,255,1130,1430
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,3,--wasm,no,False,Skwasm,276,534,537
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,4,JS,no,False,CanvasKit,266,1445,1458
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,4,--wasm,no,False,Skwasm,262,538,539
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,4,--wasm,no,True,Skwasm,262,674,456
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,5,--wasm,no,False,Skwasm,254,532,541
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,5,--wasm,no,True,Skwasm,258,580,474
+Debian Chromium 156,Xvfb SwiftShader lab only,external DNS blocked,3.50.3,a32344e7,5,JS,no,False,CanvasKit,299,1470,1476
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,1,JS,no,False,CanvasKit,766,1591,1594
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,1,--wasm,no,False,Skwasm,345,243,246
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,1,--wasm,no,True,Skwasm,304,252,196
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,2,--wasm,no,False,Skwasm,331,214,216
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,2,--wasm,no,True,Skwasm,324,242,182
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,2,JS,no,False,CanvasKit,315,567,570
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,3,--wasm,no,True,Skwasm,315,219,177
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,3,JS,no,False,CanvasKit,300,549,552
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,3,--wasm,no,False,Skwasm,281,233,236
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,4,JS,no,False,CanvasKit,332,548,551
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,4,--wasm,no,False,Skwasm,298,210,214
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,4,--wasm,no,True,Skwasm,345,235,176
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,5,--wasm,no,False,Skwasm,340,207,209
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,5,--wasm,no,True,Skwasm,314,217,175
+macOS Chrome 159,headless,normal,3.50.3,a32344e7,5,JS,no,False,CanvasKit,316,545,548

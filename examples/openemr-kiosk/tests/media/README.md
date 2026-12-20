@@ -1,0 +1,80 @@
+# Check encrypted call media through Selkies
+
+This local test puts a real Selkies connection in front of the OpenEMR browser interop fixture. The viewer supplies a generated red/green camera feed and 440 Hz audio. In the guest, Chromium reads the virtual camera and microphone and sends their tracks to a second WebRTC peer. Both peers run in the same guest page with the pinned Jitsi Context, a new shared test key, VP8 and Opus. The existing harness returns its own canvas and oscillator. The test checks decoded color changes, the incoming tone, advancing frame counts in both directions, audio at the viewer's virtual speaker and viewer track release.
+
+The VM is a trusted media endpoint. The viewer-to-VM hop uses Selkies over HTTPS and WebSockets. Jitsi media encryption starts inside the VM. The probe uses synthetic inputs, browser-granted test permissions, two peer connections and a shared test key. It skips Flutter, Jitsi conference signaling, managed key distribution, the bridge, NetBird, physical peripherals and any external visit. It measures functional media delivery, not network quality or security assurance.
+
+## Reproduce the standalone probe
+
+On the build machine with Node 24, the OpenEMR checkout and the harness's lib-jitsi-meet history, run from `examples/openemr-kiosk`. The preparation script verifies the exact browser harness and Jitsi source hashes. It creates a new directory. Keep the generated assets out of the normal kiosk and Git.
+
+```sh
+node tests/media/prepare.mjs /path/to/app-flutter-openemr /path/to/lib-jitsi-meet /tmp/dod-web
+```
+
+Use a fresh, single-user Debian 13 VM with no forwarded ports, shared home, actual inputs, clinical data, NetBird enrollment or existing launcher. Copy the fixture to `/tmp/dod-web` and the example to a separate directory. Follow [guest setup](../../README.md#start-in-the-guest) through `sudo ./install`, leaving the kiosk stopped. Install [Selkies 2.3.1 and PulseAudio](../../README.md#optional-camera-and-audio). Keep the default localhost certificate and loopback interface. As the ordinary lab user with sudo access run the following in the guest example directory.
+
+```sh
+sudo apt-get install --no-install-recommends python3-websocket libnss3-tools
+sudo sed -i 's/^DOD_MEDIA=0$/DOD_MEDIA=browser/' /etc/dod-kiosk/config
+pulseaudio --start --exit-idle-time=-1
+pactl load-module module-null-sink sink_name=viewer
+pactl set-default-sink viewer
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/check
+```
+
+The runner adds a runtime-only service override for local browser debugging and autoplay. It trusts the temporary certificate in a new browser profile and creates a local controller grant. The second case explicitly stops the kiosk while media is active. On exit it removes the override and grant and stops the unit. Discard the test VM after use. Do not expose its debugging ports. The script prints measurements and exits with an error on missing media, missing release, failed transforms or unexpected device state.
+
+## Arm64 observations
+
+A fresh 2-vCPU, 2 GiB Debian 13 lab ran both browsers on an M4 with Chromium 156 and Selkies 2.3.1. In each of the two probes the receiving fixture decoded 141 frames, observed each color 12 times, detected the incoming tone in 24 of 24 samples and detected the return tone in 95 of 96 measured 100 ms windows. Both reported zero transform errors. The short run does not establish a loss rate.
+
+| Action | Viewer camera track ended by | Viewer microphone track ended by |
+| --- | ---: | ---: |
+| Stop guest tracks and close the two peers, leave desktop connected | 2.27 s | 10.32 s |
+| Stop the whole kiosk during the call | 0.45 s | 0.45 s |
+
+Timings are upper bounds sampled about every 250 ms. A live input track means the viewer still has capture open. It does not establish that audio reached a caller after hang-up. [Selkies 2.3.1 capture demand](https://github.com/selkies-project/selkies/blob/2.3.1/crates/selkies/src/webcam/demand.rs#L43-L55) includes a two-second webcam hold, a ten-second microphone hold and idle polling. Check device indicators on real clients before any pilot. Use **End session** to stop the desktop when finished.
+
+## Concurrent sessions on Arm64
+
+On 2026-12-20, we ran two and then four independent Debian 13 VMs on a 16 GB M4 Mac mini using Lima and Apple Virtualization. Each guest had 2 vCPUs, 2 GiB RAM, a 1280×720 desktop, Chromium 156, Selkies 2.3.1 and its own viewer. Each VM ran both stop cases. The 20 [measurement windows](arm64-20261220.csv) lasted 9.69–10.10 seconds apiece. The common interval across all VMs in each case was at least 8.70 seconds, using guest wall clocks.
+
+| Concurrent VMs | Viewer camera input | Mean CPU cores per kiosk | Largest kiosk sample (MiB) | Lowest VM memory available (MiB) | Mean viewer receive / send (Mbit/s) | Decoded fps range |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2 | 320×240 alternating colors | 0.274 | 371.1 | 1020.7 | 0.446 / 0.066 | 14.95–14.97 |
+| 4 | 320×240 alternating colors | 0.301 | 372.8 | 1014.6 | 0.447 / 0.066 | 14.89–15.05 |
+| 4 | 1280×720 moving texture | 0.358 | 396.0 | 924.1 | 1.217 / 1.275 | 14.92–15.05 |
+
+Across the 20 windows, all 480 incoming tone samples passed, the viewer detected playback in 1,920 of 1,940 windows and neither peer reported a transform error. Viewer microphone release took up to 11.06 seconds after guest hang-up. Ending the whole desktop released both tracks within 0.51 seconds. The playback check counts windows above a tone threshold, including startup. It cannot measure packet loss.
+
+To repeat, prepare a separate guest per session as above, synchronize clocks and start the same command on each guest together. Save stdout separately and check each exit status. Each successful run prints two JSON records, first closing the guest tracks and then stopping the desktop. Compare the earliest end with the latest start for each case before aggregating. For the moving 15 fps input use the following command.
+
+```sh
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/check --motion
+```
+
+CPU is the change in service cgroup CPU time divided by elapsed time. The kiosk cgroup includes the guest Chromium with both peers, display and media services. The viewer and test driver are outside it but count against guest memory. Memory is sampled approximately every 400 ms. Linux `ss` samples TCP counters on port 8443, including TLS framing. Connections that close between samples can be undercounted. These are loopback rates. Longer calls, real camera complexity, network conditions and cloud CPU capacity need separate measurement.
+
+### Independent Flutter login check
+
+We then replaced the fixture with the provider app (lab revision `99f55616`, JavaScript fallback) and ran the assigned launcher on each guest. Local WireGuard interfaces and fixture proxy identities exercised the launcher's checks without a live NetBird sign-in. We typed distinct synthetic usernames through four Selkies viewers without submitting them. After ending the first session, the other three retained their own input. Wrong identities received 403 and stale session requests received 410. All four ended with empty grant tables and removed profiles. Reopening showed identical blank login forms. This was separate from the media exercise.
+
+## Two-person visit on the local demo
+
+Use the Alienware OpenEMR demo, its Telesalud service and its self-hosted Jitsi site. No staging Docker context, staging secrets or hand-issued JWTs are required. The visit page obtains its own credentials. Keep recording, transcription and outbound notifications off. Use a fresh synthetic visit and two authorized demo accounts. Keep visit links, tokens, patient details and raw browser logs out of reports.
+
+### Before joining
+
+1. Check that the demo stack is running. The OpenEMR connector's connection status checks API access only. Verify the Flutter front end, visit site and meeting site from the actual guest and the patient browser. In the local deployment, `vc.localhost` and `meet.localhost` refer to the machine running the browser. A separate guest needs a private route to the demo, matching hostnames and trusted certificates. Verify the media route to the bridge as well as HTTPS. A working MCP tunnel alone does not connect browser media.
+2. Use the [hosted demo app](../../README.md#start-in-the-guest). The benchmark export points to `clinic.invalid` and cannot sign in. Check the [visit screen prerequisites](../../README.md#before-testing-a-visit) and run the viewer input check first.
+3. Use a synthetic appointment configured with `extra.require_e2ee=true`. Verify both roles load Telesalud's protected web client, including `/libs/oe-v1/external_api.min.js`, API version 1 and the protected iframe at `/libs/oe-v1/index.html`. Stop on a missing asset, preparation failure or unexpected stock client. Keep encryption required throughout.
+
+### Run and evaluate
+
+- **Demo baseline.** In a current practice-stack checkout, `python3 -B tests/test-jitsi-vc-verdict.py` checks the verdict logic offline. For a live two-browser baseline, the existing `cli/data/jitsi-e2ee-vc-test.py --stdin` accepts private JSON with `hub`, `medic_url`, `patient_url` and `hold_seconds` (10). Use the demo's isolated Selenium grid and trusted local CA. Keep `role_only` false. Use the stdin version of the helper and supply the links through a private pipe. The helper uses generated devices. Its pass covers roles, E2EE state and advancing media counters on stable connections.
+- **Kiosk visit.** Use a fresh visit. From the Selkies viewer, open the provider app and join from the schedule. Join separately as the patient. Select the guest's virtual camera and microphone on the provider side. Vary the pattern or motion and audio at the viewer, confirm them at the patient, then verify remote video and sound at the viewer. Test mute and unmute. Capture generated inside the guest would skip the viewer input path.
+- **Evidence.** Require one moderator and one participant, both joined with E2EE enabled. Verify JVB on the active Jitsi connection with P2P inactive at each endpoint. A TURN relay alone does not establish JVB. Take two samples on the same connections and streams, about ten seconds apart. Check increasing decoded video frames, audio and video bytes, and audible return media in both directions. Record only roles, booleans, counter deltas, timings and the build revision.
+- **Cleanup.** Compare hang-up with **End session** while media is active on a separate run. Check viewer device indicators, profile removal and grant revocation. End the synthetic appointment using the demo workflow and close the temporary browsers.
+
+The [local measurements](#concurrent-sessions-on-arm64) exercised the media path and the Flutter login separately. A complete two-party demo visit remains to be verified.
