@@ -3,6 +3,7 @@
 One Debian VM runs the **provider Flutter Web app** in full-screen Chromium. Start with one VM per tester and use test data only.
 
 Start with the [test record and retest guide](TESTING.md) for the source revisions, measured results, known limitations and employee pilot checklist.
+See [workspace maintenance](MAINTENANCE.md) for the proposed image update schedule, CVE checks, replacement procedure and rollback criteria.
 
 Use the **local OpenEMR demo** for a [two-person encrypted visit](tests/media/README.md#two-person-visit-on-the-local-demo). No staging account or cloud deployment is required. The standalone login benchmark and media probe also work without the demo.
 

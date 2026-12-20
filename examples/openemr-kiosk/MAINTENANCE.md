@@ -1,0 +1,48 @@
+# Keeping employee workspaces current
+
+**Proposed operating procedure, 2026-12-20.** The pilot has no scheduled workspace scanner, automated replacement or maintenance switch. Use a designated operator and a private management machine independent of the desktops. The build host and the employee browser should never need fleet administrator credentials. These checks can run without GitHub Actions.
+
+## Inventory once, check again as advisories change
+
+Keep a private release record for each build and a separate list mapping each active or stopped machine to what it actually runs. Include host and architecture, image ID or digest, base image checksum, package versions, running kernel, application and configuration revisions, last successful scan, reboot status, owner and retirement date. Include backup templates eligible for restore. Exclude secrets, visit links, user data and credentials. If a machine changes in place, refresh its inventory.
+
+| Component | Source and update path |
+| --- | --- |
+| Proxmox hosts, broker and NetBird infrastructure | Track host packages, firmware, hypervisor, network services and their running versions independently. Plan a host maintenance window or move guests to tested spare capacity. A guest rebuild cannot patch its host. |
+| Debian guest and templates | Use [Debian security notices](https://www.debian.org/security/) and [the package tracker](https://security-tracker.debian.org/tracker/). Cover the kernel, Chromium and sandbox, X11, TLS, VNC, Python and audio libraries. Check Debian package revisions because [fixes can be backported](https://www.debian.org/security/faq). Rebuild the [Proxmox template](proxmox/README.md#rebuild-the-template-from-scratch) or [EC2 image](ec2/README.md#prepare-aws-when-available) from clean inputs. |
+| Remote access | Watch [Selkies advisories](https://github.com/selkies-project/selkies/security/advisories) and [NetBird advisories](https://github.com/netbirdio/netbird/security/advisories) and releases. Track the client, proxy, management service and dashboard separately. Selkies is a manually downloaded package in this lab. Update its version and verified checksums for each architecture together. |
+| Web app and visit | Track the hosted Flutter release separately from the VM. Rebuild both roles through the Build Customizer for relevant SDK or dependency fixes. Review Dart, JS, PHP and native dependency inventories and the protected Jitsi bundle against the deployed Jitsi version. Record the actual served release after a fresh browser launch. |
+| Backend containers | Reuse Practice Stack's release lock, image preservation and `cli/data/image-release-inventory.py` with the required CISA catalog. Follow `docs/IMAGE-RELEASE-INVENTORY.md`, `docs/program/IMAGE-VULNERABILITY-ACCEPTANCE.md` and `docs/program/JITSI-UPGRADE.md` there. Review database migrations and restore compatibility independently. |
+
+The Practice Stack adapter accepts preserved Docker archives. It does not inspect a Proxmox backup, AMI, mounted application files or a running guest. For each clean guest build, inventory the package database and generate a software bill of materials (SBOM) from its offline root filesystem in a protected build environment. Keep that separate from the container adapter. [Grype can rescan saved SBOMs](https://oss.anchore.com/docs/guides/vulnerability/scan-targets/). Check vendor advisories separately for bundled or manually installed software that package tools miss.
+
+## Proposed schedule and response
+
+- **On advisory and daily** refresh trusted feeds and scanner data on the management host. Check [CISA's Known Exploited Vulnerabilities catalog](https://github.com/cisagov/kev-data), Debian and vendor alerts against every eligible release. Rescan retained inventories with current data even if no code changed. Alert the operator on new matches, missing coverage, a failed scan or stale data. Record feed dates and successful checks. A missed run is unknown status.
+- **Immediately** investigate known exploitation and exposed critical issues. Follow the existing Practice Stack rule against deployed KEV matches. Block affected builds from release and isolate affected services or desktops promptly. Revoke access if containment requires it. Use a safe alternate desktop or clinical downtime process when necessary. If a fix is unavailable, disable or isolate the affected component and track the vendor issue. Never mark mitigation as a patch.
+- **Suggested pilot targets** are to fix or contain other critical issues within 24 hours, resolve high risks within seven days and review remaining issues at least monthly. Count from notice of applicability. Escalate missed targets and record the owner, evidence, mitigation, expiry and next review for unresolved items. Keep existing stricter release gates.
+- **Weekly and after urgent fixes** rebuild affected images, update verified source pins and produce fresh inventories. Prefer small independent changes. Test a new image before promoting it. Keep prior safe versions available for recovery. A new template only affects future full clones.
+
+## First check on Debian 13
+
+The [nested lab](proxmox/startup.md#nested-vm) recorded Chromium 156.0.8078.149. [DSA-6723-1](https://security-tracker.debian.org/tracker/DSA-6723-1) lists `156.0.8078.159-1~deb13u1` as the fixed Debian 13 version. Use the latest applicable advisory when repeating this check. The historical browser string does not establish the current package state on any guest.
+
+Run inside a disposable Debian 13 clone or on an authorized guest. These commands read installed versions and the local APT cache. They do not refresh package indexes or install changes.
+
+```sh
+uname -r
+dpkg-query -W -f='${binary:Package}\t${Version}\t${Architecture}\n' | sort
+apt-cache policy chromium chromium-common chromium-sandbox
+systemctl is-active dod-kiosk.service
+```
+
+Refresh APT metadata separately on the build machine or during maintenance. Verify the appropriate security repository and candidate versions. Use Debian version ordering with `dpkg --compare-versions`. After installing a fix, restart the affected processes or reboot as appropriate. Verify the live browser and kernel again. A stopped guest cannot apply updates while powered off.
+
+## Release without interrupting routine visits
+
+1. **Build and test.** Use a new template or AMI ID, with no assignee, machine credentials or profile. Qualify a fresh clone with the [retest guide](TESTING.md). Check boot, rendered login, correct assignment, denied access, reconnect and cleanup. For browser, graphics, media, proxy or Jitsi changes also run the synthetic media test and a protected two-person demo. Keep backup and restore tests separate.
+2. **Try one dedicated test desktop.** Confirm the expected versions and full operating path before moving to a small group. Do not install over an active session. [launcher/install](launcher/install) stops the kiosk. Restarting the launcher also affects a [bound kiosk](launcher/managed.conf).
+3. **Drain a desktop.** For routine changes coordinate the window with its user. Keep the current visit connected through hang-up and **End session**. Confirm the kiosk is inactive and its grants and profile are gone. Block new access at both the broker and direct guest proxy before changing the machine. Verify the block and recheck inactivity. The current launcher has no automatic drain mode. If access cannot be isolated safely, use a planned outage. A closed tab or stopped VM is insufficient evidence of cleanup.
+4. **Replace or patch.** For a replacement generate new machine credentials, enroll a fresh NetBird peer, issue its certificate and [bind the new identity](proxmox/workspace.md#bind-a-clone) or [commission EC2](ec2/README.md#commission-and-assign). Remove the old route and assignment before enabling the new one. Never duplicate one assignment across two enabled guests. For an in-place emergency patch also refresh the template so the next clone receives the fix.
+5. **Verify each batch.** Confirm the broker targets the right machine, the previous path is denied, the actual running version is fixed, media works and profiles clear. Compare failures and time to usable input with baseline. Stop rollout on a regression. Revert only to a still-approved version or keep access closed until repaired. Revoke retired peer identities, certificates and grants. Prevent superseded images from launching or returning via restore.
+6. **Close with evidence.** Record affected assets, advisory ID, fixed versions, before and after inventories, test results, restarts, exceptions and operator sign-off. Reconcile all online and stopped desktops. Keep any unverified desktop out of service until it passes. Track the running fleet separately from the replacement image.

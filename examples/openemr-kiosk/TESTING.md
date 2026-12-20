@@ -44,6 +44,8 @@ node --check tests/media/prepare.mjs
 
 ## Next tests for an employee pilot
 
+Before admitting a desktop, follow the [maintenance checks](MAINTENANCE.md#first-check-on-debian-13). A saved test image can fall behind current security updates.
+
 1. **Verify the demo route.** Use the Alienware local demo and synthetic accounts. No staging environment is required. Confirm access from the guest and patient browser to the app, API, visit site, protected Jitsi assets and bridge. An API status check alone cannot establish this. Do not use real patient data.
 2. **Build both roles through the Customizer.** Follow [visit prerequisites](README.md#before-testing-a-visit). Inspect the generated deployment URL, role, public web client ID and exact approved HTTPS origins. For Docker, explicitly supply the origins build argument and verify the resulting site. Check the final visit response policy after the proxy. Stop on a certificate error, missing policy or unexpected stock client.
 3. **Compare direct and remote calls.** Follow the [two-person demo procedure](tests/media/README.md#two-person-visit-on-the-local-demo) with fresh appointments. Require the correct roles, E2EE on both ends, an active Jitsi Videobridge connection with P2P off, increasing counters on the same streams and two-way audible and visible media. Repeat through Selkies using viewer inputs. Check mute, hang-up, **End session** and actual device indicators. A synthetic loopback pass cannot substitute for this visit.
