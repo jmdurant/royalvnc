@@ -1,0 +1,6 @@
+private/
+.env
+*.json
+*.key
+*.pem
+*.crt

@@ -1,0 +1,65 @@
+# Private NetBird pilot
+
+This is an isolated Linux lab for the [mobile workspace](../access/README.md#mobile-connectivity). Run it from a private directory on a dedicated test machine. It publishes **only 127.0.0.1:18445**. No staging server, public DNS, Google credentials or clinical data are needed for the network and redirect tests. A phone cannot enroll against this loopback address.
+
+## Bring up an empty lab
+
+Use Docker Engine with Compose v2 or newer, OpenSSL, Python 3.11 or newer, and a working /dev/net/tun. The proxy fixture expects the host user to have UID 1000 to read the temporary certificate as the image's unprivileged user. The test peers receive NET_ADMIN inside their own containers. Never mount the host network or point these tests at an existing account.
+
+Copy just the source files from this folder on the Linux machine. Use a fresh destination and a separate Docker host if another project uses the same Compose name.
+
+```sh
+umask 077
+mkdir -m 700 "$HOME/dod-netbird-pilot"
+cp Caddyfile compose.yaml pilot.py check_peers.py proxy_check.py "$HOME/dod-netbird-pilot/"
+cd "$HOME/dod-netbird-pilot"
+docker compose pull
+python3 -B pilot.py bootstrap
+python3 -B pilot.py baseline
+python3 -B pilot.py verify
+```
+
+Bootstrap creates a recovery owner, encryption keys, a 30-day lab certificate and a one-day setup token. It switches off setup token creation before returning. Keep the private directory and the matching database volume together and out of Git. After token expiry, use the recovery account through the local dashboard to issue a fresh short-lived personal access token. Replace only the token value in `private/pat.json` using a local editor with owner-only permissions. Never print tokens or paste them into shell commands. Stop the lab with `docker compose stop` and resume with `docker compose start`.
+
+Caddy and management share the edge network namespace so that the embedded identity provider can reach its own HTTPS issuer. The backend listens on loopback. Test peers forward their own localhost traffic to Caddy without terminating TLS. This design is specific to the lab.
+
+## Verify sign-in and isolation
+
+```sh
+python3 -Bu check_peers.py
+python3 -Bu check_peers.py --proxy
+python3 -B pilot.py verify
+```
+
+The baseline removes the factory all-to-all policy. It requires manual user approval, restricted peer visibility, disabled peer exposure and expiring logins. Only these two directional TCP rules should exist.
+
+| Source group | Destination group | Allowed port | Live negative check |
+| --- | --- | --- | --- |
+| DOD mobile | DOD frontend | 443 | 8444 |
+| DOD guests | DOD broker | 8445 | 8444 |
+
+The first check starts four NetBird clients with single-use enrollment keys. It verifies each destination listener locally, then tests the allowed port before and after the blocked connection attempt. The second check creates a temporary NetBird reverse proxy bound to the frontend's tunnel address and two services under a reserved test domain. It checks the assigned SSO groups, TLS settings and sign-in redirects from the mobile peer for the workspace root and the desktop's /workspace, /open and / paths. Service authorization uses DOD users and DOD desk 01. See [browser routing](../proxmox/workspace.md#set-up-the-two-netbird-services).
+
+On completion, verify zero peers, setup keys, unrevoked proxy tokens, proxy clusters and services. NetBird retains revoked token records. If interrupted, inspect the pilot dashboard and Docker for leftover test objects before retrying. The harness refuses to enroll peers in an occupied pilot. An HTTP redirect proves the sign-in gate responds. It does not exercise a user session, a live desktop backend, WebSocket traffic or a physical phone.
+
+## Optional Google sign-in
+
+Use a dedicated **internal** [Google Workspace web client](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace) in a verified organization project. Do not repurpose the OpenEMR or Defguard client. Leave JavaScript origins empty and register exactly one redirect for this lab, `https://localhost:18445/oauth2/callback`. Keep the browser on the machine where this address reaches the pilot and use an isolated test browser with the verified lab certificate trusted. Do not disable TLS verification.
+
+Store the downloaded OAuth web client JSON as `private/google-web.json` with mode 0600. Run `python3 -B pilot.py google` on the empty pilot after network checks. This validates the file and callback, registers the provider and checks the returned client ID. It refuses to overwrite an existing provider. A matching ID does not prove secret validity. After successful registration move the download to approved private storage.
+
+Test a designated allowed user and a denied user. Verify the Google MFA challenge in a fresh session, pending-user approval, explicit user and peer group assignment, cross-user denial and revocation. Keep the separate [Directory account checks](../access/README.md#install-the-google-check) for enforcing access to an assigned desktop. Successfully signing in does not grant a desktop.
+
+## Before mobile enrollment
+
+Use a separate deployment with a phone-reachable HTTPS issuer, trusted certificate, dedicated OAuth callback and [native gRPC and relay routing](https://docs.netbird.io/selfhosted/external-reverse-proxy). Reserve the required connectivity ports and check for conflicts with existing TURN services. Keep the dashboard, administration API, broker, guest and desktop listeners private. Test off-VPN denial and follow the [device checklist](../access/README.md#mobile-connectivity). Do not forward the localhost dashboard to the public internet.
+
+## Optional staging host check
+
+From Mac Terminal with Tailscale connected, substitute the Linux user's name and the workstation's Tailscale name.
+
+```sh
+tailscale ssh user@workstation 'ssh -tt practice-staging'
+```
+
+The staging alias and SSH agent live on Alienware. From an Alienware shell, use `ssh practice-staging` directly. Approve the 1Password request on that machine if prompted. To check an existing shared connection, run `ssh -O check practice-staging` there. A missing control socket means there is no cached connection. Start a normal SSH session to authenticate again. No private key needs to move between machines.

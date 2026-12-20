@@ -1,0 +1,223 @@
+"""Synthetic NetBird services on a private frontend peer. No public listener."""
+
+import contextlib
+import os
+import secrets
+import subprocess
+import time
+from pathlib import Path
+
+import pilot
+
+PROXY = "netbirdio/reverse-proxy:0.85.2@sha256:18c335ee67f6bb986efaf0f5d7a11352e58ea01c2af76e5b44ef6936d7a9a8a1"
+PYTHON = (
+    "python@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e"
+)
+DOMAIN = "workspace-test.invalid"
+SERVICES = "/api/reverse-proxies/services"
+TOKENS = "/api/reverse-proxies/proxy-tokens"
+CLUSTERS = "/api/reverse-proxies/clusters"
+
+
+def service_specs(peers, groups):
+    def target(role, port, path):
+        return {
+            "target_id": peers[role],
+            "target_type": "peer",
+            "path": path,
+            "protocol": "https",
+            "port": port,
+            "enabled": True,
+            "access_action": "inherit",
+            "options": {"skip_tls_verify": False},
+        }
+
+    def service(label, group, targets):
+        return {
+            "name": "DOD " + label,
+            "domain": label + "." + DOMAIN,
+            "mode": "http",
+            "enabled": True,
+            "pass_host_header": True,
+            "targets": targets,
+            "auth": {
+                "bearer_auth": {"enabled": True, "distribution_groups": [groups[group]]}
+            },
+        }
+
+    return [
+        service("workspace", "DOD users", [target("broker", 8445, "/")]),
+        service(
+            "desk",
+            "DOD desk 01",
+            [
+                target("broker", 8445, "/workspace"),
+                target("guests", 8444, "/open"),
+                target("guests", 8443, "/"),
+            ],
+        ),
+    ]
+
+
+# Run from the mobile peer, exercise DNS-independent TLS with the test SAN.
+CHECK = """
+import http.client,ssl,sys,socket,urllib.parse
+ip,host,path=sys.argv[1:]
+tls=ssl.create_default_context(cafile='/trust.crt')
+with socket.create_connection((ip,443),timeout=6) as raw:
+    with tls.wrap_socket(raw,server_hostname=host) as sock:
+        sock.sendall(('GET '+path+' HTTP/1.1\\r\\nHost: '+host+'\\r\\nAccept: text/html\\r\\nConnection: close\\r\\n\\r\\n').encode())
+        reply=http.client.HTTPResponse(sock)
+        reply.begin()
+        location=urllib.parse.urlsplit(reply.getheader("Location",""))
+        print(reply.status, location.scheme, location.netloc, location.path)
+"""
+
+
+def check(docker, names, addresses, groups, folder):
+    if (
+        pilot.api(SERVICES)
+        or any(not row["revoked"] for row in pilot.api(TOKENS) or [])
+        or pilot.api(CLUSTERS)
+    ):
+        raise ValueError("Expected an isolated pilot with no proxy registrations")
+    if os.getuid() != 1000:
+        raise ValueError("Test container needs a certificate readable by uid 1000")
+    peers = {
+        r: p["id"]
+        for p in pilot.api("/api/peers")
+        for r, n in names.items()
+        if p["name"] == n
+    }
+    specs = service_specs(peers, groups)
+    certs = Path(folder) / "proxy"
+    certs.mkdir()
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=" + DOMAIN,
+            "-addext",
+            "subjectAltName=DNS:*." + DOMAIN + ",DNS:" + DOMAIN,
+            "-keyout",
+            str(certs / "tls.key"),
+            "-out",
+            str(certs / "tls.crt"),
+        ],
+        check=True,
+        stderr=subprocess.DEVNULL,
+    )
+    name = "dod-proxy-" + secrets.token_hex(5)
+    token = pilot.api(TOKENS, "POST", {"name": name, "expires_in": 3600})
+
+    # Attempt every cleanup even if one operation fails.
+    def remove_cluster():
+        if any(c["address"] == DOMAIN for c in pilot.api(CLUSTERS) or []):
+            pilot.api(CLUSTERS + "/" + DOMAIN, "DELETE")
+
+    with contextlib.ExitStack() as cleanup:
+        cleanup.callback(remove_cluster)
+        cleanup.callback(pilot.api, TOKENS + "/" + token["id"], "DELETE")
+        p = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--detach",
+                "--network",
+                "container:" + names["frontend"],
+                "--name",
+                name,
+                "--security-opt=no-new-privileges",
+                "--cpus=0.75",
+                "--memory=384m",
+                "-v",
+                f"{certs}:/certs:ro",
+                "-v",
+                f"{pilot.PRIVATE}/tls.crt:/trust.crt:ro",
+                "-e",
+                "SSL_CERT_FILE=/trust.crt",
+                "-e",
+                "NB_PROXY_TOKEN",
+                "-e",
+                "NB_PROXY_MANAGEMENT_ADDRESS=" + pilot.ORIGIN,
+                "-e",
+                "NB_PROXY_DOMAIN=" + DOMAIN,
+                "-e",
+                "NB_PROXY_ADDRESS=" + addresses["frontend"] + ":443",
+                "-e",
+                "NB_PROXY_CERTIFICATE_DIRECTORY=/certs",
+                "-e",
+                "NB_PROXY_SUPPORTS_CUSTOM_PORTS=false",
+                PROXY,
+            ],
+            env=dict(os.environ, NB_PROXY_TOKEN=token["plain_token"]),
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=20,
+        )
+        if p.returncode:
+            raise RuntimeError("Could not launch isolated proxy")
+        cid = p.stdout.strip()
+        cleanup.callback(docker, "rm", "-f", cid)
+        for _ in range(25):
+            clusters = pilot.api(CLUSTERS) or []
+            if any(c["address"] == DOMAIN and c["online"] for c in clusters):
+                break
+            if docker("inspect", "-f", "{{.State.Running}}", cid) != "true":
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("No proxy heartbeat")
+        if not any(c["address"] == DOMAIN and c["online"] for c in clusters):
+            raise RuntimeError("Proxy did not register")
+        for spec in specs:
+            response = pilot.api(SERVICES, "POST", spec)
+            cleanup.callback(pilot.api, SERVICES + "/" + response["id"], "DELETE")
+            actual = pilot.api(SERVICES + "/" + response["id"])
+            bearer = actual["auth"]["bearer_auth"]
+            if (
+                bearer != spec["auth"]["bearer_auth"]
+                or not actual["pass_host_header"]
+                or len(actual["targets"]) != len(spec["targets"])
+                or any(
+                    t.get("access_action", "inherit") != "inherit"
+                    or (t.get("options") or {}).get("skip_tls_verify")
+                    for t in actual["targets"]
+                )
+            ):
+                raise ValueError("Unexpected authentication or TLS policy")
+        print("Proxy registered. SSO readback passed.")
+        time.sleep(3)
+        for spec in specs:
+            for t in spec["targets"]:
+                result = docker(
+                    "run",
+                    "--rm",
+                    "--network",
+                    "container:" + names["mobile"],
+                    "--security-opt=no-new-privileges",
+                    "--memory=96m",
+                    "--cpus=0.5",
+                    "-v",
+                    f"{certs}/tls.crt:/trust.crt:ro",
+                    PYTHON,
+                    "python",
+                    "-B",
+                    "-c",
+                    CHECK,
+                    addresses["frontend"],
+                    spec["domain"],
+                    t["path"],
+                )
+                if not result.startswith("302 https localhost:18445 /oauth2/"):
+                    print("Unexpected status", result[:3])
+                    raise RuntimeError("Expected private NetBird OIDC redirect")
+                print("PASS", spec["name"], t["path"], "requires sign-in")

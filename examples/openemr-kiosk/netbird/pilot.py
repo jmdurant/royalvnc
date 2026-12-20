@@ -1,0 +1,403 @@
+"""Bootstrap and verify the dedicated localhost-only NetBird pilot on Linux."""
+
+import base64
+import contextlib
+import http.client
+import json
+import os
+import re
+import secrets
+import ssl
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+PRIVATE = ROOT / "private"
+ORIGIN = "https://localhost:18445"
+ISSUER = ORIGIN + "/oauth2"
+OWNER = "recovery@pilot.invalid"
+PROVIDERS = "/api/identity-providers"
+
+
+def save(name, payload):
+    with (PRIVATE / name).open("x") as file:
+        json.dump(payload, file)
+
+
+def check_private(file):
+    info = file.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_mode & 0o077
+        or info.st_uid != os.getuid()
+    ):
+        raise ValueError("Expected an owner-only regular file")
+    return json.loads(file.read_bytes())
+
+
+def initialize():
+    # JSON is valid YAML. Random keys stay in this deployment, outside the repo.
+    PRIVATE.mkdir(mode=0o700)
+
+    def key():
+        return base64.b64encode(secrets.token_bytes(32)).decode()
+
+    save(
+        "config.yaml",
+        {
+            "server": {
+                "listenAddress": "127.0.0.1:8080",
+                "exposedAddress": ORIGIN,
+                "logLevel": "warn",
+                "logFile": "console",
+                "dataDir": "/var/lib/netbird",
+                "disableAnonymousMetrics": True,
+                "disableGeoliteUpdate": True,
+                "reverseProxy": {
+                    "trustedHTTPProxies": ["127.0.0.1/32"],
+                    "trustedPeers": ["127.0.0.1/32"],
+                },
+                "authSecret": key().rstrip("="),
+                "auth": {
+                    "issuer": ISSUER,
+                    "sessionCookieEncryptionKey": key(),
+                    "dashboardRedirectURIs": [
+                        ORIGIN + "/nb-auth",
+                        ORIGIN + "/nb-silent-auth",
+                    ],
+                    "cliRedirectURIs": ["http://localhost:53000/"],
+                },
+                "store": {"engine": "sqlite", "encryptionKey": key()},
+            }
+        },
+    )
+    save("owner.json", {"email": OWNER, "password": secrets.token_urlsafe(32) + "!aA1"})
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:3072",
+            "-nodes",
+            "-days",
+            "30",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+            "-keyout",
+            "private/tls.key",
+            "-out",
+            "private/tls.crt",
+        ],
+        check=True,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def compose(*args, bootstrap=False):
+    subprocess.run(
+        ["docker", "compose", "-f", "compose.yaml", *args],
+        check=True,
+        env=dict(os.environ, DOD_BOOTSTRAP="true" if bootstrap else "false"),
+    )
+
+
+def api(path, method="GET", body=None, *, public=False):
+    context = ssl.create_default_context(cafile=str(PRIVATE / "tls.crt"))
+    headers = {"Content-Type": "application/json", "Host": "localhost:18445"}
+    if not public:
+        headers["Authorization"] = (
+            "Token " + check_private(PRIVATE / "pat.json")["token"]
+        )
+    with contextlib.closing(
+        http.client.HTTPSConnection("localhost", 18445, timeout=10, context=context)
+    ) as connection:
+        connection.request(
+            method, path, None if body is None else json.dumps(body), headers
+        )
+        result = connection.getresponse()
+        if result.status not in (200, 201, 204):
+            raise RuntimeError(
+                f"{method} {path.split('/')[2]} returned HTTP {result.status}"
+            )
+        data = result.read()
+        return json.loads(data) if data else None
+
+
+def ready():
+    for _ in range(60):
+        try:
+            data = api("/oauth2/.well-known/openid-configuration", public=True)
+            if data.get("issuer") != ISSUER:
+                raise ValueError("Unexpected identity provider")
+            return
+        except (OSError, http.client.HTTPException, RuntimeError):
+            time.sleep(1)
+    raise RuntimeError("Local TLS or OIDC health check failed")
+
+
+def bootstrap():
+    if not PRIVATE.exists():
+        initialize()
+    elif (PRIVATE / "pat.json").exists():
+        raise ValueError("Already initialized")
+    check_private(PRIVATE / "owner.json")
+    try:
+        compose("up", "-d", "--pull", "never", bootstrap=True)
+        ready()
+        if api("/api/instance", public=True).get("setup_required") is not True:
+            raise ValueError("Refusing to bootstrap an existing account")
+        initial = api(
+            "/api/setup",
+            "POST",
+            dict(
+                check_private(PRIVATE / "owner.json"),
+                name="Pilot recovery",
+                create_pat=True,
+                pat_expire_in=1,
+            ),
+            public=True,
+        )
+        save("pat.json", {"token": initial["personal_access_token"]})
+    finally:
+        # Never leave setup-time token issuance on, even on interrupt.
+        compose("up", "-d", "--pull", "never", "management")
+    ready()
+    print(
+        "Local owner created, one-day setup token saved privately, setup issuance disabled."
+    )
+
+
+# The frontend is the private HTTPS listener, not a guest or a management service.
+RULES = {
+    "DOD mobile to frontend": ("DOD mobile", "DOD frontend", "443"),
+    "DOD guest renewal": ("DOD guests", "DOD broker", "8445"),
+}
+GROUPS = {
+    "DOD users",
+    "DOD desk 01",
+    *(g for src, dst, _ in RULES.values() for g in (src, dst)),
+}
+
+
+def rule_spec(name, groups):
+    src, dst, port = RULES[name]
+    return {
+        "name": name,
+        "enabled": True,
+        "rules": [
+            {
+                "name": name,
+                "action": "accept",
+                "enabled": True,
+                "bidirectional": False,
+                "protocol": "tcp",
+                "sources": [groups[src]],
+                "destinations": [groups[dst]],
+                "ports": [port],
+            }
+        ],
+    }
+
+
+def inspect_rule(policy, groups):
+    expected = rule_spec(policy["name"], groups)["rules"][0]
+    rules = policy["rules"]
+    if policy["enabled"] is not True or len(rules) != 1:
+        raise ValueError("Missing or disabled pilot rule")
+    rule = rules[0].copy()
+    for key in ["sources", "destinations"]:
+        rule[key] = [g["id"] for g in rule[key]]
+    if any(rule.get(k) != v for k, v in expected.items()) or any(
+        rule.get(k)
+        for k in (
+            "sourceResource",
+            "destinationResource",
+            "port_ranges",
+            "authorized_groups",
+        )
+    ):
+        raise ValueError("Unexpected pilot policy scope")
+
+
+def settings():
+    accounts = api("/api/accounts")
+    if len(accounts) != 1:
+        raise ValueError("Expected a single pilot account")
+    data = accounts[0]["settings"]
+    if (
+        data.get("embedded_idp_enabled") is not True
+        or data.get("extra", {}).get("user_approval_required") is not True
+        or data.get("peer_expose_enabled") is not False
+        or data.get("regular_users_view_blocked") is not True
+        or data.get("peer_login_expiration_enabled") is not True
+    ):
+        raise ValueError(
+            "Check user approval, peer exposure, visibility and login expiry"
+        )
+
+
+def require_empty():
+    users = api("/api/users")
+    if (
+        len(users) != 1
+        or users[0].get("email") != OWNER
+        or api("/api/peers")
+        or api("/api/setup-keys")
+        or api("/api/reverse-proxies/services")
+        or api("/api/reverse-proxies/clusters")
+        or any(not t["revoked"] for t in api("/api/reverse-proxies/proxy-tokens") or [])
+    ):
+        raise ValueError("Expected an unused pilot with its original owner")
+
+
+def check_networks():
+    if api("/api/routes") or api("/api/networks"):
+        raise ValueError("Unexpected routed network")
+
+
+def baseline():
+    # No account-wide changes on a populated network. Only a brand new pilot.
+    settings()
+    check_networks()
+    require_empty()
+    if api(PROVIDERS):
+        raise ValueError("Baseline requires an unused pilot without external providers")
+    inventory = api("/api/groups")
+    groups = {g["name"]: g["id"] for g in inventory}
+    if (
+        len(inventory) != len(groups)
+        or set(groups) - GROUPS - {"All"}
+        or "All" not in groups
+    ):
+        raise ValueError("Unexpected group in pilot")
+    policies = api("/api/policies")
+    names = [p["name"] for p in policies]
+    if len(names) != len(set(names)) or set(names) - RULES.keys() - {"Default"}:
+        raise ValueError("Unexpected policy in pilot")
+    factory = None
+    for policy in policies:
+        if policy["name"] != "Default":
+            inspect_rule(policy, groups)
+            continue
+        (rule,) = policy["rules"]
+        if (
+            rule["protocol"] != "all"
+            or rule["action"] != "accept"
+            or rule["bidirectional"] is not True
+            or any(
+                [g["id"] for g in rule[k]] != [groups["All"]]
+                for k in ("sources", "destinations")
+            )
+        ):
+            raise ValueError("Unexpected factory policy")
+        factory = policy["id"]
+    if factory:
+        api("/api/policies/" + factory, "DELETE")
+    for name in sorted(GROUPS - groups.keys()):
+        groups[name] = api("/api/groups", "POST", {"name": name, "peers": []})["id"]
+    for name in RULES:
+        if name not in names:
+            api("/api/policies", "POST", rule_spec(name, groups))
+    verify()
+
+
+def verify():
+    ready()
+    settings()
+    check_networks()
+    inventory = api("/api/groups")
+    groups = {g["name"]: g["id"] for g in inventory}
+    if len(inventory) != len(groups) or set(groups) != GROUPS | {"All"}:
+        raise ValueError("Missing or ambiguous pilot group")
+    policies = api("/api/policies")
+    if len(policies) != len(RULES) or {p["name"] for p in policies} != RULES.keys():
+        raise ValueError("Unexpected policy list")
+    for policy in policies:
+        inspect_rule(policy, groups)
+    providers = api(PROVIDERS) or []
+    if providers and (len(providers) != 1 or providers[0]["type"] != "google"):
+        raise ValueError("Unexpected external provider")
+    print(
+        json.dumps(
+            {
+                "policy_readback": "passed",
+                "user_approval": True,
+                "google_configured": bool(providers),
+                "peers": len(api("/api/peers") or []),
+                "setup_keys": len(api("/api/setup-keys") or []),
+                "unrevoked_proxy_tokens": sum(
+                    not t["revoked"]
+                    for t in api("/api/reverse-proxies/proxy-tokens") or []
+                ),
+                "proxy_clusters": len(api("/api/reverse-proxies/clusters") or []),
+                "services": len(api("/api/reverse-proxies/services") or []),
+            }
+        )
+    )
+    return providers
+
+
+def google_request(document):
+    web = document.get("web")
+    if (
+        not isinstance(web, dict)
+        or "installed" in document
+        or web.get("redirect_uris") != [ISSUER + "/callback"]
+        or web.get("javascript_origins")
+        or web.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth"
+        or web.get("token_uri") != "https://oauth2.googleapis.com/token"
+        or not isinstance(web.get("client_id"), str)
+        or not re.fullmatch(
+            r"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", web["client_id"]
+        )
+        or not isinstance(web.get("client_secret"), str)
+        or not web["client_secret"].strip()
+    ):
+        raise ValueError(
+            "Expected a dedicated Google web client with only the pilot callback"
+        )
+    return {
+        "type": "google",
+        "name": "Google Workspace",
+        "issuer": "https://accounts.google.com",
+        "client_id": web["client_id"],
+        "client_secret": web["client_secret"],
+    }
+
+
+def google():
+    request = google_request(check_private(PRIVATE / "google-web.json"))
+    providers = verify()
+    if not providers:
+        require_empty()
+        api(PROVIDERS, "POST", request)
+        providers = verify()
+    if len(providers) != 1 or providers[0].get("client_id") != request["client_id"]:
+        raise ValueError(
+            "Google client mismatch. No existing provider will be replaced."
+        )
+    print("Google client ID matched. Interactive login and MFA still require testing.")
+
+
+if __name__ == "__main__":
+    os.chdir(ROOT)
+    os.umask(0o077)
+    commands = {
+        "bootstrap": bootstrap,
+        "baseline": baseline,
+        "verify": verify,
+        "google": google,
+    }
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit("Expected one of " + ", ".join(commands))
+    commands[sys.argv[1]]()

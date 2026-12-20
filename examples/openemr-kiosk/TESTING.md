@@ -122,6 +122,14 @@ Repeat the HTTPS test as a regular sudo-capable user on a disposable Linux guest
 
 No directory services were deployed. Live Google SSO, delegated Directory reads, offboarding during an active call and [physical iOS and Android tests using NetBird](access/README.md#mobile-connectivity) remain open. The separate Defguard experiment has not exercised dedicated token polling.
 
+## Private NetBird pilot on 2026-12-20
+
+On Linux amd64 we ran the [isolated pilot](netbird/README.md) with NetBird 0.85.2 and dashboard 2.103.1. Only the loopback HTTPS port was published. Four disposable Linux peers registered. The first TCP fixture needed stdin forwarded to the listener. After that fix, mobile to frontend on 443 and guest to broker on 8445 worked before and after denied connections to live listeners on 8444.
+
+The first private proxy check returned 502. Management could not reach its localhost issuer from its own container. Sharing the edge network namespace fixed discovery. We repeated the TCP checks and verified TLS and HTTP 302 redirects to NetBird sign-in for all four protected paths. The final inventory contained no peers, setup keys, unrevoked proxy tokens, proxy clusters or services. Setup token issuance was off. The Mac suite passed 71 tests, including eight offline checks of account settings, policy drift, private files and Google registration.
+
+These checks used synthetic services without a live backend or employee account. Google login, MFA, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
+
 ## Next tests for an employee pilot
 
 Before admitting a desktop, follow the [maintenance checks](MAINTENANCE.md#first-check-on-debian-13). A saved test image can fall behind current security updates.
