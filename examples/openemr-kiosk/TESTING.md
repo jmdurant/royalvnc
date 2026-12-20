@@ -1,6 +1,6 @@
 # OpenEMR workspace test record
 
-**2026-12-20 · Synthetic lab only.** The browser opened an assigned desktop, resumed it and cleared its profile at session end. Four guests ran side by side. The next milestone is a complete protected provider and patient visit on the local demo. No employee or patient has signed in as part of these checks.
+**2026-12-20 · Synthetic lab only.** The browser opened an assigned desktop, resumed it and cleared its profile at session end. Four guests ran side by side. Two local Chrome browsers also completed a protected media test on the demo. The next milestone is the same call through an assigned Flutter workspace. No employee or real patient signed in.
 
 ## Source revisions
 
@@ -39,8 +39,20 @@ node --check tests/media/prepare.mjs
 - **Kiosk** passed 38 tests on macOS and Debian Arm64, including the original 22 broker, assignment, EC2 stub and idle tests. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
 - **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
 - **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
-- **Practice Stack** passed 16 verdict tests with `python3 -B tests/test-jitsi-vc-verdict.py` from its root. That tests the scoring logic. A live visit has a separate procedure below.
-- **Demo availability** was intermittent. The last check on 2026-12-20 reported authenticated local demo mode and verified TLS through the OpenEMR connector. This check read no patient records and created no appointment or room. The guest browser route and Jitsi media path remain unverified.
+- **Practice Stack** passed 17 verdict tests and 9 synthetic driver tests at `e722a96be` on Alienware. From its root run `python3 -B tests/test-jitsi-vc-verdict.py` and `python3 -B tests/test-jitsi-synthetic-visit.py`. The OpenEMR tunnel at `117a4d9` confirmed authenticated demo mode, verified TLS and the shared SimClinic clock. The full offline tunnel suite passed on retry after an interrupted run under high disk load.
+
+## Direct encrypted call on 2026-12-20
+
+Two wall-dated attempts reached patient check-in without registering the provider. The second observed the provider's managed encryption readiness followed by an error. The service was checking admission on the simulated date, 2028-04-11. SimClinic `76bcb4ef` supplies one clinic instant to the scenario. Its clock and visit tests passed on macOS and Linux.
+
+The next attempt used the updated time helper and Practice Stack's synthetic visit driver with extra frame and network observations. Telesalud's service clock matched before and after the call. Chrome 159 loaded the protected API v1 and frame for both roles with verified TLS. The desktop host ran both browsers, using generated media in a disposable Telesalud room with no OpenEMR patient link. The Telesalud checkout was `a1997ca` and Jitsi Meet Web reported `1.0.9644-1`.
+
+| Peer over 16 seconds | Audio bytes received | Video bytes received | Frames decoded | Frames encoded |
+| --- | ---: | ---: | ---: | ---: |
+| Provider, moderator | 67,348 | 539,209 | 322 | 321 |
+| Patient, participant | 65,198 | 894,805 | 321 | 321 |
+
+Both peers reported E2EE enabled, P2P inactive and advancing audio and video in both directions on stable streams. JVB reported one conference with two endpoints. Both selected UDP 10000 over the host's Docker meeting bridge. This path did not exercise WireGuard. Telesalud recorded check-in and start. Both browsers hung up, the bridge released the conference, and the temporary room was removed. The driver did not request recording. This check did not run the full appointment, consent, clinical completion, notification or server recording audit workflow. Flutter, Selkies and physical devices remain separate checks.
 
 ## Fleet maintenance test on 2026-12-20
 
