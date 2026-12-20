@@ -3,12 +3,14 @@
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
-from netbird import pilot
+from netbird import check_peers, pilot
 
 
 def google_client():
@@ -111,6 +113,48 @@ class PilotTests(unittest.TestCase):
         pilot.baseline()
         self.assertFalse(self.writes)
 
+    def test_pending_user_counts_without_identifiers_and_blocks_fixtures(self):
+        self.data["/api/users"].append(
+            {"email": "pending@example.invalid", "pending_approval": True}
+        )
+        pilot.verify()
+        self.assertEqual(json.loads(self.output.getvalue())["pending_users"], 1)
+        self.assertNotIn("pending@example.invalid", self.output.getvalue())
+        with self.assertRaises(ValueError):
+            pilot.require_empty()
+        self.assertFalse(self.writes)
+
+    def test_timeout_after_container_creation_cleans_only_this_run(self):
+        def setup(path, method="GET", body=None):
+            if method == "POST":
+                return {"id": "one", "key": "fixture"}
+            return self.data.get(path, [])
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pilot, "PRIVATE", Path(tmp)),
+            patch.object(pilot, "api", side_effect=setup) as api,
+            patch.object(
+                check_peers,
+                "docker",
+                side_effect=[
+                    subprocess.TimeoutExpired("docker", 90),
+                    "created-id",
+                    "",
+                    "",
+                ],
+            ) as docker,
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
+            check_peers.run()
+        launch, inventory, remove, verify = docker.call_args_list
+        label = launch.args[launch.args.index("--label") + 1]
+        self.assertTrue(label.startswith("dod.netbird.test="))
+        self.assertEqual(inventory.args[-1], "label=" + label)
+        self.assertEqual(remove.args, ("rm", "-f", "created-id"))
+        self.assertEqual(verify, inventory)
+        api.assert_any_call("/api/setup-keys/one", "DELETE")
+
     def test_baseline_refuses_existing_network_or_active_proxy_token(self):
         for path in (
             "peers",
@@ -212,6 +256,52 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(self.writes, [(pilot.PROVIDERS, "POST")])
         for key in ("client_id", "client_secret"):
             self.assertNotIn(doc["web"][key], self.output.getvalue())
+
+    def check_google_redirect(self, host="accounts.google.com", **changes):
+        client_id = google_client()["web"]["client_id"]
+        self.data[pilot.PROVIDERS] = [
+            {"id": "g1", "type": "google", "client_id": client_id}
+        ]
+        page = b'<a href="/oauth2/auth/g1?req=fixture&amp;id=1">Google Workspace</a>'
+        params = {
+            "client_id": client_id,
+            "redirect_uri": pilot.ISSUER + "/callback",
+            "scope": "openid email profile",
+            "state": "fixture",
+            "response_type": "code",
+            **changes,
+        }
+        location = f"https://{host}/o/oauth2/v2/auth?" + urllib.parse.urlencode(
+            params, doseq=True
+        )
+        with patch.object(
+            pilot, "request_local", side_effect=[(200, page), (302, location)]
+        ) as fetch:
+            pilot.check_google()
+        self.assertEqual(fetch.call_count, 2)
+        self.assertTrue(all(call.kwargs["public"] for call in fetch.call_args_list))
+        fetch.assert_called_with(
+            "/oauth2/auth/g1?req=fixture&id=1", public=True, redirect=True
+        )
+
+    def test_google_link_stops_before_google(self):
+        self.check_google_redirect()
+        self.assertNotIn("fixture", self.output.getvalue())
+        self.assertFalse(self.writes)
+
+    def test_google_rejects_redirect_drift(self):
+        for change in (
+            {"host": "accounts.google.com.invalid"},
+            {"client_id": "different"},
+            {"redirect_uri": [pilot.ISSUER + "/callback", "https://elsewhere.invalid"]},
+            {"scope": "openid email profile extra"},
+            {"state": ""},
+            {"response_type": "token"},
+            {"client_secret": "fixture"},
+        ):
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                self.check_google_redirect(**change)
+        self.assertNotIn("fixture", self.output.getvalue())
 
     def test_private_google_file(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -9,7 +9,10 @@ import tempfile
 import time
 from pathlib import Path
 
-import pilot
+if __package__:
+    from . import pilot
+else:
+    import pilot
 
 IMAGE = "netbirdio/netbird:0.85.2@sha256:51e03e12652d24976bdb6655fc5acb9434700d8db109a54d6cdd3c7d7ae217c2"
 NETWORK = "dod-netbird-pilot_default"
@@ -25,12 +28,24 @@ def docker(*args, timeout=25):
     return result.stdout.strip()
 
 
-def start(name, keypath):
+def remove_fixtures(label):
+    # Docker can create a container before the CLI returns its ID.
+    selector = ["ps", "-aq", "--no-trunc", "--filter", "label=" + label]
+    ids = docker(*selector, timeout=60).splitlines()
+    if ids:
+        docker("rm", "-f", *ids, timeout=90)
+    if docker(*selector, timeout=60):
+        raise RuntimeError("Disposable container still present")
+
+
+def start(name, keypath, label):
     # The controller advertises localhost. Forward the unmodified TLS stream
     # from each isolated network namespace to the test ingress.
     return docker(
         "run",
         "--detach",
+        "--label",
+        label,
         "--name",
         name,
         "--hostname",
@@ -66,6 +81,7 @@ def start(name, keypath):
         IMAGE,
         "-ec",
         "nc -lk -s 127.0.0.1 -p 18445 -e /usr/bin/nc edge 18445 & exec /usr/local/bin/netbird-entrypoint.sh",
+        timeout=90,
     )
 
 
@@ -188,7 +204,7 @@ def run():
     pilot.require_empty()
     groups = {g["name"]: g["id"] for g in pilot.api("/api/groups")}
     names = {role: "dod-" + secrets.token_hex(5) + "-" + role for role in ROLES}
-    containers = []
+    label = "dod.netbird.test=" + secrets.token_hex(16)
     keys = []
     with tempfile.TemporaryDirectory(dir=pilot.PRIVATE) as tmp:
         try:
@@ -208,22 +224,21 @@ def run():
                 keys.append(key["id"])
                 keypath = Path(tmp) / role
                 keypath.write_text(key["key"])
-                containers.append(start(name, keypath))
+                start(name, keypath, label)
             addresses = connected(names)
             print("All four peers connected.")
             if sys.argv[1:] == ["--proxy"]:
                 from proxy_check import check
 
-                check(docker, names, addresses, groups, tmp)
+                check(docker, names, addresses, groups, tmp, label)
             else:
                 exercise(names, addresses)
         finally:
             errors = []
-            for cid in containers:
-                try:
-                    docker("rm", "-f", cid)
-                except RuntimeError:
-                    errors.append("container")
+            try:
+                remove_fixtures(label)
+            except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                errors.append("container")
             for peer in pilot.api("/api/peers") or []:
                 if peer["name"] in names.values():
                     try:

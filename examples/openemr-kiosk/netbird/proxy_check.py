@@ -74,7 +74,7 @@ with socket.create_connection((ip,443),timeout=6) as raw:
 """
 
 
-def check(docker, names, addresses, groups, folder):
+def check(docker, names, addresses, groups, folder, label):
     if (
         pilot.api(SERVICES)
         or any(not row["revoked"] for row in pilot.api(TOKENS) or [])
@@ -130,6 +130,8 @@ def check(docker, names, addresses, groups, folder):
                 "docker",
                 "run",
                 "--detach",
+                "--label",
+                label,
                 "--network",
                 "container:" + names["frontend"],
                 "--name",
@@ -161,7 +163,7 @@ def check(docker, names, addresses, groups, folder):
             capture_output=True,
             check=False,
             text=True,
-            timeout=20,
+            timeout=90,
         )
         if p.returncode:
             raise RuntimeError("Could not launch isolated proxy")
@@ -201,6 +203,8 @@ def check(docker, names, addresses, groups, folder):
                 result = docker(
                     "run",
                     "--rm",
+                    "--label",
+                    label,
                     "--network",
                     "container:" + names["mobile"],
                     "--security-opt=no-new-privileges",
@@ -216,6 +220,7 @@ def check(docker, names, addresses, groups, folder):
                     addresses["frontend"],
                     spec["domain"],
                     t["path"],
+                    timeout=90,
                 )
                 if not result.startswith("302 https localhost:18445 /oauth2/"):
                     print("Unexpected status", result[:3])

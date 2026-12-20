@@ -2,6 +2,7 @@
 
 import base64
 import contextlib
+import html
 import http.client
 import json
 import os
@@ -112,7 +113,9 @@ def compose(*args, bootstrap=False):
     )
 
 
-def request_local(path, method="GET", body=None, *, public=False, form=False):
+def request_local(
+    path, method="GET", body=None, *, public=False, form=False, redirect=False
+):
     context = ssl.create_default_context(cafile=str(PRIVATE / "tls.crt"))
     headers = {"Content-Type": "application/json", "Host": "localhost:18445"}
     if form:
@@ -129,6 +132,8 @@ def request_local(path, method="GET", body=None, *, public=False, form=False):
             method, path, None if body is None else encode(body), headers
         )
         result = connection.getresponse()
+        if redirect:
+            return result.status, result.getheader("Location", "")
         return result.status, result.read()
 
 
@@ -392,6 +397,9 @@ def verify():
             {
                 "policy_readback": "passed",
                 "user_approval": True,
+                "pending_users": sum(
+                    u.get("pending_approval") is True for u in api("/api/users")
+                ),
                 "google_configured": bool(providers),
                 "peers": len(api("/api/peers") or []),
                 "setup_keys": len(api("/api/setup-keys") or []),
@@ -449,6 +457,54 @@ def google():
     print("Google client ID matched. Interactive login and MFA still require testing.")
 
 
+def check_google():
+    """Check the real login route without sending a request to Google."""
+    providers = verify()
+    if not providers:
+        raise ValueError("No Google provider registered")
+    provider = providers[0]
+    query = urllib.parse.urlencode(
+        {
+            "client_id": "netbird-dashboard",
+            "redirect_uri": ORIGIN + "/nb-auth",
+            "scope": "openid profile email",
+            "response_type": "code",
+            "state": secrets.token_urlsafe(24),
+            "nonce": secrets.token_urlsafe(24),
+        }
+    )
+    status, page = request_local("/oauth2/auth?" + query, public=True)
+    path = "/oauth2/auth/" + provider["id"]
+    links = [
+        html.unescape(link)
+        for link in re.findall(r'href="([^"]+)"', page.decode())
+        if link.startswith(path + "?")
+    ]
+    if status != 200 or len(links) != 1:
+        raise ValueError("Missing or ambiguous Google login link")
+    status, target = request_local(links[0], public=True, redirect=True)
+    url = urllib.parse.urlsplit(target)
+    params = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+    if (
+        status != 302
+        or url.scheme != "https"
+        or url.netloc != "accounts.google.com"
+        or url.path != "/o/oauth2/v2/auth"
+        or url.fragment
+        or params.get("client_id") != [provider["client_id"]]
+        or params.get("redirect_uri") != [ISSUER + "/callback"]
+        or params.get("response_type") != ["code"]
+        or len(params.get("scope", [])) != 1
+        or set(params["scope"][0].split()) != {"openid", "email", "profile"}
+        or len(params.get("state", [])) != 1
+        or not params["state"][0]
+        or set(params)
+        != {"client_id", "redirect_uri", "response_type", "scope", "state"}
+    ):
+        raise ValueError("Unexpected Google authorization redirect")
+    print("PASS Google sign-in URL, client, callback and scopes. Login not attempted.")
+
+
 if __name__ == "__main__":
     os.chdir(ROOT)
     os.umask(0o077)
@@ -457,6 +513,7 @@ if __name__ == "__main__":
         "baseline": baseline,
         "verify": verify,
         "check-device": check_device,
+        "check-google": check_google,
         "google": google,
     }
     if len(sys.argv) != 2 or sys.argv[1] not in commands:

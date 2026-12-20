@@ -130,7 +130,13 @@ The first private proxy check returned 502. Management could not reach its local
 
 We also requested a NetBird device code using the public CLI client and verified the local confirmation form. The code lifetime was 300 seconds. Before approval, the token endpoint returned HTTP 400 with `authorization_pending`, no tokens and no enrolled peer. The expanded Mac suite passed 73 tests.
 
-These checks used synthetic services without a live backend or employee account. Google login, MFA, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
+The private server now has a dedicated Google OAuth web client in an existing internal Workspace project. We checked the registered client ID against the download, the login link, the redirect to Google, the exact localhost callback and the three identity scopes. No existing VPN client registration or public listener changed.
+
+A proxy rerun after provider setup timed out during Docker startup. The original cleanup missed one created container because Docker had yet to return its ID. We removed the container, changed cleanup to use unique per-run labels and allowed more time for startup. All four routes passed on retry. No test containers, peers, setup keys, active proxy tokens, proxy clusters or services remained. The Mac suite passed 77 tests.
+
+The Mac reached the issuer through a loopback SSH forward with TLS validated against the pilot certificate. Chrome used an approved exception for that self-signed localhost certificate. A Workspace user completed Google's callback and reached **Waiting for Approval**. The server recorded a regular user pending approval, with no automatic groups or enrolled peers. We signed out of NetBird and closed the tunnel. The account had two-step verification enabled. Google reused an existing session, so we saw no fresh MFA prompt.
+
+These services used synthetic targets without a live desktop backend. A fresh MFA challenge, post-approval access, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
 
 ## Next tests for an employee pilot
 
