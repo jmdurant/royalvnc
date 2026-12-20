@@ -7,7 +7,7 @@
 | Project | Revision and purpose |
 | --- | --- |
 | RoyalVNC | The version of `examples/openemr-kiosk` containing this record. Run `git log -1 --format=%H -- examples/openemr-kiosk` at the repository root before retesting. |
-| app-flutter-openemr | `codex/kiosk-wasm`, based on `a1817618`. Use `99f55616` for the login benchmark and `0f4ba649` for Build Customizer provider and patient web visits. |
+| app-flutter-openemr | `codex/kiosk-wasm`, based on `a1817618`. Use `99f55616` for the login benchmark, `0f4ba649` for the two-role visits and `480846c4` (includes `f8fb51db`) for the provider web path check. |
 | Telesalud | Early demo `a1997ca`. Policy `dd4158d` integrated at `96fc6fb`. Provider cleanup fix `b705e1f` with Practice Stack scheduler mount `abb7cc27f`. |
 | Media fixtures | [prepare.mjs](tests/media/prepare.mjs) pins lib-jitsi-meet `9419dc17` and verifies the browser fixture. The offline practice-stack verdict test ran at `f9858ab0`. |
 
@@ -137,6 +137,16 @@ A proxy rerun after provider setup timed out during Docker startup. The original
 The Mac reached the issuer through a loopback SSH forward with TLS validated against the pilot certificate. Chrome used an approved exception for that self-signed localhost certificate. A Workspace user completed Google's callback and reached **Waiting for Approval**. The server recorded a regular user pending approval, with no automatic groups or enrolled peers. We signed out of NetBird and closed the tunnel. The account had two-step verification enabled. Google reused an existing session, so we saw no fresh MFA prompt.
 
 These services used synthetic targets without a live desktop backend. A fresh MFA challenge, post-approval access, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
+
+## Provider web path check on 2026-12-20
+
+The Mac built **Developmental On Demand App Provider** with Flutter 3.50.3 using the Customizer release wrapper and an explicitly selected project. We copied only selected nonsecret identity, artwork and site settings into a disposable export. The project used site `default`, test client `demo-provider`, an intentionally unreachable OpenEMR URL `https://clinic.invalid/openemr` and a separate test web path `/staff/`. These paths exercise two different prefixes. They are not deployment settings. The local primary checkout has Google enabled, but the ignored deployment file was absent from the Wasm worktree.
+
+1. The release manifest, package, public client ID and web configuration matched the selected build. Chrome on macOS loaded Wasm and skwasm. With outbound requests blocked we observed one availability request to `/openemr/oauth2/default/workspace-google/status` carrying the expected client ID and `/staff/oauth-callback.html` redirect. The Google plugin attempted its external script. We observed zero Firebase script requests.
+2. We [staged the exact output](README.md#stage-a-provider-build-from-build-customizer) into a temporary directory in the local Debian arm64 Lima guest. Under Xvfb at 1280×720, Chromium 156 loaded `/staff/main.dart.js`, Chromium CanvasKit and the packaged configuration from the loopback server. The callback file returned 200 and matched the release byte for byte. There were no local 404s. The provider sign-in page showed ordinary OpenEMR login with no Google option while discovery was unavailable. No credentials were submitted. We removed the temporary files, verified the installed benchmark entry page hash was unchanged and stopped the VM. The saved image was not rebuilt.
+3. Local suites passed 81 kiosk checks on Python 3.13, 384 Customizer checks (5 skipped), 49 Flutter checks, 27 Chrome checks across three client configurations and 151 OAuth session checks (1 skipped). The build wrapper passed five checks with PowerShell skipped. The experimental server patch applied and reversed cleanly against the relevant upstream files at `cd29625c2d7140a6c722d5f7e950b1b5c98db302`. PHP syntax checks and 67 offline policy and template checks passed. No server was patched.
+
+**What remains.** Stock OpenEMR [rejects public dynamic registration for user scopes](https://github.com/openemr/openemr/blob/cd29625c2d7140a6c722d5f7e950b1b5c98db302/src/RestControllers/AuthorizationController.php#L350-L357). Confirm a supported staff web client and exact redirect before live testing. The earlier NetBird login ran outside the guest. Repeat in guest Chromium with a synthetic provider and a denied user, then check MFA, consent, callback handling, authorized API access, logout and revocation. This run provides no evidence of automatic sign-in from NetBird.
 
 ## Next tests for an employee pilot
 

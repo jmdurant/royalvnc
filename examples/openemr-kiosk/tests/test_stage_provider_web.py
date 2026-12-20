@@ -1,0 +1,71 @@
+import json
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+
+
+stage = runpy.run_path(str(Path(__file__).resolve().parents[1] / "stage-provider-web"))["stage"]
+
+
+class ProviderOutput(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "build-batches/run-test/provider"
+        self.output = self.root / "dod-web"
+        self.package = "example.provider"
+        self.server = "https://clinic.invalid/openemr"
+        self.client = "provider-web"
+        self.settings = dict(
+            IS_PATIENT_APP=False, PACKAGE_NAME=self.package, OPENEMR_URL=self.server,
+            OAUTH_CLIENT_ID=self.client, OAUTH_CLIENT_SECRET="", ALLOW_URL_MODIFICATION=False,
+            ALLOW_GOOGLE_SIGNIN=True, WEB_BASE_PATH="/team/staff/",
+        )
+        for name in ("oauth-callback.html", "flutter_bootstrap.js", "main.dart.js",
+                     "main.dart.wasm", "canvaskit/skwasm.wasm", "canvaskit/chromium/canvaskit.wasm"):
+            file = self.source / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture")
+        (self.source / "assets/assets").mkdir(parents=True)
+
+    def run_stage(self, mount="/team/staff/", **overrides):
+        (self.source / "assets/assets/config.json").write_text(json.dumps(self.settings | overrides))
+        (self.source / "index.html").write_text(f'<base href="{mount}">')
+        return stage(self.source, self.output, self.package, self.server, self.client)
+
+    def test_selected_entry_with_nested_mount(self):
+        self.assertEqual(self.run_stage(), "http://127.0.0.1:8765/team/staff/")
+        self.assertTrue((self.output / "team/staff/oauth-callback.html").is_file())
+        self.assertFalse((self.output / "index.html").exists())
+        with self.assertRaises(ValueError):
+            self.run_stage()
+
+    def test_root_mount(self):
+        self.assertEqual(self.run_stage("/", WEB_BASE_PATH="/"), "http://127.0.0.1:8765/")
+        self.assertTrue((self.output / "index.html").is_file())
+
+    def test_rejects_another_build_or_unsafe_path(self):
+        for key, value in dict(
+            IS_PATIENT_APP=True, PACKAGE_NAME="other.provider", ALLOW_URL_MODIFICATION=True,
+            OPENEMR_URL="https://other.invalid", OAUTH_CLIENT_ID="native", OAUTH_CLIENT_SECRET="unexpected",
+            ALLOW_GOOGLE_SIGNIN=False, WEB_BASE_PATH="/another/",
+        ).items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.run_stage(**{key: value})
+        for path in ("/../", "/%2e%2e/", "//", "/staff", "/?a/"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.run_stage(path, WEB_BASE_PATH=path)
+        self.assertFalse(self.output.exists())
+
+    def test_refuses_links_and_incomplete_output(self):
+        link = self.source / "link"
+        link.symlink_to(self.root)
+        with self.assertRaises(ValueError):
+            self.run_stage()
+        link.unlink()
+        (self.source / "oauth-callback.html").unlink()
+        with self.assertRaises(ValueError):
+            self.run_stage()
+        self.assertFalse(self.output.exists())

@@ -88,6 +88,22 @@ The script exports that commit, sets the backend to `https://clinic.invalid`, di
 
 Do not enter credentials. The Flutter renderer assets are local, but the Google Sign-In plugin still requests `accounts.google.com/gsi/client` even with the button disabled. Copy the output and this example into a fresh Debian 13 VM. Keep the VM free of shared host folders and automatic port forwards.
 
+## Stage a provider build from Build Customizer
+
+To check a provider release instead of the pinned benchmark, follow `docs/oauth-web-pkce.md` in the [Flutter revision used for the guest test](TESTING.md#provider-web-path-check-on-2026-12-20). Select the web provider profile `ci/profiles/provider-workspace-web.json`. Confirm that the selected project's local deployment settings supply the intended package, artwork, OpenEMR URL and provider web path. Check the public web client independently.
+
+Pass the exact release directory to `stage-provider-web`. A single build uses `<project>/build/web` until the next web build overwrites it. For a batch, check the run's `results.json` and select the successful `<project>/build-batches/run-…/<provider-entry-id>/` directory. Never package the parent batch or choose the newest folder automatically.
+
+This example uses the isolated test values. Run it on the build machine with a fresh output directory.
+
+```sh
+./stage-provider-web "$project/build/web" /tmp/dod-web \
+  --package com.developmentalondemand.openemr.provider \
+  --server https://clinic.invalid/openemr --client demo-provider
+```
+
+The script checks the release metadata, both renderers and callback file. It compares `WEB_BASE_PATH` with Flutter's HTML base and copies the contents under the matching directory. For example, `/staff/` puts the entry page in `/tmp/dod-web/staff/index.html` and prints `DOD_URL=http://127.0.0.1:8765/staff/`. Copy the **whole** output into a fresh guest as below. Set the printed value in `/etc/dod-kiosk/config` after installation and before service startup. A root build still uses `/`. The OpenEMR installation prefix is independent. The script checks a trusted build for mix-ups and does not authenticate the server or register clients.
+
 ## Start in the guest
 
 Run these commands in the copied example directory. Assume the lab output is in `/tmp/dod-web` in the guest. For the hosted demo, skip both `/srv/dod-web` commands. After `sudo ./install` and before starting the service, set `DOD_URL` in `/etc/dod-kiosk/config` to the HTTPS **provider Flutter front end** configured for the demo backend. Do not put a visit link, token or patient identifier in this setting.

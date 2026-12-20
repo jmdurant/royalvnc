@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Lay out a selected Build Customizer provider release for the loopback lab."""
+
+import argparse
+import json
+import re
+import shutil
+from html.parser import HTMLParser
+from pathlib import Path
+from urllib.parse import urlsplit
+
+
+class BasePath(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "base":
+            self.paths.append(dict(attrs).get("href"))
+
+
+def stage(source, destination, package, server, client):
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError("Select one web output directory")
+    source = source.resolve()
+    if destination.exists() or destination.is_symlink() or source in destination.resolve().parents:
+        raise ValueError("Use a new destination outside the build")
+    if any(p.is_symlink() or not (p.is_file() or p.is_dir()) for p in source.rglob("*")):
+        raise ValueError("Expected regular web files without symlinks")
+    config = json.loads((source / "assets/assets/config.json").read_text())
+    url = urlsplit(server)
+    if (url.scheme != "https" or not url.hostname or url.username is not None
+            or url.query or url.fragment or not client.strip() or not package.strip()):
+        raise ValueError("Supply the HTTPS OpenEMR installation URL, package and public web client ID")
+    if (config.get("IS_PATIENT_APP") is not False or config.get("PACKAGE_NAME") != package
+            or config.get("ALLOW_URL_MODIFICATION") is not False
+            or config.get("OPENEMR_URL") != server or config.get("OAUTH_CLIENT_ID") != client
+            or config.get("OAUTH_CLIENT_SECRET") != "" or config.get("ALLOW_GOOGLE_SIGNIN") is not True):
+        raise ValueError("Expected the selected locked provider Workspace build and public web client")
+    mount = config.get("WEB_BASE_PATH")
+    if not isinstance(mount, str) or not re.fullmatch(r"/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*", mount):
+        raise ValueError("Missing or invalid Customizer web path")
+    page = BasePath()
+    page.feed((source / "index.html").read_text())
+    if page.paths != [mount]:
+        raise ValueError("Flutter base href disagrees with the selected build")
+    for name in ("oauth-callback.html", "flutter_bootstrap.js", "main.dart.js",
+                 "main.dart.wasm", "canvaskit/skwasm.wasm", "canvaskit/chromium/canvaskit.wasm"):
+        file = source / name
+        if not file.is_file() or file.stat().st_size == 0:
+            raise ValueError(f"Incomplete release, missing {name}")
+    destination.mkdir()
+    try:
+        shutil.copytree(source, destination / mount.strip("/"), dirs_exist_ok=True)
+    except BaseException:
+        shutil.rmtree(destination)
+        raise
+    return "http://127.0.0.1:8765" + mount
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--server", required=True)
+    parser.add_argument("--client", required=True, help="Public OpenEMR provider web client ID")
+    args = parser.parse_args()
+    try:
+        print("DOD_URL=" + stage(**vars(args)))
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
