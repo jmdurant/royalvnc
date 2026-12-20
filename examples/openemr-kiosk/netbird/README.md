@@ -26,6 +26,7 @@ Caddy and management share the edge network namespace so that the embedded ident
 ## Verify sign-in and isolation
 
 ```sh
+python3 -B pilot.py check-device
 python3 -Bu check_peers.py
 python3 -Bu check_peers.py --proxy
 python3 -B pilot.py verify
@@ -38,7 +39,9 @@ The baseline removes the factory all-to-all policy. It requires manual user appr
 | DOD mobile | DOD frontend | 443 | 8444 |
 | DOD guests | DOD broker | 8445 | 8444 |
 
-The first check starts four NetBird clients with single-use enrollment keys. It verifies each destination listener locally, then tests the allowed port before and after the blocked connection attempt. The second check creates a temporary NetBird reverse proxy bound to the frontend's tunnel address and two services under a reserved test domain. It checks the assigned SSO groups, TLS settings and sign-in redirects from the mobile peer for the workspace root and the desktop's /workspace, /open and / paths. Service authorization uses DOD users and DOD desk 01. See [browser routing](../proxmox/workspace.md#set-up-the-two-netbird-services).
+The device check requests one short-lived code through the public CLI client, verifies the confirmation form and polls the token endpoint once. Expect `authorization_pending` with no tokens or peers. Leave the code unapproved. It expires within five minutes. The check never displays a code.
+
+The TCP check starts four NetBird clients with single-use enrollment keys. It verifies each destination listener locally, then tests the allowed port before and after the blocked connection attempt. The proxy check creates a temporary NetBird reverse proxy bound to the frontend's tunnel address and two services under a reserved test domain. It checks the assigned SSO groups, TLS settings and sign-in redirects from the mobile peer for the workspace root and the desktop's /workspace, /open and / paths. Service authorization uses DOD users and DOD desk 01. See [browser routing](../proxmox/workspace.md#set-up-the-two-netbird-services).
 
 On completion, verify zero peers, setup keys, unrevoked proxy tokens, proxy clusters and services. NetBird retains revoked token records. If interrupted, inspect the pilot dashboard and Docker for leftover test objects before retrying. The harness refuses to enroll peers in an occupied pilot. An HTTP redirect proves the sign-in gate responds. It does not exercise a user session, a live desktop backend, WebSocket traffic or a physical phone.
 

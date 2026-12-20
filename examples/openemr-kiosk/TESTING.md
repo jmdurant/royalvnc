@@ -128,6 +128,8 @@ On Linux amd64 we ran the [isolated pilot](netbird/README.md) with NetBird 0.85.
 
 The first private proxy check returned 502. Management could not reach its localhost issuer from its own container. Sharing the edge network namespace fixed discovery. We repeated the TCP checks and verified TLS and HTTP 302 redirects to NetBird sign-in for all four protected paths. The final inventory contained no peers, setup keys, unrevoked proxy tokens, proxy clusters or services. Setup token issuance was off. The Mac suite passed 71 tests, including eight offline checks of account settings, policy drift, private files and Google registration.
 
+We also requested a NetBird device code using the public CLI client and verified the local confirmation form. The code lifetime was 300 seconds. Before approval, the token endpoint returned HTTP 400 with `authorization_pending`, no tokens and no enrolled peer. The expanded Mac suite passed 73 tests.
+
 These checks used synthetic services without a live backend or employee account. Google login, MFA, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
 
 ## Next tests for an employee pilot

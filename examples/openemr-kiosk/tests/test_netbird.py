@@ -50,7 +50,7 @@ class PilotTests(unittest.TestCase):
             self.data["/api/policies"].append(policy)
         self.writes = []
 
-        def call(path, method="GET", body=None):
+        def call(path, method="GET", body=None, *, public=False):
             if method == "GET":
                 return self.data.get(path, [])
             self.writes.append((path, method))
@@ -64,6 +64,48 @@ class PilotTests(unittest.TestCase):
         self.enterContext(patch.object(pilot, "api", side_effect=call))
         self.enterContext(patch.object(pilot, "ready"))
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def device_responses(self, status=400, **token):
+        self.data["/oauth2/.well-known/openid-configuration"] = {
+            "device_authorization_endpoint": pilot.ISSUER + "/device/code",
+            "token_endpoint": pilot.ISSUER + "/token",
+        }
+        return [
+            (
+                200,
+                json.dumps(
+                    {
+                        "verification_uri": pilot.ISSUER + "/device",
+                        "user_code": "user-fixture",
+                        "device_code": "device-fixture",
+                        "expires_in": 300,
+                    }
+                ).encode(),
+            ),
+            (200, b"<form><input name='user_code'></form>"),
+            (status, json.dumps(token).encode()),
+        ]
+
+    def test_device_pending_without_admin_token_or_code_output(self):
+        responses = self.device_responses(error="authorization_pending")
+        with patch.object(pilot, "request_local", side_effect=responses) as request:
+            pilot.check_device()
+        self.assertEqual(request.call_count, 3)
+        self.assertTrue(all(call.kwargs["public"] for call in request.call_args_list))
+        self.assertNotIn("fixture", self.output.getvalue())
+
+    def test_device_rejects_surprising_token_response(self):
+        for response in (
+            self.device_responses(200, access_token="fixture"),
+            self.device_responses(error="invalid_request"),
+            self.device_responses(error="authorization_pending", id_token="fixture"),
+        ):
+            with (
+                patch.object(pilot, "request_local", side_effect=response),
+                self.assertRaises(RuntimeError),
+            ):
+                pilot.check_device()
+        self.assertNotIn("fixture", self.output.getvalue())
 
     def test_baseline_is_idempotent(self):
         pilot.baseline()

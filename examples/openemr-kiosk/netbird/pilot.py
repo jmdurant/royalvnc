@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -111,9 +112,11 @@ def compose(*args, bootstrap=False):
     )
 
 
-def api(path, method="GET", body=None, *, public=False):
+def request_local(path, method="GET", body=None, *, public=False, form=False):
     context = ssl.create_default_context(cafile=str(PRIVATE / "tls.crt"))
     headers = {"Content-Type": "application/json", "Host": "localhost:18445"}
+    if form:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
     if not public:
         headers["Authorization"] = (
             "Token " + check_private(PRIVATE / "pat.json")["token"]
@@ -121,16 +124,73 @@ def api(path, method="GET", body=None, *, public=False):
     with contextlib.closing(
         http.client.HTTPSConnection("localhost", 18445, timeout=10, context=context)
     ) as connection:
+        encode = urllib.parse.urlencode if form else json.dumps
         connection.request(
-            method, path, None if body is None else json.dumps(body), headers
+            method, path, None if body is None else encode(body), headers
         )
         result = connection.getresponse()
-        if result.status not in (200, 201, 204):
-            raise RuntimeError(
-                f"{method} {path.split('/')[2]} returned HTTP {result.status}"
-            )
-        data = result.read()
-        return json.loads(data) if data else None
+        return result.status, result.read()
+
+
+def api(path, method="GET", body=None, *, public=False):
+    status, data = request_local(path, method, body, public=public)
+    if status not in (200, 201, 204):
+        raise RuntimeError(f"{method} {path.split('/')[2]} returned HTTP {status}")
+    return json.loads(data) if data else None
+
+
+def check_device():
+    """Issue a short-lived device code without ever approving or printing it."""
+    verify()
+    require_empty()
+    doc = api("/oauth2/.well-known/openid-configuration", public=True)
+    if (
+        doc.get("device_authorization_endpoint") != ISSUER + "/device/code"
+        or doc.get("token_endpoint") != ISSUER + "/token"
+    ):
+        raise ValueError("Unexpected device flow endpoints")
+    status, data = request_local(
+        "/oauth2/device/code",
+        "POST",
+        {"client_id": "netbird-cli", "scope": "openid profile email"},
+        public=True,
+        form=True,
+    )
+    if status != 200:
+        raise RuntimeError(f"Device authorization returned HTTP {status}")
+    device = json.loads(data)
+    if (
+        device.get("verification_uri") != ISSUER + "/device"
+        or not device.get("device_code")
+        or not device.get("user_code")
+        or not 0 < device["expires_in"] <= 300
+    ):
+        raise ValueError("Unexpected device authorization response")
+    status, page = request_local("/oauth2/device", public=True)
+    if status != 200 or b"<form" not in page or b"user_code" not in page:
+        raise RuntimeError("Missing device confirmation form")
+    status, data = request_local(
+        "/oauth2/token",
+        "POST",
+        {
+            "client_id": "netbird-cli",
+            "device_code": device["device_code"],
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+        },
+        public=True,
+        form=True,
+    )
+    if status != 400:
+        raise RuntimeError("Expected pending device authorization")
+    result = json.loads(data)
+    if result.get("error") != "authorization_pending" or any(
+        field in result for field in ("access_token", "refresh_token", "id_token")
+    ):
+        raise RuntimeError("Unexpected pre-approval token response")
+    require_empty()
+    print(
+        "PASS device form available, token withheld pending sign-in, pilot still empty."
+    )
 
 
 def ready():
@@ -396,6 +456,7 @@ if __name__ == "__main__":
         "bootstrap": bootstrap,
         "baseline": baseline,
         "verify": verify,
+        "check-device": check_device,
         "google": google,
     }
     if len(sys.argv) != 2 or sys.argv[1] not in commands:
