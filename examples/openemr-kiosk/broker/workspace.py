@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from threading import Lock
 
+from access import policy
 from ec2.desktop import EC2
 from maintenance.identity import asset
 from proxmox.desktop import Proxmox
@@ -15,7 +16,17 @@ from .assignment import VPN, directory, hostname
 
 
 class Workspace:
-    def __init__(self, entry, proxy, desks, providers, holds=None, assignments=None):
+    def __init__(
+        self,
+        entry,
+        proxy,
+        desks,
+        providers,
+        holds=None,
+        assignments=None,
+        *,
+        protected=False,
+    ):
         self.entry = hostname(entry)
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
@@ -24,6 +35,15 @@ class Workspace:
         self.providers = providers
         self.holds = holds
         self.assignments = assignments
+        self.protected = protected
+        self.guests = {asset(d): d for d in desks.values()}
+        proxies = {self.proxy, *(d.proxy for d in desks.values())}
+        if protected and (
+            assignments is None or any(d.peer in proxies for d in desks.values())
+        ):
+            raise ValueError(
+                "Require live assignments and separate guest and proxy addresses"
+            )
         self.locks = {email: Lock() for email in desks}
         self.page = (
             Path(__file__).resolve().parents[1] / "launcher/launch.html"
@@ -58,15 +78,29 @@ class Workspace:
             )
             return [body]
 
-        desk = self.desks.get(env.get("HTTP_X_NETBIRD_USER"))
-        entry = env.get("HTTP_HOST") == self.entry
-        if (
-            not desk
-            or env.get("REMOTE_ADDR") != (self.proxy if entry else desk.proxy)
-            or (not entry and env.get("HTTP_HOST") != desk.host)
-        ):
-            return reply("403 Forbidden", b"No desktop assigned to this account.")
         path = env["PATH_INFO"]
+        if path == "/guest-access":
+            # Direct requests on the management tunnel only. No identity headers
+            # or user-selected account, and no ability to wake a VM.
+            desk = self.guests.get(env.get("HTTP_X_DOD_ASSET"))
+            if (
+                not self.protected
+                or not desk
+                or env["REQUEST_METHOD"] != "POST"
+                or env.get("REMOTE_ADDR") != desk.peer
+                or "HTTP_X_NETBIRD_USER" in env
+                or "HTTP_ORIGIN" in env
+            ):
+                return reply("403 Forbidden")
+        else:
+            desk = self.desks.get(env.get("HTTP_X_NETBIRD_USER"))
+            entry = env.get("HTTP_HOST") == self.entry
+            if (
+                not desk
+                or env.get("REMOTE_ADDR") != (self.proxy if entry else desk.proxy)
+                or (not entry and env.get("HTTP_HOST") != desk.host)
+            ):
+                return reply("403 Forbidden", b"No desktop assigned to this account.")
         if self.assignments is not None:
             # Never route to a removed or replaced assignment while waiting for
             # a broker reload. A maintenance drain still permits existing calls.
@@ -76,6 +110,10 @@ class Workspace:
                 return reply("503 Service Unavailable")
             if current != desk:
                 return reply("403 Forbidden")
+        if self.protected and not policy.allowed(asset(desk)):
+            return reply("403 Forbidden")
+        if path == "/guest-access":
+            return reply("204 No Content")
         if env["REQUEST_METHOD"] == "GET" and path == "/":
             if entry:
                 return reply(
@@ -124,6 +162,9 @@ def create():
         providers["proxmox"] = Proxmox.configured()
     if "ec2" in kinds:
         providers["ec2"] = EC2.configured(desks.values())
+    mode = os.environ.get("DOD_ACCESS", "lab")
+    if mode not in ("lab", "directory"):
+        raise ValueError("Unknown desktop access policy")
     app = Workspace(
         entry,
         os.environ["DOD_ENTRY_PROXY"],
@@ -131,6 +172,7 @@ def create():
         providers,
         Path(os.environ["DOD_ASSIGNMENTS"]).parent / "maintenance",
         Path(os.environ["DOD_ASSIGNMENTS"]),
+        protected=mode == "directory",
     )
     # The private receipt disappears when systemd stops this invocation.
     if os.environ.get("RUNTIME_DIRECTORY") and os.environ.get("INVOCATION_ID"):

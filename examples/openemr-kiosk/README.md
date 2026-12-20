@@ -16,6 +16,8 @@ For a single bookmark that opens each tester's assigned desktop, [prepare a Prox
 | `DOD_MEDIA=1` | VNC plus a browser tab for camera and audio. |
 | `DOD_MEDIA=browser` | [Open the assigned desktop after NetBird sign-in](launcher/README.md) or [grant access manually](browser.md). Selkies carries screen, input and media in one browser tab. No VNC listener. |
 
+The [optional Google Workspace checks](access/README.md) can withdraw access from a running desktop. Defguard can provide mobile VPN access independently. Selected test desktops can also require a Defguard EHR role. See the [phone test plan](access/README.md#mobile-connectivity).
+
 ## Desktop providers
 
 The [shared broker](ec2/README.md) can wake preassigned Proxmox and AWS Graviton desktops from the same sign-in page. Existing Proxmox commands still work. You can run the broker tests without AWS credentials. An administrator provisions and assigns each VM ahead of time. VMs stay on by default. For dedicated guests with working wake-up, administrators can [enable idle shutdown](launcher/README.md#optional-idle-shutdown).

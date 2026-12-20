@@ -91,6 +91,32 @@ class LauncherTests(unittest.TestCase):
             204,
         )
 
+    def test_directory_denial_stops_desktop_even_without_browser(self):
+        with patch.object(self.app, "ACCESS", return_value=False):
+            self.app.enforce()
+            self.control.assert_called_once_with("stop")
+            self.control.reset_mock()
+            for path in ["/ready", "/begin"]:
+                self.assertEqual(request(self.app.application, LOCAL, path)[0], 403)
+            self.control.assert_not_called()
+            self.assertEqual(self.status()[0], 403)
+            self.control.assert_called_once_with("stop")
+            self.assertEqual(
+                request(
+                    self.app.application, LOCAL, "/end", HTTP_X_DOD_SESSION="visit"
+                )[0],
+                204,
+            )
+
+    def test_revocation_during_startup_never_releases_grant(self):
+        with (
+            patch.object(self.app, "ACCESS", side_effect=[True, False]),
+            patch.object(self.app, "interface_address", return_value="127.0.0.1"),
+            patch.object(self.app.socket, "create_connection"),
+        ):
+            self.assertEqual(request(self.app.application, LOCAL, "/begin")[0], 403)
+            self.control.assert_called_once_with("stop")
+
     def test_invalid_grants_and_missing_lease_stop_without_requests(self):
         for table in [
             "{",

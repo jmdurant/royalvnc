@@ -28,7 +28,7 @@ These commits live in separate repositories. Check each revision locally with `g
 
 ## Repeat the local checks
 
-From `examples/openemr-kiosk`, with Python 3.13 and boto3, run the following without provisioning any machines.
+From `examples/openemr-kiosk`, with Python 3.13, boto3, google-auth and requests, run the following without provisioning any machines.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
@@ -36,7 +36,7 @@ node --check tests/startup.cjs
 node --check tests/media/prepare.mjs
 ```
 
-- **Kiosk** passed 48 tests on macOS and Debian Arm64 including renewal, revocation, device monitoring, broker reassignment, EC2 stubs and idle shutdown. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
+- **Kiosk** passed 48 tests on macOS and Debian Arm64 including renewal, revocation, device monitoring, broker reassignment, EC2 stubs and idle shutdown. For the expanded suite including [account checks](#desktop-account-checks-on-2026-12-20), run `uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests python -B -m unittest discover -s tests`.
 - **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
 - **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
 - **Practice Stack** passed 17 verdict tests and 9 synthetic driver tests at `e722a96be` on Alienware. From its root run `python3 -B tests/test-jitsi-vc-verdict.py` and `python3 -B tests/test-jitsi-synthetic-visit.py`. The OpenEMR tunnel at `117a4d9` confirmed authenticated demo mode, verified TLS and the shared SimClinic clock. The full offline tunnel suite passed on retry after an interrupted run under high disk load.
@@ -107,6 +107,21 @@ We ran the [controller](maintenance/README.md) in a disposable Debian 13 arm64 L
 
 Repeat with the controller's install and scan procedure. Compare a pre-update inventory with the same isolated guest after the distribution upgrade and reboot. Verify the actual running kernel separately from other installed versions. Run the offline tests before trying a second enrolled guest. The switch and rollback tests used temporary assignment files and mocked guest/provider outcomes. A complete replacement with two real peers, a NetBird route change, active media and operator alerts remains outstanding.
 
+## Desktop account checks on 2026-12-20
+
+The [directory pilot](access/README.md) uses Google independently. Defguard can provide a phone's VPN connection or an extra EHR role check on selected assignments. These are separate choices.
+
+| Check | Observed result and limits |
+| --- | --- |
+| Alienware practice-stack | The earlier verifier expected the old location MFA field. At `0b07c3da9` on `codex/dod-defguard-oidc`, 38 practice tests passed. Read-only verification of Core 2.2.1 found a Google provider, an external OIDC MFA flow, automatic account creation and sync off and the three expected relay access rules. The role check accepted the intended pilot account and rejected incorrect ID or email. The pilot's VPN endpoint is loopback only. |
+| Workspace credentials | OpenEMR's demo had the provider sync module and a Google service account. Its delegated Workspace subject was empty. We did not use the OpenEMR or Defguard credentials for desktop authentication or change any accounts. |
+| Mac | 63 offline tests passed. Synthetic Directory and role responses covered account suspension, changed identity, MFA settings, removed membership and failure of the optional reader during mixed use. Guest tests covered denial during startup, renewal and background monitoring. |
+| Debian 13 Arm64 | 12 access tests passed. The optional Google library test skipped on this guest and passed on Mac. Both service and timer pairs passed systemd verification. Temporary network-isolated services with dummy credentials and distinct Linux users each saw only their own credentials. A third user could read both decisions and could not write them. A real Gunicorn HTTPS broker and guest client passed with Google-only and combined fixture decisions, including withdrawal, missing roles, expiry, reinstatement, wrong CA, removed assignment and stopped broker. |
+
+Repeat the HTTPS test as a regular sudo-capable user on a disposable Linux guest with Python, Gunicorn, OpenSSL, iproute2 and util-linux. Run `./tests/check-access` from this folder. The harness uses a private network namespace and temporary certificates. It exercises the broker path without contacting any provider or using a VPN. Run `systemd-analyze verify access/dod-{access,defguard}.{service,timer}` in Bash to check the units.
+
+No directory services were deployed. Live Google SSO, delegated Directory reads, dedicated Defguard token polling, offboarding during an active call and [physical iOS and Android tests](access/README.md#mobile-connectivity) remain open.
+
 ## Next tests for an employee pilot
 
 Before admitting a desktop, follow the [maintenance checks](MAINTENANCE.md#first-check-on-debian-13). A saved test image can fall behind current security updates.
@@ -114,7 +129,7 @@ Before admitting a desktop, follow the [maintenance checks](MAINTENANCE.md#first
 1. **Verify the demo route.** Use the Alienware local demo and synthetic accounts. No staging environment is required. Confirm access from the guest and patient browser to the app, API, visit site, protected Jitsi assets and bridge. An API status check alone cannot establish this. Do not use real patient data.
 2. **Build both roles through the Customizer.** Follow [visit prerequisites](README.md#before-testing-a-visit). Inspect the generated deployment URL, role, public web client ID and exact approved HTTPS origins. For Docker, explicitly supply the origins build argument and verify the resulting site. Check the final visit response policy after the proxy. Stop on a certificate error, missing policy or unexpected stock client.
 3. **Compare direct and remote calls.** Follow the [two-person demo procedure](tests/media/README.md#two-person-visit-on-the-local-demo) with fresh appointments. Require the correct roles, E2EE on both ends, an active Jitsi Videobridge connection with P2P off, increasing counters on the same streams and two-way audible and visible media. Repeat through Selkies using viewer inputs. Check mute, hang-up, **End session** and actual device indicators. A synthetic loopback pass cannot substitute for this visit.
-4. **Test access and offboarding.** Exercise real Google Workspace MFA with designated allowed and denied test users, separate assignments and cross-user denial. Revoke access mid-call and confirm the stream, old grants and reconnect all stop. The tested guest marker needs integration with account changes and verification through the real proxy. Check downloads, clipboard, printing, navigation and session cleanup before introducing sensitive data. See [pilot considerations](browser.md#before-a-user-pilot).
+4. **Test access and offboarding.** Exercise real Google Workspace MFA with designated allowed and denied test users, separate assignments and cross-user denial. Revoke access mid-call and confirm the stream, old grants and reconnect all stop. Repeat the [directory checks](access/README.md#failure-and-revocation-checks) through the real proxy and verify the emergency guest marker independently. Check downloads, clipboard, printing, navigation and session cleanup before introducing sensitive data. See [pilot considerations](browser.md#before-a-user-pilot).
 5. **Test the intended host and network.** Repeat cold starts and resumes through a usable login and input, including blank-page recovery. Run sustained concurrent calls with physical cameras, microphones and speakers over a representative remote link. Record whole-host CPU and memory, latency, dropouts and device release. Try guest power-off and wake. Leave EC2 capacity and cost unestimated until a [separate cloud trial](ec2/README.md#next-measurements).
 
 For each run record date, source and bundle revisions, host, browser, renderer, concurrent users, duration and whether devices and identities were synthetic. Report attempts, failures and timeouts as well as passes. Include aggregate timings, media counter deltas, role and encryption checks, cleanup and the next action. Keep room links, tokens, personal identifiers, clinical content and raw logs out of Git.

@@ -36,7 +36,8 @@ chown root:dod-workspace "${readable[@]}"
 chmod 640 "${readable[@]}"
 
 dest=/opt/dod-workspace
-install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher,maintenance}
+install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher,maintenance,access}
+install -m 644 access/{__init__,policy}.py "$dest/access/"
 install -m 644 maintenance/{__init__,identity}.py "$dest/maintenance/"
 install -m 644 endpoint.py "$dest/"
 install -m 644 launcher/launch.html "$dest/launcher/"

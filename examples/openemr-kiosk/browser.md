@@ -76,6 +76,8 @@ In the [local media probe](tests/media/README.md), the viewer camera and microph
 
 ## Before a user pilot
 
+For managed desktops, see [Google account checks and the mobile VPN test plan](access/README.md). Use separate test accounts. Manual grants do not check account status.
+
 - **Network exposure.** A standard NetBird reverse proxy can publish an internet-facing address. Our experiment stayed on an isolated network. [NetBird-Only Access](https://docs.netbird.io/manage/reverse-proxy/authentication) requires a connected peer and excludes service SSO on that same endpoint. Keep both the TLS-terminating proxy and VM inside the trusted environment. Jitsi E2EE does not protect media from these systems.
 - **Identity.** Configure [Google Workspace SSO](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace), enforce MFA in Workspace and test group enforcement with allowed and denied accounts. Standard Google OIDC omits group membership. Configure group sync or use explicit NetBird assignments.
 - **Session lifecycle.** The [launcher](launcher/README.md) checks one assigned user, provisions a grant and terminates the kiosk on expiry or explicit shutdown. Test the guest revocation marker during a call and verify how quickly the identity provider and proxy propagate account changes. Closing a tab can stop the managed kiosk after the grace period. Powering down the VM is a separate option.

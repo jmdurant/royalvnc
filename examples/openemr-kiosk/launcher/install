@@ -14,7 +14,7 @@ if ! id dod-launch &>/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --no-create-home \
         --shell /usr/sbin/nologin dod-launch
 fi
-install -m 644 launcher.py idle.py capture.py launch.html /usr/local/lib/dod-kiosk/
+install -m 644 launcher.py idle.py capture.py access_check.py launch.html /usr/local/lib/dod-kiosk/
 install -m 755 ../start /usr/local/lib/dod-kiosk/
 install -m 644 ../maintenance/guest.py /usr/local/lib/dod-kiosk/
 install -m 755 serve-launcher /usr/local/lib/dod-kiosk/

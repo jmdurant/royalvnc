@@ -1,0 +1,69 @@
+#!/bin/bash
+# Opt in on an idle pilot. Never install the directory credentials on a guest.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ $EUID == 0 ]] || exit 1
+private_files() {
+    for file; do
+        [[ -s "$file" && -f "$file" && ! -L "$file" && $(stat -c '%u:%a' "$file") == 0:600 ]] || {
+            echo "Expected private root-owned file with mode 0600 at $file" >&2
+            exit 1
+        }
+    done
+}
+service_user() {
+    if ! id "$1" &>/dev/null; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"
+    fi
+}
+case "${1:-}" in
+    manager)
+        [[ $# == 1 ]] || { echo "Usage: access/install manager" >&2; exit 1; }
+        /usr/bin/python3 -c 'from google.auth.transport.requests import Request; from google.oauth2 import service_account'
+        [[ -s /opt/dod-workspace/access/policy.py && -s /etc/dod-workspace/config ]]
+        private_files /etc/dod-access/{google.json,access.json}
+        service_user dod-access
+        install -m 644 access/refresh.py /opt/dod-workspace/access/
+        install -m 644 access/dod-access.{service,timer} /etc/systemd/system/
+        install -m 644 access/mode /opt/dod-workspace/access/mode
+        install -D -m 644 access/manager.conf /etc/systemd/system/dod-workspace.service.d/access.conf
+        systemctl daemon-reload
+        systemctl restart dod-workspace.service
+        systemctl enable --now dod-access.timer
+        systemctl start dod-access.service
+        ;;
+    defguard)
+        [[ $# == 2 || $# == 3 ]] || { echo "Usage: access/install defguard /practice-code [/practice-runtime]" >&2; exit 1; }
+        [[ -s /opt/dod-workspace/access/refresh.py ]]
+        root=$2
+        runtime=${3:-$root}
+        [[ $root == /* && $runtime == /* ]] || { echo "Use absolute paths" >&2; exit 1; }
+        [[ -s "$runtime/.cache/defguard-local/root.crt" && -s "$runtime/config/defguard-local.json" ]]
+        grep -q '^def review(api, c):' "$root/cli/data/defguard-local.py"
+        private_files /etc/dod-defguard/{defguard.json,defguard.token}
+        service_user dod-defguard
+        dest=/opt/dod-defguard/practice
+        install -d -m 755 "$dest"/{cli/data,.cache/defguard-local}
+        install -d -m 750 -o root -g dod-defguard "$dest/config"
+        install -m 644 "$root"/cli/data/defguard-{local,roles}.py "$dest/cli/data/"
+        install -m 640 -o root -g dod-defguard "$runtime/config/defguard-local.json" "$dest/config/"
+        install -m 644 "$runtime/.cache/defguard-local/root.crt" "$dest/.cache/defguard-local/"
+        install -m 644 access/defguard.py /opt/dod-workspace/access/
+        install -m 644 access/dod-defguard.{service,timer} /etc/systemd/system/
+        systemctl daemon-reload
+        systemctl enable --now dod-defguard.timer
+        systemctl start dod-defguard.service
+        ;;
+    guest)
+        [[ $# == 1 && -s /usr/local/lib/dod-kiosk/access_check.py ]]
+        for file in /etc/dod-kiosk/{asset,manager,manager-ca.pem}; do
+            [[ -s "$file" && -f "$file" && ! -L "$file" && $(stat -c '%u' "$file") == 0 ]]
+        done
+        [[ $(systemctl show dod-kiosk.service -p ActiveState --value) == inactive ]]
+        install -m 644 access/mode /usr/local/lib/dod-kiosk/access-mode
+        install -D -m 644 access/guest.conf /etc/systemd/system/dod-launch.service.d/access.conf
+        systemctl daemon-reload
+        systemctl restart dod-launch.service
+        ;;
+    *) echo "Expected manager, guest or defguard" >&2; exit 1 ;;
+esac

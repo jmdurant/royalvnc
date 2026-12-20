@@ -30,6 +30,24 @@ if not ipaddress.IPv4Address(PROXY) in ipaddress.IPv4Network("100.64.0.0/10"):
     raise ValueError("Expected the proxy's NetBird tunnel IPv4 address")
 
 
+def access_policy():
+    mode = os.environ.get("DOD_ACCESS", "lab")
+    if mode == "lab":
+        return None
+    if mode != "directory":
+        raise ValueError("Unknown desktop access policy")
+    from access_check import configured
+
+    return configured(os.environ["CREDENTIALS_DIRECTORY"])
+
+
+ACCESS = access_policy()
+
+
+def permitted():
+    return not REVOKED.exists() and (ACCESS is None or ACCESS())
+
+
 def systemctl(*args):
     return subprocess.check_output(
         ["systemctl", "--no-ask-password", *args, UNIT], timeout=14, text=True
@@ -98,14 +116,14 @@ def last_release():
 def enforce():
     with launch_lock():
         session, remaining = active_session()
-        if session and (not remaining or not controller(session)):
+        if session and (not remaining or not controller(session) or not permitted()):
             systemctl("stop")
 
 
 def launch():
     # Starting an already active unit preserves its original RuntimeMaxSec deadline.
     with launch_lock():
-        if REVOKED.exists():
+        if not permitted():
             raise Revoked()
         if MAINTENANCE.exists():
             raise Maintenance()
@@ -134,6 +152,9 @@ def launch():
         raise RuntimeError("Desktop failed to start")
     with launch_lock():
         current, remaining = active_session()
+        if current == session and not permitted():
+            systemctl("stop")
+            raise Revoked()
         token = controller(current)
         if current != session or not remaining or not token:
             raise RuntimeError("Desktop changed during launch")
@@ -172,6 +193,8 @@ def application(env, start_response):
         return reply("403 Forbidden")
     try:
         if path == "/ready":
+            if not permitted():
+                raise Revoked()
             if MAINTENANCE.exists():
                 raise Maintenance()
             if (STATE / "powering-off").exists():
@@ -187,6 +210,9 @@ def application(env, start_response):
                 if path == "/end":
                     systemctl("stop")
                     return reply("204 No Content")
+                if not permitted():
+                    systemctl("stop")
+                    raise Revoked()
                 if not remaining or not controller(session):
                     systemctl("stop")
                     return reply("410 Gone")

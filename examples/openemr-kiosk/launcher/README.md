@@ -50,7 +50,7 @@ Choose **Open desktop** within that grace period to resume in screen-only mode. 
 
 **Revoke a desktop.** Run `sudo touch /etc/dod-revoked` on the assigned guest. The launcher refuses new requests except **End session**, the monitor stops the current kiosk and systemd blocks a restart. Verify `systemctl is-active dod-kiosk` returns inactive, `/run/dod-kiosk` is gone and the controller table contains only `{}`. Check the stream and old grant no longer work. Disable proxy access and remove the assignment as described in [offboarding](../proxmox/workspace.md#test-and-operate). Leave the marker in place until authorized to restore the same tester. Rebuild before reassignment. Never bake the marker into a clean template.
 
-Removing the assignment blocks broker requests. It cannot disable a direct guest launcher or invalidate a cached SSO session. Google sign-out does not create the marker. Wire identity changes to guest revocation and test them through the real proxy before any pilot. Deploy the broker and launcher from the same revision during a drained maintenance window.
+In the default lab, removing an assignment blocks broker requests while the direct guest launcher remains independent. With [directory checks](../access/README.md) installed at both ends, the launcher also requires the manager's approval for that assignment and stops an active desktop on denial. Google sign-out does not create the marker. Test revocation through the real proxy before a pilot. Deploy the broker and launcher from the same revision during a drained maintenance window.
 
 ## Optional idle shutdown
 

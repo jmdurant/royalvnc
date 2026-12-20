@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh workspace eligibility while the pilot is enabled
+
+[Timer]
+OnBootSec=2s
+OnUnitInactiveSec=15s
+AccuracySec=1s
+Unit=dod-access.service
+
+[Install]
+WantedBy=timers.target

@@ -77,13 +77,17 @@ sudo ss -lnt | grep ':8445'
 
 The installer sets file ownership, installs code under `/opt/dod-workspace` and enables the systemd service. Keep one Gunicorn worker with four threads so simultaneous requests share the same per-VM lock. The service loads all assignments at startup and refuses an empty directory or duplicate email, hostname, VMID, UUID or peer IP. Rerun the installer after adding assignments. Inspect `journalctl -u dod-workspace` for startup errors. Do not log response bodies, session tokens or WebSocket protocols.
 
+## Optional directory checks
+
+Follow the [Google Workspace guide](../access/README.md) before enabling routes for a directory-protected desktop. Add the guest-to-manager HTTPS rule described there for these guests only. Each assignment can require Google alone or Google plus a Defguard EHR role. The role check is independent of the phone's VPN client.
+
 ## Test and operate
 
 1. Shut down the commissioned clone cleanly. Open the shared URL from an isolated browser and authenticate. Verify that landing on `/workspace` leaves the VM stopped. The redirect contains only the approved hostname and path.
 2. Choose **Open desktop**. Only the same-origin wake request can start the VM. The management service checks the VM name and UUID and follows the Proxmox start task. The browser polls for up to three minutes for the expected tunnel IP and the guest's authenticated `/open/ready` response. A timeout can leave the VM running. Check its status before retrying.
 3. The browser obtains the [session grant](../launcher/README.md#session-behavior) directly from the guest. Screen and input travel via the proxy to Selkies. Confirm the actual login form renders and accepts test input. A live video stream alone is insufficient.
 4. Reopen the shared bookmark within 30 seconds and resume. Check the username, blocked media inputs and original timer. Repeat with all viewers disconnected for more than 32 seconds and confirm the next launch has a fresh profile. Choose **End session** and verify the profile and stream disappear. The VM stays powered on by default. If [idle shutdown](../launcher/README.md#optional-idle-shutdown) is enabled, confirm it powers off after the idle interval and wakes to a blank login on the next launch. The tester remains signed in to NetBird.
-5. To revoke, [set the guest revocation marker](../launcher/README.md#session-behavior), disable the desktop proxy service and access policy, verify the kiosk and stream are gone, remove the assignment and restart `dod-workspace`. An open workspace checks `/workspace/access` against the assignment files before renewal. Removing or changing the mapping blocks this check even before restart. The independent guest `/open` route still requires the guest and proxy steps. Remove the VM's power permissions before deleting or reusing its ID. Rebuild before reassignment.
+5. To revoke, [set the guest revocation marker](../launcher/README.md#session-behavior), disable the desktop proxy service and access policy, verify the kiosk and stream are gone, remove the assignment and restart `dod-workspace`. An open workspace checks `/workspace/access` against the assignment files before renewal. Removing or changing the mapping blocks this check even before restart. With directory checks, the guest also asks the broker directly. Always complete the guest and proxy steps, including for the default independent `/open` route. Remove the VM's power permissions before deleting or reusing its ID. Rebuild before reassignment.
 
 ## Observed on Arm64
 

@@ -1,0 +1,95 @@
+#!/bin/bash
+# Run on a disposable Linux guest with iproute2, OpenSSL, Python 3 and Gunicorn.
+# Put all test IPs in a fresh network namespace. Drop privileges before running code.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+(( EUID != 0 )) || { echo "Run as your regular lab user with sudo" >&2; exit 1; }
+sudo unshare --net bash -euc '
+    ip link set lo up
+    ip addr add 100.73.4.2/32 dev lo
+    ip addr add 100.73.4.3/32 dev lo
+    ip route replace local 100.73.4.2/32 dev lo src 100.73.4.3 table local
+    exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs python3 -B -
+' bash "$(id -u)" "$(id -g)" <<'PY'
+import os
+import ssl
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+from access import policy, refresh
+from broker.assign import write
+from launcher.access_check import AccessCheck
+from maintenance.identity import asset
+from proxmox.desktop import ProxmoxDesktop
+
+assert os.geteuid() != 0
+desk = ProxmoxDesktop("tester@example.invalid", "desk.example.invalid", "100.73.4.3",
+                      "100.73.4.4", "pve", 2101, "627f1fc4-c028-43c2-a52f-a30732cf8adc")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    folder = root / "assignments"
+    folder.mkdir()
+    write(folder / "desk.json", desk)
+    policy.SNAPSHOT = root / "approval"
+    policy.DEFGUARD = root / "roles"
+    manager = "100.73.4.2"
+    crt, key = root / "server.crt", root / "server.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-days", "1", "-subj", "/CN=manager", "-addext", "subjectAltName=IP:"+manager,
+                    "-keyout", key, "-out", crt], check=True, stderr=subprocess.DEVNULL)
+    (root / "lab.py").write_text("""
+from pathlib import Path
+from access import policy
+from broker.assignment import directory
+from broker.workspace import Workspace
+root = Path(__file__).parent
+policy.SNAPSHOT = root / "approval"
+policy.DEFGUARD = root / "roles"
+folder = root / "assignments"
+host = "workspace.example.invalid"
+app = Workspace(host, "100.73.4.1", directory(folder, host), {}, assignments=folder, protected=True)
+""")
+    check = AccessCheck(manager, asset(desk), crt)
+    proc = subprocess.Popen(["python3", "-B", "-m", "gunicorn", "--bind", manager+":8445",
+                             "--pythonpath", tmp, "--certfile", crt, "--keyfile", key,
+                             "--forwarded-allow-ips=", "--log-level=error", "lab:app"])
+    try:
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        for _ in range(60):
+            if check():
+                break
+            if proc.poll() is not None:
+                raise RuntimeError("Broker exited")
+            time.sleep(0.1)
+        else:
+            raise RuntimeError("Could not reach trusted broker")
+        assert not AccessCheck(manager, "0" * 64, crt)()
+        untrusted = AccessCheck(manager, asset(desk), crt)
+        untrusted.context = ssl.create_default_context()
+        assert not untrusted()
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google+defguard"})
+        assert not check()
+        refresh.publish(policy.DEFGUARD, policy.now(), {asset(desk): True})
+        assert check()
+        policy.DEFGUARD.unlink()
+        assert not check()
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        assert check()
+        refresh.publish(policy.SNAPSHOT, policy.now(), {})
+        assert not check()
+        refresh.publish(policy.SNAPSHOT, policy.now() - policy.LIFETIME, {asset(desk): "google"})
+        assert not check()
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        assert check()
+        (folder / "desk.json").unlink()
+        assert not check()
+        write(folder / "desk.json", desk)
+        assert check()
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    assert not check()
+    print("PASS: TLS, Google alone, optional roles, assignment, withdrawal, expiry, recovery, deletion and broker outage")
+PY

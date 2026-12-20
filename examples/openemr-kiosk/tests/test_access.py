@@ -1,0 +1,343 @@
+"""No cloud accounts or real directory data required."""
+
+import json
+import os
+import ssl
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from test_workspace import CLOUD, ENTRY, LOCAL, PROXY, request
+
+from access import defguard, policy, refresh
+from broker.assign import write
+from broker.workspace import Workspace
+from launcher.access_check import AccessCheck
+from maintenance.identity import asset
+
+
+class AccessTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(policy, "SNAPSHOT", self.root / "allowed"))
+        self.enterContext(patch.object(policy, "DEFGUARD", self.root / "role"))
+        self.clock = self.enterContext(patch.object(policy, "now", return_value=100))
+        self.desks = {d.email: d for d in (LOCAL, CLOUD)}
+        for d in self.desks.values():
+            write(self.root / (d.provider + ".json"), d)
+        self.provider = Mock()
+        self.app = Workspace(
+            ENTRY,
+            PROXY,
+            self.desks,
+            {"proxmox": self.provider},
+            assignments=self.root,
+            protected=True,
+        )
+        self.key = asset(LOCAL)
+        self.binding = {"google_id": "51234", "policy": "google"}
+        self.role = {"username": "pilot", "defguard_id": 5}
+        self.google = {
+            "id": "51234",
+            "primaryEmail": LOCAL.email,
+            "archived": False,
+            "suspended": False,
+            "isEnrolledIn2Sv": True,
+            "isEnforcedIn2Sv": True,
+        }
+        self.user = {
+            "username": "pilot",
+            "id": 5,
+            "email": LOCAL.email,
+            "is_active": True,
+            "enrolled": True,
+            "has_non_mfa_location_access": False,
+            "groups": ["vpn-clinical"],
+        }
+        self.result = {
+            "google_provider_configured": True,
+            "role_access": {
+                "passed": True,
+                "members": {
+                    "vpn-clinical": ["pilot"],
+                    "vpn-ops": [],
+                    "vpn-website": ["pilot"],
+                },
+            },
+        }
+        self.pilot = SimpleNamespace(
+            review=lambda *_: self.result,
+            roles=SimpleNamespace(groups_for=lambda _: ["vpn-clinical", "vpn-ops"]),
+        )
+        self.ehr = defguard.ehr_reader(self.pilot, lambda _: {"user": self.user}, {})
+
+    def evaluate(self):
+        return refresh.decisions(
+            self.desks, {self.key: self.binding}, lambda _: self.google
+        )
+
+    def roles(self):
+        return defguard.decisions(self.desks, {self.key: self.role}, self.ehr)
+
+    def guest(self, **changes):
+        env = {
+            "REMOTE_ADDR": LOCAL.peer,
+            "PATH_INFO": "/guest-access",
+            "REQUEST_METHOD": "POST",
+            "HTTP_X_DOD_ASSET": self.key,
+        }
+        start = Mock()
+        self.assertEqual(self.app(dict(env, **changes), start), [b""])
+        return int(start.call_args.args[0].split()[0])
+
+    def test_revocation_blocks_wake_renewal_and_guest_directly(self):
+        self.assertEqual(self.guest(), 403)
+        self.binding["policy"] = "google+defguard"
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        self.assertEqual(self.guest(), 403)
+        refresh.publish(policy.DEFGUARD, 100, self.roles())
+        self.assertEqual(self.guest(), 204)
+        self.assertEqual(request(self.app, LOCAL, "/access")[0], 204)
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+        self.assertNotIn(LOCAL.email, policy.SNAPSHOT.read_text())
+        self.assertNotIn("pilot", policy.SNAPSHOT.read_text())
+        self.assertEqual(policy.SNAPSHOT.stat().st_mode & 0o777, 0o640)
+        self.result["role_access"]["members"]["vpn-clinical"] = []
+        refresh.publish(policy.DEFGUARD, 101, self.roles())
+        self.clock.return_value = 102
+        self.assertEqual(self.guest(), 403)
+        for route in ("/wake", "/ready", "/access"):
+            self.assertEqual(request(self.app, LOCAL, route)[0], 403)
+        self.provider.ready.assert_not_called()
+
+    def test_google_identity_and_mfa_must_be_explicit(self):
+        for key, bad in [
+            ("suspended", True),
+            ("archived", True),
+            ("id", "another"),
+            ("primaryEmail", CLOUD.email),
+            ("isEnforcedIn2Sv", False),
+            ("isEnrolledIn2Sv", False),
+            ("isEnforcedIn2Sv", 1),
+        ]:
+            with patch.dict(self.google, {key: bad}):
+                self.assertEqual(self.evaluate(), {}, key)
+        for key in tuple(self.google):
+            with patch.dict(self.google):
+                del self.google[key]
+                self.assertEqual(self.evaluate(), {}, key)
+
+    def test_defguard_identity_and_role_are_required(self):
+        for key, bad in [
+            ("is_active", False),
+            ("enrolled", False),
+            ("id", 7),
+            ("username", "another"),
+            ("email", CLOUD.email),
+            ("groups", ["vpn-website"]),
+            ("has_non_mfa_location_access", True),
+        ]:
+            with patch.dict(self.user, {key: bad}):
+                self.assertEqual(self.roles(), {}, key)
+        with (
+            patch.dict(self.result, google_provider_configured=False),
+            self.assertRaises(ValueError),
+        ):
+            defguard.ehr_reader(self.pilot, Mock(), {})
+        self.result["role_access"]["passed"] = False
+        with self.assertRaises(ValueError):
+            defguard.ehr_reader(self.pilot, Mock(), {})
+
+    def test_missing_invalid_or_stale_snapshot_denies_access(self):
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        self.clock.return_value = 144.99
+        self.assertEqual(self.guest(), 204)
+        for now in (145, 99, 190):
+            self.clock.return_value = now
+            self.assertEqual(self.guest(), 403)
+        self.clock.return_value = 102
+        for bad in ("{}", "[]", "{", json.dumps({"checked": 100, "assets": self.key})):
+            policy.SNAPSHOT.write_text(bad)
+            self.assertEqual(self.guest(), 403)
+
+    def test_guest_request_requires_matching_assignment_and_socket(self):
+        refresh.publish(
+            policy.SNAPSHOT, 100, {self.key: "google", asset(CLOUD): "google"}
+        )
+        for change in (
+            {"REMOTE_ADDR": LOCAL.proxy},
+            {"REMOTE_ADDR": CLOUD.peer},
+            {"HTTP_X_DOD_ASSET": asset(CLOUD)},
+            {"HTTP_X_NETBIRD_USER": LOCAL.email},
+            {"HTTP_ORIGIN": "https://" + LOCAL.host},
+            {"REQUEST_METHOD": "GET"},
+        ):
+            self.assertEqual(self.guest(**change), 403)
+        (self.root / "proxmox.json").unlink()
+        self.assertEqual(self.guest(), 403)
+
+    def test_bad_bindings_never_select_remote_accounts(self):
+        remote = Mock()
+        for row in (
+            {"google_id": "51234"},
+            {"google_id": "51234", "policy": "optional"},
+            {"google_id": "51234", "policy": "google", "defguard": True},
+            {"google_id": "0?bad", "policy": "google"},
+        ):
+            self.assertEqual(refresh.decisions(self.desks, {self.key: row}, remote), {})
+        for field, bad in [("username", "../other"), ("defguard_id", True)]:
+            with patch.dict(self.role, {field: bad}):
+                self.assertEqual(
+                    defguard.decisions(self.desks, {self.key: self.role}, remote), {}
+                )
+        remote.assert_not_called()
+
+    def test_optional_role_check_is_isolated_by_assignment(self):
+        cloud = asset(CLOUD)
+        modes = {self.key: "google", cloud: "google+defguard"}
+        refresh.publish(policy.SNAPSHOT, 100, modes)
+        self.assertEqual(self.guest(), 204)
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+        refresh.publish(policy.DEFGUARD, 100, {cloud: True})
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 204)
+        with (
+            patch.object(defguard, "refresh", side_effect=TimeoutError("sensitive")),
+            self.assertRaises(SystemExit),
+        ):
+            defguard.main()
+        self.assertFalse(policy.DEFGUARD.exists())
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+        self.assertEqual(self.guest(), 204)
+        for checked, value in [(55, True), (100, 1), (100, False)]:
+            refresh.publish(policy.DEFGUARD, checked, {cloud: value})
+            self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+            self.assertEqual(self.guest(), 204)
+        refresh.publish(policy.DEFGUARD, 100, {cloud: True})
+        policy.SNAPSHOT.unlink()
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+        self.assertEqual(self.guest(), 403)
+
+    def test_optional_service_has_no_google_credentials(self):
+        credentials = self.root / "roles"
+        credentials.mkdir()
+        (credentials / "defguard.json").write_text(
+            json.dumps({"bindings": {self.key: self.role}})
+        )
+        self.binding["policy"] = "google+defguard"
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        with (
+            patch.dict(
+                os.environ,
+                CREDENTIALS_DIRECTORY=str(credentials),
+                DOD_PRACTICE_ROOT=str(self.root),
+            ),
+            patch.object(defguard, "directory", return_value=self.desks),
+            patch.object(defguard, "defguard_reader", return_value=self.ehr),
+            patch.object(refresh, "google_reader") as google,
+            patch("builtins.print"),
+        ):
+            defguard.main()
+            self.assertEqual(self.guest(), 204)
+            self.user["is_active"] = False
+            defguard.main()
+            self.assertEqual(self.guest(), 403)
+            google.assert_not_called()
+
+    def test_guest_checks_only_trusted_manager_and_accepts_only_204(self):
+        with patch("launcher.access_check.ssl.create_default_context") as ctx:
+            check = AccessCheck(PROXY, self.key, "ca.pem")
+            ctx.assert_called_once_with(cafile="ca.pem")
+            with self.assertRaises(ValueError):
+                AccessCheck("127.0.0.1", self.key, "ca.pem")
+        with patch("http.client.HTTPSConnection") as connection:
+            client = connection.return_value
+            for status in (200, 302, 403, 503, 204):
+                client.getresponse.return_value.status = status
+                self.assertEqual(check(), status == 204)
+            connection.assert_called_with(
+                PROXY, 8445, context=ctx.return_value, timeout=2
+            )
+            client.request.assert_called_with(
+                "POST", "/guest-access", body=b"", headers={"X-DOD-Asset": self.key}
+            )
+            client.request.side_effect = ssl.SSLError()
+            self.assertFalse(check())
+
+    def test_failed_refresh_removes_previous_approval_and_redacts_error(self):
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        with (
+            patch.object(refresh, "refresh", side_effect=RuntimeError("sensitive")),
+            self.assertRaises(SystemExit) as exited,
+        ):
+            refresh.main()
+        self.assertNotIn("sensitive", str(exited.exception))
+        self.assertFalse(policy.SNAPSHOT.exists())
+        self.assertEqual(self.guest(), 403)
+
+    def test_refresh_withdraws_access_when_google_account_is_suspended(self):
+        credentials = self.root / "credentials"
+        credentials.mkdir()
+        config = {
+            "subject": "reader@example.invalid",
+            "bindings": {self.key: self.binding},
+        }
+        (credentials / "access.json").write_text(json.dumps(config))
+        with (
+            patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(credentials), clear=True),
+            patch.object(refresh, "directory", return_value=self.desks),
+            patch.object(defguard, "defguard_reader") as role_check,
+            patch.object(refresh, "google_reader", return_value=lambda _: self.google),
+            patch("builtins.print") as log,
+        ):
+            refresh.main()
+            self.assertEqual(self.guest(), 204)
+            self.assertEqual(request(self.app, LOCAL, "/access")[0], 204)
+            self.google["suspended"] = True
+            refresh.main()
+            self.assertEqual(self.guest(), 403)
+            self.assertEqual(request(self.app, LOCAL, "/access")[0], 403)
+            log.assert_called_with("Policy check passed for 0 of 2 assignments")
+            role_check.assert_not_called()
+
+    def test_unavailable_user_or_redirect_cannot_authorize(self):
+        with patch("http.client.HTTPSConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 404
+            self.assertIsNone(
+                refresh.get_json("localhost", 443, None, "/user/pilot", "fixture")
+            )
+            for status in (302, 403, 429, 503):
+                response.status = status
+                with self.assertRaises(ValueError):
+                    refresh.get_json("localhost", 443, None, "/user/pilot", "fixture")
+            self.assertEqual(connection.return_value.close.call_count, 5)
+
+    def test_google_reader_uses_only_the_user_read_scope(self):
+        try:
+            from google.oauth2 import service_account
+        except ImportError:
+            self.skipTest("Optional Google auth library unavailable")
+        path = self.root / "cred"
+        path.write_text('{"token_uri":"https://oauth2.googleapis.com/token"}')
+        with (
+            patch.object(
+                service_account.Credentials, "from_service_account_info"
+            ) as credentials,
+            patch.object(refresh, "get_json") as get,
+        ):
+            read = refresh.google_reader(path, "test@example.invalid")
+            self.assertEqual(
+                credentials.call_args.kwargs,
+                {
+                    "subject": "test@example.invalid",
+                    "scopes": [
+                        "https://www.googleapis.com/auth/admin.directory.user.readonly"
+                    ],
+                },
+            )
+            read("12345")
+            self.assertEqual(get.call_args.args[0], "admin.googleapis.com")
+            self.assertIn("/users/12345?", get.call_args.args[3])
+            self.assertIn("isEnforcedIn2Sv", get.call_args.args[3])
