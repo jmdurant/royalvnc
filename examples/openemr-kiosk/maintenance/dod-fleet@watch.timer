@@ -1,0 +1,10 @@
+[Unit]
+Description=Check upstream workspace advisory notices
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00 UTC
+RandomizedDelaySec=10min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

@@ -5,6 +5,8 @@ After=network-online.target netbird.service
 
 [Service]
 User=dod-workspace
+RuntimeDirectory=dod-workspace
+RuntimeDirectoryMode=0700
 WorkingDirectory=/opt/dod-workspace
 EnvironmentFile=/etc/dod-workspace/config
 Environment=DOD_ASSIGNMENTS=/etc/dod-workspace/assignments DOD_PVE_CA=/etc/dod-workspace/pve-ca.pem

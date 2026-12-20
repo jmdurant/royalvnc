@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from endpoint import interface_address
-from idle import STATE, launch_lock
+from idle import MAINTENANCE, STATE, launch_lock
 
 UNIT = "dod-kiosk.service"
 TOKENS = Path("/run/dod-kiosk-access/tokens.json")
@@ -48,9 +48,15 @@ def active_session():
     return props["InvocationID"], max(0, math.ceil(end - time.monotonic()))
 
 
+class Maintenance(Exception):
+    pass
+
+
 def launch():
     # Starting an already active unit preserves its original RuntimeMaxSec deadline.
     with launch_lock():
+        if MAINTENANCE.exists():
+            raise Maintenance()
         if (STATE / "powering-off").exists():
             raise RuntimeError("Desktop shutdown is already queued")
         systemctl("start")
@@ -98,6 +104,8 @@ def application(env, start_response):
         return reply("403 Forbidden")
     try:
         if path == "/ready":
+            if MAINTENANCE.exists():
+                raise Maintenance()
             if (STATE / "powering-off").exists():
                 return reply("503 Service Unavailable")
             return reply("204 No Content")
@@ -111,6 +119,8 @@ def application(env, start_response):
                 systemctl("stop")
                 return reply("204 No Content")
             return reply("200 OK", json.dumps(dict(remaining=remaining)).encode(), "application/json")
+    except Maintenance:
+        return reply("409 Conflict", b"Desktop maintenance")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return reply("503 Service Unavailable", b"Desktop unavailable.")
     return reply("404 Not Found")

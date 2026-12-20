@@ -17,6 +17,7 @@ class IdleTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         paths = {k: root / k for k in ("STATE", "LOCK", "TOKENS", "RUNTIME", "HOLD")}
+        paths["MAINTENANCE"] = root / "maintenance"
         for name in ("STATE", "LOCK"):
             paths[name].mkdir()
         stack = ExitStack()
@@ -99,6 +100,18 @@ class IdleTests(unittest.TestCase):
         self.assertEqual(self.requests, 0)
         self.tick(150)
         self.assertEqual(self.requests, 1)
+
+    def test_maintenance_resets_shutdown_and_exempts_only_own_session(self):
+        self.tick(0)
+        idle.MAINTENANCE.touch()
+        self.tick(60, 120)
+        self.assertEqual(self.requests, 0)
+        idle.MAINTENANCE.unlink()
+        self.tick(150)
+        self.assertEqual(self.requests, 0)
+        self.sessions = [{"session": "12", "class": "user"}]
+        self.assertTrue(idle.idle(exclude="12"))
+        self.assertFalse(idle.idle(exclude="13"))
 
     def test_short_session_between_samples(self):
         idle.TOKENS.write_text("{}")

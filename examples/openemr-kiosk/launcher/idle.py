@@ -13,13 +13,14 @@ LOCK = Path("/run/dod-launch")
 TOKENS = Path("/run/dod-kiosk-access/tokens.json")
 RUNTIME = Path("/run/dod-kiosk")
 HOLD = Path("/etc/dod-kiosk/keep-running")
+MAINTENANCE = Path("/etc/dod-maintenance")
 
 
 def output(*args):
     return subprocess.check_output(args, text=True, timeout=5).strip()
 
 
-def idle():
+def idle(exclude=None):
     # Even a disconnected browser may have a live session. Never infer
     # inactivity from viewer traffic, input or the lack of an open tab.
     props = output(
@@ -51,7 +52,9 @@ def idle():
         return False
     sessions = json.loads(output("loginctl", "list-sessions", "--json=short"))
     return isinstance(sessions, list) and all(
-        s.get("class") in ("manager", "manager-early") for s in sessions
+        s.get("class") in ("manager", "manager-early")
+        or (exclude and s.get("session") == exclude)
+        for s in sessions
     )
 
 
@@ -77,7 +80,7 @@ def check(delay):
         # check must not leave a previous countdown ready to expire.
         record = since.read_text() if since.exists() else None
         since.unlink(missing_ok=True)
-        if not idle():
+        if MAINTENANCE.exists() or not idle():
             return
         # The grant file is replaced on every start and stop. Detect even a
         # complete short session between timer samples.

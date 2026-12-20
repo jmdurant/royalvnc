@@ -29,14 +29,15 @@ if ! id dod-workspace &>/dev/null; then
     useradd --system --user-group --home-dir /nonexistent --no-create-home \
         --shell /usr/sbin/nologin dod-workspace
 fi
-install -d -m 750 -g dod-workspace "$config" "$config/assignments"
+install -d -m 750 -g dod-workspace "$config" "$config/assignments" "$config/maintenance"
 chown root:root "${private[@]}"
 chmod 600 "${private[@]}"
 chown root:dod-workspace "${readable[@]}"
 chmod 640 "${readable[@]}"
 
 dest=/opt/dod-workspace
-install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher}
+install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher,maintenance}
+install -m 644 maintenance/{__init__,identity}.py "$dest/maintenance/"
 install -m 644 endpoint.py "$dest/"
 install -m 644 launcher/launch.html "$dest/launcher/"
 install -m 644 broker/{__init__,workspace,assignment}.py "$dest/broker/"

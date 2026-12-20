@@ -1,0 +1,10 @@
+[Unit]
+Description=Advance one approved workspace maintenance plan
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

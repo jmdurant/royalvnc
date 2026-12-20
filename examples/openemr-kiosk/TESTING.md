@@ -36,11 +36,24 @@ node --check tests/startup.cjs
 node --check tests/media/prepare.mjs
 ```
 
-- **Kiosk** passed 22 broker, assignment, EC2 stub and idle tests. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
+- **Kiosk** passed 38 tests on macOS and Debian Arm64, including the original 22 broker, assignment, EC2 stub and idle tests. With uv, the equivalent command is `uv run --no-project --python 3.13 --with boto3 python -B -m unittest discover -s tests`.
 - **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
 - **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
 - **Practice Stack** passed 16 verdict tests with `python3 -B tests/test-jitsi-vc-verdict.py` from its root. That tests the scoring logic. A live visit has a separate procedure below.
 - **Demo availability** was intermittent. The last check on 2026-12-20 reported authenticated local demo mode and verified TLS through the OpenEMR connector. This check read no patient records and created no appointment or room. The guest browser route and Jitsi media path remain unverified.
+
+## Fleet maintenance test on 2026-12-20
+
+We ran the [controller](maintenance/README.md) in a disposable Debian 13 arm64 Lima VM with a synthetic assignment. A local WireGuard interface hosted the real Gunicorn broker. A restricted SSH command on a local test address read the package inventory. Neither cloud provider nor a live NetBird deployment was involved.
+
+| Check | Result |
+| --- | --- |
+| Live Debian tracker and CISA KEV comparison | 463 packages before the Debian upgrade and 464 after. The kernel changed from `6.12.111+deb13-cloud-arm64` to `6.12.122+deb13-cloud-arm64` after reboot. Both scans included Chromium `156.0.8078.159-1~deb13u1`. |
+| Coverage | KEV source matches fell from two to one. The remaining [OpenSSH advisory](https://security-tracker.debian.org/tracker/CVE-2026-123158) blocked qualification. The old kernel was still installed and accounted for 3,688 of 3,692 source-version matches with a listed fix. 124 source names had no tracker entry. These counts do not establish exploitability. |
+| SSH and service behavior | A changed lab host key caused a cached result until the operator verified and re-enrolled it. A systemd test unit remained active through drain, reported idle after shutdown and logout, and could start again after release. This used a stand-in for a desktop process. The real broker acknowledged its loaded assignment after restart. |
+| Upstream notices | The first 30-day import reported 225 updated notices across the watched projects. An immediate repeat returned zero new notices. Applicability requires manual review. |
+
+Repeat with the controller's install and scan procedure. Compare a pre-update inventory with the same isolated guest after the distribution upgrade and reboot. Verify the actual running kernel separately from other installed versions. Run the offline tests before trying a second enrolled guest. The switch and rollback tests used temporary assignment files and mocked guest/provider outcomes. A complete replacement with two real peers, a NetBird route change, active media and operator alerts remains outstanding.
 
 ## Next tests for an employee pilot
 

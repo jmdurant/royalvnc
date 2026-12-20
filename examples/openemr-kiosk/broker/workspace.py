@@ -8,21 +8,25 @@ from pathlib import Path
 from threading import Lock
 
 from ec2.desktop import EC2
+from maintenance.identity import asset
 from proxmox.desktop import Proxmox
 
 from .assignment import VPN, directory, hostname
 
 
 class Workspace:
-    def __init__(self, entry, proxy, desks, providers):
+    def __init__(self, entry, proxy, desks, providers, holds=None):
         self.entry = hostname(entry)
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
         self.proxy = proxy
         self.desks = desks
         self.providers = providers
+        self.holds = holds
         self.locks = {email: Lock() for email in desks}
-        self.page = (Path(__file__).resolve().parents[1] / "launcher/launch.html").read_bytes()
+        self.page = (
+            Path(__file__).resolve().parents[1] / "launcher/launch.html"
+        ).read_bytes()
 
     def ready(self, desk, wake):
         # Each assignment is unique. Only the local assignment selects a provider.
@@ -63,7 +67,9 @@ class Workspace:
         path = env["PATH_INFO"]
         if env["REQUEST_METHOD"] == "GET" and path == "/":
             if entry:
-                return reply("302 Found", extra=[("Location", f"https://{desk.host}/workspace")])
+                return reply(
+                    "302 Found", extra=[("Location", f"https://{desk.host}/workspace")]
+                )
             return reply("200 OK", self.page)
         if (
             entry
@@ -75,6 +81,8 @@ class Workspace:
         if path not in ("/wake", "/ready"):
             return reply("404 Not Found")
         try:
+            if self.holds is not None and (self.holds / asset(desk)).exists():
+                return reply("409 Conflict", b"Desktop maintenance")
             if self.ready(desk, path == "/wake"):
                 return reply("204 No Content")
             return reply("202 Accepted", extra=[("Retry-After", "3")])
@@ -87,7 +95,9 @@ class Workspace:
             http.client.HTTPException,
         ) as error:
             logging.getLogger(__name__).error(
-                "Could not prepare assigned %s desktop (%s)", desk.provider, type(error).__name__
+                "Could not prepare assigned %s desktop (%s)",
+                desk.provider,
+                type(error).__name__,
             )
             return reply("503 Service Unavailable")
 
@@ -101,4 +111,21 @@ def create():
         providers["proxmox"] = Proxmox.configured()
     if "ec2" in kinds:
         providers["ec2"] = EC2.configured(desks.values())
-    return Workspace(entry, os.environ["DOD_ENTRY_PROXY"], desks, providers)
+    app = Workspace(
+        entry,
+        os.environ["DOD_ENTRY_PROXY"],
+        desks,
+        providers,
+        Path(os.environ["DOD_ASSIGNMENTS"]).parent / "maintenance",
+    )
+    # The private receipt disappears when systemd stops this invocation.
+    if os.environ.get("RUNTIME_DIRECTORY") and os.environ.get("INVOCATION_ID"):
+        receipt = Path(os.environ["RUNTIME_DIRECTORY"]) / "loaded"
+        tmp = receipt.with_suffix(".tmp")
+        tmp.write_text(
+            "\n".join(
+                [os.environ["INVOCATION_ID"], *sorted(map(asset, desks.values()))]
+            )
+        )
+        tmp.replace(receipt)
+    return app

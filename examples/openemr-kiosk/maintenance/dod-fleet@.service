@@ -1,0 +1,23 @@
+[Unit]
+Description=OpenEMR desktop maintenance (%i)
+Wants=network-online.target
+After=network-online.target netbird.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/dod-workspace
+ExecStart=/usr/bin/python3 -B -m maintenance.fleet %i
+StateDirectory=dod-fleet
+StateDirectoryMode=0700
+ReadWritePaths=/etc/dod-workspace/maintenance
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+TimeoutStartSec=30min

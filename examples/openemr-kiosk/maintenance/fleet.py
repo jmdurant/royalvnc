@@ -1,0 +1,506 @@
+"""Private workspace inventory and scheduled one-at-a-time guest replacement."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+from broker.assignment import directory, read
+from maintenance import advisories
+from maintenance.identity import asset
+
+CONFIG = Path("/etc/dod-fleet")
+BROKER = Path("/etc/dod-workspace")
+STATE = Path("/var/lib/dod-fleet")
+
+
+def save(file, data, group=None):
+    with tempfile.NamedTemporaryFile(dir=file.parent, mode="w", delete=False) as tmp:
+        path = Path(tmp.name)
+        try:
+            json.dump(data, tmp, sort_keys=True)
+            tmp.flush()
+            if group is not None:
+                os.fchown(tmp.fileno(), 0, group)
+                os.fchmod(tmp.fileno(), 0o640)
+            os.fsync(tmp.fileno())
+            os.replace(path, file)
+            fd = os.open(file.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def load(file):
+    return json.loads(file.read_bytes())
+
+
+def require(ok, message):
+    if not ok:
+        raise Refusal(message)
+
+
+class Refusal(ValueError):
+    """A fixed operator diagnostic that contains no remote or assignment data."""
+
+
+def remote(desk, op, ticket=""):
+    # No shell, forwarded agent, host key learning or caller-selected command.
+    key = asset(desk)
+    args = [
+        "ssh",
+        "-T",
+        "-F",
+        "/dev/null",
+        "-oBatchMode=yes",
+        "-oIdentityAgent=none",
+        "-oConnectTimeout=8",
+        "-oStrictHostKeyChecking=yes",
+        "-oIdentitiesOnly=yes",
+        "-oGlobalKnownHostsFile=/dev/null",
+        "-oHostKeyAlias=" + key,
+        "-oUserKnownHostsFile=" + str(CONFIG / "known_hosts"),
+        "-i",
+        str(CONFIG / "id_ed25519"),
+        "root@" + desk.peer,
+        # Only an enrolled forced command should handle this request.
+        "/usr/bin/false",
+    ]
+    payload = json.dumps({"op": op, "asset": key, "ticket": ticket}).encode()
+    result = subprocess.run(
+        args,
+        input=payload,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=45,
+        check=True,
+    )
+    require(len(result.stdout) < 2_000_000, "Unexpected guest response")
+    response = json.loads(result.stdout)
+    require(response["asset"] == key, "Guest identity changed")
+    if op != "inventory":
+        return response["state"]
+    require(
+        isinstance(response["packages"], dict)
+        and isinstance(response["sources"], list)
+        and all(
+            isinstance(row, list)
+            and len(row) == 2
+            and all(isinstance(field, str) and 0 < len(field) <= 512 for field in row)
+            for row in response["sources"]
+        )
+        and re.fullmatch("[a-zA-Z0-9_.+-]{1,96}", response["release"])
+        and response["architecture"] in ("arm64", "amd64")
+        and type(response["reboot"]) is bool
+        and response["kernel"]
+        and response["packages"].get("chromium")
+        and response["sources"]
+        and any(p == "chromium" for p, v in response["sources"]),
+        "Incomplete guest inventory",
+    )
+    return response
+
+
+def fingerprint(report):
+    reviewed = {k: report[k] for k in ("snapshot", "findings", "unmatched_sources")}
+    return hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()
+
+
+def inventory():
+    active = directory(BROKER / "assignments", None)
+    candidates = [read(p) for p in (CONFIG / "candidates").glob("*.json")]
+    assets = {asset(d): d for d in [*active.values(), *candidates]}
+    return assets
+
+
+def watch():
+    path = STATE / "upstream.json"
+    now = int(time.time())
+    previous = (
+        load(path) if path.exists() else {"checked": now - 30 * 86400, "notices": {}}
+    )
+    require(previous["checked"] <= now, "Check management host clock")
+    incoming = advisories.upstream(previous["checked"] - 3600)
+    old = previous["notices"]
+    changes = {k: v for k, v in incoming.items() if old.get(k) != v}
+    save(path, {"checked": now, "notices": {**old, **changes}})
+    print("Upstream advisories for review", len(changes))
+    for name, notice in changes.items():
+        print(name, notice["project"])
+    return 10 if changes else 0
+
+
+def refresh():
+    save(STATE / "refresh.json", {"complete": False})
+    assets = inventory()
+    tracker, kev, metadata = advisories.feeds()
+    alerts = 0
+    for key, desk in assets.items():
+        path = STATE / (key + ".json")
+        now = int(time.time())
+        try:
+            snapshot = remote(desk, "inventory")
+            collected = now
+            live = True
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+            if not path.exists():
+                print(key[:12], "unreachable, no previous inventory", flush=True)
+                alerts += 1
+                continue
+            previous = load(path)
+            snapshot, collected = previous["snapshot"], previous["collected"]
+            live = False
+        matches = advisories.scan(snapshot, tracker, kev)
+        report = dict(
+            **metadata,
+            **matches,
+            collected=collected,
+            checked=now,
+            live=live,
+            snapshot=snapshot,
+        )
+        report["fingerprint"] = fingerprint(report)
+        save(path, report)
+        urgent = matches["known_exploited"] or matches["fixable"] or snapshot["reboot"]
+        alerts += bool(urgent or not live or not snapshot.get("kernel_source"))
+        print(
+            key[:12],
+            "live" if live else "cached",
+            "KEV",
+            matches["known_exploited"],
+            "fixable",
+            matches["fixable"],
+            "total",
+            len(matches["findings"]),
+            "reboot",
+            snapshot["reboot"],
+            flush=True,
+        )
+    save(
+        STATE / "refresh.json",
+        {"complete": True, "checked": int(time.time()), "alerts": alerts},
+    )
+    return 10 if alerts else 0
+
+
+def eligible(desk, release, expected):
+    report = load(STATE / (asset(desk) + ".json"))
+    snap = report["snapshot"]
+    require(
+        load(STATE / "refresh.json")["complete"]
+        and report["live"]
+        and report["checked"] == report["collected"]
+        and 0 <= time.time() - report["checked"] < 86400,
+        "Need a fresh live scan",
+    )
+    require(snap.get("kernel_source"), "Unknown running kernel")
+    require(
+        not (BROKER / "maintenance" / asset(desk)).exists()
+        or (STATE / "job.json").exists()
+        and load(STATE / "job.json")["phase"] == "switching",
+        "Candidate has an existing maintenance hold",
+    )
+    require(
+        not snap["reboot"] and not report["known_exploited"], "KEV or reboot pending"
+    )
+    require(
+        not any(f["fixed"] and f["urgency"] == "high" for f in report["findings"]),
+        "High urgency fix pending",
+    )
+    require(
+        snap["asset"] == asset(desk)
+        and snap["release"] == release
+        and fingerprint(report) == expected == report["fingerprint"],
+        "Review inventory again",
+    )
+    require(remote(desk, "inventory") == snap, "Guest changed after scan")
+
+
+def validate(old, new, desks):
+    require(
+        (old.provider, old.host, old.email, old.proxy)
+        == (new.provider, new.host, new.email, new.proxy),
+        "Assignment scope changed",
+    )
+    if old.provider == "ec2":
+        require(
+            (old.region, old.account) == (new.region, new.account), "AWS scope changed"
+        )
+    for desk in desks.values():
+        require(
+            desk.peer != new.peer
+            and not set(desk.identifiers).intersection(new.identifiers),
+            "Replacement overlaps a commissioned machine",
+        )
+
+
+def schedule(name, release, expected, start):
+    jobfile = STATE / "job.json"
+    require(not jobfile.exists(), "Complete the current replacement first")
+    require(re.fullmatch(r"[a-zA-Z0-9_-]+\.json", name), "Invalid assignment filename")
+    old = read(BROKER / "assignments" / name)
+    candidate = CONFIG / "candidates" / name
+    new = read(candidate)
+    desks = directory(BROKER / "assignments", None)
+    validate(old, new, desks)
+    require(
+        not (BROKER / "maintenance" / asset(old)).exists(),
+        "Original is already blocked",
+    )
+    eligible(new, release, expected)
+    require(start + 3600 > time.time(), "Start window expired")
+    job = {
+        "name": name,
+        "old": asset(old),
+        "new": asset(new),
+        "release": release,
+        "expected": expected,
+        "start": start,
+        "ticket": secrets.token_hex(16),
+        "phase": "scheduled",
+    }
+    save(jobfile, job)
+    print("Scheduled one replacement", job["old"][:12], "->", job["new"][:12])
+
+
+def phase(job, value):
+    job["phase"] = value
+    save(STATE / "job.json", job)
+    print(job["ticket"][:8], value, flush=True)
+
+
+def finish(job, value):
+    save(
+        STATE / (job["ticket"] + ".json"),
+        dict(job, phase=value, finished=int(time.time())),
+    )
+    (STATE / "job.json").unlink()
+    print(value)
+
+
+def reload_broker(desks):
+    subprocess.run(
+        ["systemctl", "restart", "dod-workspace.service"], check=True, timeout=60
+    )
+    invocation = subprocess.check_output(
+        ["systemctl", "show", "-p", "InvocationID", "--value", "dod-workspace.service"],
+        timeout=5,
+        text=True,
+    ).strip()
+    require(re.fullmatch("[a-f0-9]{32}", invocation), "Missing broker invocation")
+    expected = [invocation, *sorted(map(asset, desks.values()))]
+    receipt = Path("/run/dod-workspace/loaded")
+    for _ in range(50):
+        try:
+            if receipt.read_text().splitlines() == expected:
+                subprocess.run(
+                    ["systemctl", "is-active", "--quiet", "dod-workspace.service"],
+                    check=True,
+                    timeout=5,
+                )
+                return
+        except FileNotFoundError:
+            pass
+        time.sleep(0.2)
+    raise Refusal("Broker did not acknowledge the new assignments")
+
+
+def advance(action, reviewed=None):
+    jobfile = STATE / "job.json"
+    if action == "tick" and not jobfile.exists():
+        return
+    job = load(jobfile)
+    name, ticket = job["name"], job["ticket"]
+    current = BROKER / "assignments" / name
+    candidate = CONFIG / "candidates" / name
+    new = read(candidate)
+    old = read(current)
+    marker = BROKER / "maintenance" / job["old"]
+    other = BROKER / "maintenance" / job["new"]
+    require(asset(new) == job["new"], "Candidate changed")
+    state = job["phase"]
+    if state == "switching":
+        require(asset(old) in (job["old"], job["new"]), "Unexpected active machine")
+    else:
+        require(asset(old) == job["old"], "Original assignment changed")
+
+    def check():
+        eligible(new, job["release"], job["expected"])
+
+    if action == "cancel":
+        require(state != "switching", "Complete the pending switch")
+        # Once cancellation begins the timer must never start a new drain,
+        # even if an SSH reply is lost after one side has been released.
+        if state != "cancelling":
+            job["cancel_from"] = state
+            phase(job, "cancelling")
+        state = job["cancel_from"]
+        if state in ("draining", "awaiting-route"):
+            require(
+                remote(old, "release", ticket) == "available", "Guest still blocked"
+            )
+            marker.unlink(missing_ok=True)
+        if state != "scheduled":
+            require(
+                remote(new, "release", ticket) == "available", "Candidate still blocked"
+            )
+        finish(job, "cancelled")
+        return
+    if action == "tick":
+        if state == "scheduled":
+            if time.time() < job["start"]:
+                return
+            require(time.time() < job["start"] + 3600, "Missed maintenance window")
+            check()
+            phase(job, "preparing")
+            state = "preparing"
+        if state == "preparing":
+            require(time.time() < job["start"] + 3600, "Missed maintenance window")
+            require(remote(new, "drain", ticket) == "idle", "Candidate is busy")
+            check()
+            # Do not block broker wake for a stopped or unreachable original.
+            remote(old, "inventory")
+            phase(job, "draining")
+            state = "draining"
+        if state == "draining":
+            marker.touch()
+            if remote(old, "drain", ticket) == "idle":
+                phase(job, "awaiting-route")
+        return
+
+    require(
+        action == "switch" and state in ("awaiting-route", "switching"),
+        "Wait for the drained desktop and verify the proxy change",
+    )
+    require(marker.exists(), "Missing maintenance hold")
+    if reviewed:
+        eligible(new, job["release"], reviewed)
+        job["expected"] = reviewed
+        save(jobfile, job)
+    check()
+    require(remote(new, "drain", ticket) == "idle", "Candidate is busy")
+    if asset(old) == job["old"]:
+        validate(old, new, directory(current.parent, None))
+        require(remote(old, "drain", ticket) == "idle", "Original guest is busy")
+        other.touch()
+        phase(job, "switching")
+        require(
+            read(current) == old and read(candidate) == new,
+            "Assignments changed during switch",
+        )
+        save(STATE / (ticket + ".previous"), dict(provider=old.provider, **asdict(old)))
+        save(
+            current,
+            dict(provider=new.provider, **asdict(new)),
+            group=current.stat().st_gid,
+        )
+    desks = directory(current.parent, None)
+    require(desks.get(new.email) == new, "Unexpected replacement")
+    reload_broker(desks)
+    require(remote(new, "release", ticket) == "available", "Replacement still blocked")
+    other.unlink(missing_ok=True)
+    finish(job, "switched")
+    # Keep the old guest blocked permanently. Never delete either VM.
+    candidate.unlink()
+
+
+def main():
+    os.umask(0o077)
+    cli = argparse.ArgumentParser(description=__doc__)
+    commands = cli.add_subparsers(required=True, dest="command")
+    for op in ("refresh", "watch", "status", "tick"):
+        commands.add_parser(op)
+    commands.add_parser("cancel").add_argument(
+        "--original-route", required=True, action="store_true"
+    )
+    plan = commands.add_parser("schedule")
+    plan.add_argument("name", help="Assignment and candidate basename, including .json")
+    plan.add_argument("release")
+    plan.add_argument("expected", help="Reviewed candidate inventory fingerprint")
+    plan.add_argument("--start", type=int, required=True, help="Unix time in seconds")
+    switch = commands.add_parser("switch")
+    switch.add_argument("--route-verified", required=True, action="store_true")
+    switch.add_argument(
+        "--reviewed", help="Approve a changed report after a fresh review"
+    )
+    args = cli.parse_args()
+    with (STATE / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.command == "refresh":
+            return refresh()
+        if args.command == "watch":
+            return watch()
+        if args.command == "status":
+            last = STATE / "refresh.json"
+            if not last.exists() or not load(last)["complete"]:
+                print("Latest scan missing or incomplete")
+            elif time.time() - load(last)["checked"] >= 86400:
+                print("Package scan overdue")
+            upstream = STATE / "upstream.json"
+            if (
+                not upstream.exists()
+                or time.time() - load(upstream)["checked"] >= 86400
+            ):
+                print("Upstream advisory check missing or overdue")
+            else:
+                print("Upstream notices retained", len(load(upstream)["notices"]))
+            if (STATE / "job.json").exists():
+                job = load(STATE / "job.json")
+                print(
+                    "Job", job["phase"], job["start"], job["old"][:12], job["new"][:12]
+                )
+            for key in inventory():
+                path = STATE / (key + ".json")
+                if not path.exists():
+                    print(key[:12], "not inventoried")
+                    continue
+                data = load(path)
+                print(
+                    key[:12],
+                    data["snapshot"]["release"],
+                    "live" if data["live"] else "cached",
+                    "collected",
+                    data["collected"],
+                    "checked",
+                    data["checked"],
+                    "KEV",
+                    data["known_exploited"],
+                    "fixable",
+                    data["fixable"],
+                    "fingerprint",
+                    data["fingerprint"],
+                )
+        elif args.command == "schedule":
+            schedule(args.name, args.release, args.expected, args.start)
+        else:
+            advance(args.command, getattr(args, "reviewed", None))
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Refusal as error:
+        sys.exit(str(error))
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as error:
+        sys.exit(
+            f"Maintenance failed ({type(error).__name__}). Check inventory and holds."
+        )

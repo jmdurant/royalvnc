@@ -11,6 +11,7 @@ from pathlib import Path
 
 from broker.assignment import read
 from ec2 import desktop as ec2
+from maintenance.identity import asset
 from proxmox import desktop as proxmox
 
 
@@ -36,12 +37,23 @@ def install_guest(args):
     settings = (config / "config").read_text().splitlines()
     if "DOD_INTERFACE=wt0" not in settings or "DOD_MEDIA=browser" not in settings:
         raise ValueError("Configure browser mode on wt0 first")
-    links = json.loads(subprocess.check_output(["ip", "-j", "-4", "addr", "show", "dev", "wt0"]))
+    links = json.loads(
+        subprocess.check_output(["ip", "-j", "-4", "addr", "show", "dev", "wt0"])
+    )
     if [a["local"] for a in links[0]["addr_info"]] != [desk.peer]:
         raise ValueError("Unexpected NetBird address")
     cert = str(config / "server.crt")
     subprocess.run(
-        ["openssl", "verify", "-partial_chain", "-trusted", cert, "-verify_ip", desk.peer, cert],
+        [
+            "openssl",
+            "verify",
+            "-partial_chain",
+            "-trusted",
+            cert,
+            "-verify_ip",
+            desk.peer,
+            cert,
+        ],
         check=True,
     )
     content = f"DOD_LAUNCH_HOST={desk.host}\nDOD_ASSIGNEE={desk.email}\nDOD_PROXY_IP={desk.proxy}\n"
@@ -54,7 +66,16 @@ def install_guest(args):
     else:
         with target.open("x") as out:
             out.write(content)
-    subprocess.run([Path(__file__).resolve().parents[1] / "launcher/install"], check=True)
+    identity = config / "asset"
+    if identity.exists():
+        if identity.read_text().strip() != asset(desk):
+            raise ValueError("Existing guest identity differs")
+    else:
+        with identity.open("x") as out:
+            out.write(asset(desk) + "\n")
+    subprocess.run(
+        [Path(__file__).resolve().parents[1] / "launcher/install"], check=True
+    )
     subprocess.run(["systemctl", "enable", "dod-launch.service"], check=True)
 
 
@@ -62,7 +83,9 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True)
-    management = commands.add_parser("bind", help="Record a running guest on the management side")
+    management = commands.add_parser(
+        "bind", help="Record a running guest on the management side"
+    )
     management.set_defaults(run=proxmox.bind)
     management.add_argument("--host", required=True, help="Proxmox API host")
     management.add_argument("--ca", type=Path, required=True)
@@ -78,7 +101,9 @@ def main():
     for command in (management, cloud):
         command.add_argument("--email", required=True)
         command.add_argument("--desktop-host", required=True)
-        command.add_argument("--proxy", required=True, help="Desktop proxy's NetBird source IP")
+        command.add_argument(
+            "--proxy", required=True, help="Desktop proxy's NetBird source IP"
+        )
     guest = commands.add_parser(
         "install-guest", help="Install the assignment on the matching guest"
     )

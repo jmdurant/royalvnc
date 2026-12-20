@@ -28,11 +28,15 @@ iframe { border:0; width:100%; flex:1; background:#102f3e }
 <script>
 const get = selector => document.querySelector(selector);
 let session, poll, timer, deadline;
-const request = (action, prefix='/open', signal) => fetch(prefix + '/' + action, {
-    method:'POST', redirect:'error', cache:'no-store',
-    signal,
-    headers:{'X-DOD-Request':'1', 'X-DOD-Session':session || ''}
-});
+const request = async (action, prefix='/open', signal) => {
+    const response = await fetch(prefix + '/' + action, {
+        method:'POST', redirect:'error', cache:'no-store',
+        signal,
+        headers:{'X-DOD-Request':'1', 'X-DOD-Session':session || ''}
+    });
+    if (response.status === 409) throw new DOMException('Maintenance', 'Maintenance');
+    return response;
+};
 async function prepare() {
     const signal = AbortSignal.timeout(180000);
     const notice = get('#notice');
@@ -105,7 +109,9 @@ get('#begin').onclick = async () => {
         view.focus();
         poll = setInterval(() => check(session), 5000);
     } catch (error) {
-        reset(error.name === 'TimeoutError'
+        reset(error.name === 'Maintenance'
+            ? 'This desktop is being updated. Try again after the maintenance window.'
+            : error.name === 'TimeoutError'
             ? 'Your computer is taking longer than expected. Try again or contact your administrator.'
             : 'Unable to open the desktop. Refresh to check your sign-in.');
     }
