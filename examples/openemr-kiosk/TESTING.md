@@ -1,5 +1,16 @@
 # OpenEMR workspace test record
 
+## December 21 local operator page
+
+Reloaded the Mac workspace supervisor with the original employee bookmark unchanged. The first snapshot showed pending background probes. The next had 19/19 checks, both live certificate expiry dates and the current Proxmox advisory summary. The HTML file was owner-only. Chrome opened it in an isolated profile and loaded no external resources. Tested widths of 1280, 900, 768, 390 and 320 pixels. In-memory changes covered sleep, service failure, expired certificate, inactive scheduler, stale results and refresh. The separate Chrome session fixture passed all 15 paths including timeout, interrupted video and successful logout. Neither test represents physical phone coverage.
+
+With `puppeteer-core` available, `CHROME_BIN` set and the live [operator page](pilot/README.md#operator-dashboard) fully populated, run these commands from the kiosk directory.
+
+```sh
+node tests/status-view.cjs "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/OpenEMR Status.html"
+node tests/launcher-sessions.cjs
+```
+
 ## December 21 advisory monitoring and package correction
 
 The [scheduled checks](pilot/SETUP.md#schedule-advisory-checks) read 531 installed packages, 365 source/version pairs and the running Linux source revision 6.12.111-1 through the assigned VM's agent. The Debian feed timestamp was 2026-12-21 21:11:41 UTC and the CISA KEV catalog was 2026.12.18. Two KEV source matches triggered review. The upstream baseline held 223 OpenEMR and two NetBird notices. A repeat produced no new notices. These counts do not establish applicability.

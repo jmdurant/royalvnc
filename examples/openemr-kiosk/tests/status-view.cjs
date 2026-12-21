@@ -1,0 +1,66 @@
+// Read the current supervisor snapshot in an isolated Chrome profile. No sign-in.
+'use strict';
+const assert = require('node:assert/strict');
+const {pathToFileURL} = require('node:url');
+const puppeteer = require('puppeteer-core');
+
+async function check() {
+    assert(process.argv[2], 'Pass the private OpenEMR Status.html snapshot');
+    const browser = await puppeteer.launch({executablePath: process.env.CHROME_BIN, headless: true});
+    try {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', error => errors.push(error.name));
+        await page.setRequestInterception(true);
+        const url = pathToFileURL(process.argv[2]).href;
+        page.on('request', request => {
+            if (request.url() === url) return request.continue();
+            errors.push('External request');
+            return request.abort();
+        });
+        await page.goto(url);
+        const text = selector => page.$eval(selector, el => el.textContent);
+        assert.match(await text('#title'), /^Desktop (running|asleep)$/);
+        assert.equal(await text('#state'), '19 of 19 checks passed');
+        assert.match(await text('#cert'), /Controller/);
+        assert.match(await text('#audit'), /Upstream notices/);
+        for (const width of [1280, 900, 768, 390, 320]) {
+            await page.setViewport({width, height: 700});
+            assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        }
+        // Modify only this in-memory page to check fallback displays.
+        await page.evaluate(() => { data.vm = 'stopped'; render(); });
+        assert.equal(await text('#title'), 'Desktop asleep');
+        await page.evaluate(() => {
+            data.groups['Desktop services']['Desktop broker'] = false;
+            data.advisories.scheduled = false;
+            data.certificates.controller = now()-10;
+            render();
+        });
+        assert.equal(await text('#state'), '18 of 19 checks passed');
+        assert.match(await text('#title'), /Check the workspace/);
+        assert.match(await text('#cert'), /Certificate expired/);
+        assert.match(await text('#audit'), /Check schedule/);
+        await page.evaluate(() => {
+            data.checked = now()-120;
+            data.advisories.checked = now()-600;
+            data.certificates = null;
+            render();
+        });
+        assert.equal(await text('#title'), 'Status out of date');
+        assert.doesNotMatch(await text('#checks'), /Passed/);
+        assert.match(await text('#cert'), /Awaiting/);
+        assert.match(await text('#audit'), /Awaiting/);
+        await Promise.all([page.waitForNavigation(), page.click('#reload')]);
+        assert.equal(await text('#state'), '19 of 19 checks passed');
+        assert.deepEqual(errors, []);
+        console.log('Operator page passed. Five widths, sleep, failure, expiry, stale data, refresh and local requests only.');
+    } finally {
+        await browser.close();
+    }
+}
+
+check().catch(error => {
+    console.error(error.name, error.message);
+    process.exitCode = 1;
+});

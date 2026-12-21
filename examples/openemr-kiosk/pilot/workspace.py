@@ -18,9 +18,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 if __package__:
-    from . import deployment
+    from . import deployment, status_view
 else:
     import deployment
+    import status_view
 
 HOME = Path.home()
 BASE = deployment.BASE
@@ -114,10 +115,12 @@ def certificate_report(values, manager_pin, now):
     }
 
 
-class CertificateMonitor:
+class BackgroundMonitor:
     """Keep slow operator SSH probes off the short-lived proxy refresh path."""
 
-    def __init__(self):
+    def __init__(self, message, interval):
+        self.message = message
+        self.interval = interval
         self.pending = None
         self.refresh_at = 0
         self.report = {"pending": True}
@@ -128,13 +131,13 @@ class CertificateMonitor:
             self.pending = pool.submit(probe)
         if self.pending is not None and self.pending.done():
             try:
-                self.report = {"checked": int(time.time()), **self.pending.result()}
-                self.refresh_at = now + 3600
-            except Exception:
+                self.report = {**self.pending.result(), "checked": int(time.time())}
+                self.refresh_at = now + self.interval
+            except Exception:  # noqa: BLE001 - probes must never interrupt sign-in.
                 # Never export SSH args, remote output or credential paths.
                 self.report = {
                     "checked": int(time.time()),
-                    "error": "Unable to verify private TLS",
+                    "error": self.message,
                 }
                 self.refresh_at = now + 120
             self.pending = None
@@ -459,8 +462,9 @@ pwd -P""",
 
     def supervise(self, clinic=False):
         children = []
-        monitor = CertificateMonitor()
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
+        advisories = BackgroundMonitor("Unable to check advisory reports", 300)
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
         def finish(*_):
             raise SystemExit(0)
@@ -493,6 +497,11 @@ pwd -P""",
                 report = {"checked": int(time.time()), "checks": self.health()}
                 if self.cfg.assignment == "https":
                     report["certificates"] = monitor.poll(pool, self.certificates)
+                    report["advisories"] = advisories.poll(pool, self.advisories)
+                    try:
+                        status_view.publish(BASE, report)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        report["status_page_failed"] = True
                 tmp = BASE / "health.tmp"
                 tmp.write_text(json.dumps(report) + "\n")
                 tmp.replace(BASE / "health.json")
@@ -538,10 +547,11 @@ pwd -P""",
         if not self.desk.is_dir() or not (self.desk / "manager_hosts").is_file():
             raise RuntimeError("The retained manager has not been provisioned")
         self.manager_ssh()
-        copy = BASE / "deployment.next"
-        copy.write_bytes(Path(deployment.__file__).read_bytes())
-        copy.chmod(0o600)
-        copy.replace(BASE / "deployment.py")
+        for name in ("deployment.py", "status.html", "status_view.py"):
+            copy = BASE / (name + ".next")
+            copy.write_bytes(Path(__file__).with_name(name).read_bytes())
+            copy.chmod(0o600)
+            copy.replace(BASE / name)
         dest = BASE / "workspace.next"
         dest.write_bytes(Path(__file__).read_bytes())
         dest.chmod(0o700)
@@ -605,7 +615,7 @@ def main():
     elif action == "check":
         report = app.health()
         print(json.dumps(report, sort_keys=True))
-        if not all(report.values()):
+        if not status_view.healthy(report):
             sys.exit(1)
     elif action == "open":
         if not app.probe("workspace"):

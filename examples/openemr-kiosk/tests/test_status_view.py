@@ -1,0 +1,70 @@
+"""Operator snapshots include only display-safe, explicitly typed fields."""
+
+import json
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+
+from pilot import status_view
+
+
+class StatusViewTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.checks = {**dict.fromkeys(status_view.CHECKS, True), "vm": "stopped"}
+        self.report = {"checked": 123, "checks": self.checks}
+
+    def test_sleep_is_expected_but_unknown_missing_and_non_boolean_fail(self):
+        self.assertEqual(len(status_view.CHECKS), 19)
+        self.assertTrue(status_view.healthy(self.checks))
+        self.assertTrue(status_view.healthy({**self.checks, "vm": "running"}))
+        for change in (
+            {"vm": "paused"},
+            {"directory": 1},
+            {"clinic_binding": "true"},
+            {"guest": False},
+        ):
+            self.assertFalse(status_view.healthy({**self.checks, **change}))
+        self.checks.pop("manager")
+        self.assertFalse(status_view.healthy(self.checks))
+        self.assertFalse(
+            status_view.payload(self.report)["groups"]["Desktop services"][
+                "Proxmox manager"
+            ]
+        )
+
+    def test_expiry_requires_valid_date_and_skips_unavailable_reports(self):
+        self.report["certificates"] = {
+            "checked": 123,
+            "controller": {"expires_utc": "2023-12-14T22:13:20Z"},
+            "proxy": {"expires_utc": "2023-12-14T22:13:21Z"},
+        }
+        self.assertEqual(
+            status_view.payload(self.report)["certificates"]["controller"], 1702592000
+        )
+        for invalid in ({"pending": True}, {"error": "SSH args"}, {}, None):
+            self.report["certificates"] = invalid
+            self.report["advisories"] = invalid
+            model = status_view.payload(self.report)
+            self.assertIsNone(model["certificates"])
+            self.assertIsNone(model["advisories"])
+
+    def test_private_atomic_page_omits_probe_details(self):
+        marker = "</script><script>private_marker()</script>"
+        self.checks.update(vm=marker, manager=marker, unexpected=marker)
+        self.report.update(email=marker, advisories={"error": marker})
+        status_view.publish(self.folder, self.report)
+        page = self.folder / "OpenEMR Status.html"
+        self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o600)
+        text = page.read_text()
+        self.assertNotIn("private_marker", text)
+        self.assertNotIn("/* STATUS */", text)
+        model = json.JSONDecoder().raw_decode(text.split("const data = ", 1)[1])[0]
+        self.assertEqual(model["vm"], "unknown")
+        self.assertIsNone(model["advisories"])
+        self.report["checked"] = "unsafe"
+        with self.assertRaises(ValueError):
+            status_view.publish(self.folder, self.report)
+        self.assertEqual(page.read_text(), text)
+        self.assertEqual(list(self.folder.iterdir()), [page])

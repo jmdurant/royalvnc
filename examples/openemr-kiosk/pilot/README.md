@@ -25,6 +25,12 @@ The installed bookmark is `OpenEMR Workspace.webloc`. Its target comes from the 
 
 Use `python3 -B workspace.py advisories` for the [scheduled advisory checks](SETUP.md#schedule-advisory-checks). Review a 10 exit separately from availability. A powered-off desktop can have a fresh scan of an older, cached inventory.
 
+## Operator dashboard
+
+Open `OpenEMR Status.html` in the local application folder. The Mac writes a private, read-only snapshot after each HTTPS health check. It includes the 19 named checks, guest power state, internal certificate dates and advisory counts. There are no patient or employee details, remote scripts or control buttons. The employee bookmark is separate. Select **Refresh** to read a new snapshot. The open page marks checks stale after two minutes even if the supervisor has stopped. A stopped, healthy VM can start on demand.
+
+Allow a second supervision cycle for the first certificate and advisory results. The Mac reads these independently once per hour and once every five minutes respectively. If collection fails, the supervisor retries after two minutes. A failed or missing probe never counts as a successful check. For details run `workspace.py check`, `workspace.py certificates` and `workspace.py advisories` with Python. If the page itself stops updating, inspect `health.json` and the login agent. This is a service view. Only a fresh login, search and session cleanup can establish employee readiness.
+
 ## Reinstall the supervisor
 
 From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.

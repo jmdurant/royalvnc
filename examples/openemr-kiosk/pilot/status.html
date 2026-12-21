@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>OpenEMR · Workspace status</title>
+<style>
+:root{color-scheme:light;--ink:#142f3b;--dim:#506573;--line:#dce6e8;--teal:#08695d;--gold:#88500b;--red:#ac3030}
+*{box-sizing:border-box}
+body{margin:0;background:#f2f6f7;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:1144px;margin:auto;padding:28px 32px 50px}
+header,footer,.row,.summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding-bottom:18px;border-bottom:1px solid #c7d6d9}
+.brand{font-weight:680;letter-spacing:-.4px;font-size:18px;display:flex;align-items:center;gap:10px}
+.logo{background:var(--teal);color:white;display:grid;place-content:center;font-size:27px;font-weight:500;width:32px;height:32px;border-radius:9px}
+small,.muted,footer{font-size:13px;color:var(--dim)}
+button{font:inherit;color:var(--ink);font-size:14px;background:white;border:1px solid #b8cdd1;border-radius:8px;cursor:pointer;font-weight:580;padding:8px 14px}
+button:hover{border-color:var(--teal);color:var(--teal)}
+button:focus-visible,summary:focus-visible{outline:3px solid #1473be;outline-offset:3px}
+h1,h2,p{margin:0}h1{font-size:clamp(27px,3.4vw,39px);letter-spacing:-1.2px;line-height:1.17}
+h2{font-size:17px;letter-spacing:-.35px;margin-bottom:10px}
+.summary{margin:28px 0 22px}.summary p{margin-top:7px;color:var(--dim)}
+.tag{white-space:nowrap;display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:7px;font-weight:600;font-size:13px;background:#e3ecee;color:var(--dim)}
+.tag::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.good{color:var(--teal)}.warn{color:var(--gold)}.bad{color:var(--red)}
+.tag.good{background:#d8f0e6}.tag.warn{background:#fff0cf}.tag.bad{background:#fee5e3}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.pair{grid-template-columns:repeat(2,minmax(0,1fr));margin:16px 0}
+section{background:white;min-width:0;padding:20px 22px;border:1px solid var(--line);border-radius:13px}
+.row{padding:9px 0;border-top:1px solid #edf1f2;font-size:14px;gap:4px 10px}
+.row b{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.note{font-size:13px;line-height:1.45;margin-top:10px;color:var(--dim)}
+section>h2+.tag{margin-bottom:14px}
+footer{padding:16px 0 0}
+@media(max-width:880px){.grid{grid-template-columns:1fr}main{padding:20px}section{padding:16px}.summary{margin-top:21px}}
+@media(max-width:450px){main{padding:14px}.brand{font-size:16px}.logo{width:27px;height:27px}button{padding:7px 10px}.grid{gap:10px}.pair{margin:10px 0}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><span class="logo" aria-hidden="true">+</span> OpenEMR <small>Operations</small></div><button id="reload" type="button">Refresh</button></header>
+<div class="summary"><div><h1 id="title">Workspace status</h1><p id="detail">Waiting for a local health report.</p></div><span class="tag" id="state" role="status">Unknown</span></div>
+<noscript>Enable JavaScript to view this local snapshot.</noscript>
+<div class="grid" id="checks"></div>
+<div class="grid pair">
+<section id="cert"><h2>Private certificates</h2></section>
+<section id="audit"><h2>Package monitoring</h2></section>
+</div>
+<footer><span id="when"></span><span>Local snapshot · Refresh to read the latest report</span></footer>
+</main>
+<script>
+'use strict';
+const data = /* STATUS */null;
+const id = key => document.getElementById(key);
+const now = () => Math.floor(Date.now() / 1000);
+const fresh = (stamp, limit) => stamp > 0 && now() >= stamp && now() - stamp < limit;
+const date = (stamp, includeTime = true) => new Date(stamp*1000).toLocaleString('en-US', {
+    year:'numeric',month:'short',day:'numeric',...(includeTime ? {hour:'numeric',minute:'2-digit'} : {})
+});
+function item(parent, tag, content, style = '') {
+    const node = document.createElement(tag);
+    node.className = style;
+    node.textContent = content;
+    parent.append(node);
+    return node;
+}
+function row(parent, label, value, style) {
+    const line = item(parent, 'div', '', 'row');
+    item(line, 'span', label);
+    item(line, 'b', value, style);
+}
+function render() {
+    const current = fresh(data.checked,120);
+    const values = Object.values(data.groups).flatMap(group => Object.values(group));
+    const passing = values.filter(Boolean).length;
+    const ok = current && passing === values.length && data.vm !== 'unknown';
+    id('title').textContent = !current ? 'Status out of date' : !ok ? 'Check the workspace' :
+        data.vm === 'stopped' ? 'Desktop asleep' : 'Desktop running';
+    id('state').className = 'tag ' + (ok ? 'good' : 'bad');
+    id('state').textContent = current ? passing + ' of ' + values.length + ' checks passed' : 'Refresh required';
+    id('detail').textContent = !current ? 'Refresh this page. If the time stays the same, check the Mac supervisor.' :
+        !ok ? 'Resolve the failed checks below before a sign-in test.' :
+        data.vm === 'stopped' ? 'The assigned desktop can start on demand.' :
+        'Workspace services passed their latest checks.';
+    id('when').textContent = 'Service checks · ' + date(data.checked);
+    id('checks').replaceChildren();
+    for (const [title, checks] of Object.entries(data.groups)) {
+        const section = item(id('checks'),'section','');
+        item(section,'h2',title);
+        for (const [label, pass] of Object.entries(checks)) {
+            row(section,label,!current ? 'Stale' : pass ? 'Passed' : 'Check',!current ? 'muted' : pass ? 'good' : 'bad');
+        }
+    }
+    const c = data.certificates, cert = id('cert');
+    cert.replaceChildren(cert.firstElementChild);
+    if (!c || !fresh(c.checked,4200)) {
+        item(cert,'span','Awaiting current certificate data','tag warn');
+    } else {
+        const days = stamp => Math.floor((stamp - now())/86400);
+        const first = Math.min(c.controller,c.proxy);
+        const soon = first-now() <= 30*86400;
+        item(cert,'span',first<=now()?'Certificate expired':soon?'Plan renewal':'Within validity period',
+            'tag '+(first<=now()?'bad':soon?'warn':'good'));
+        for (const [label,expiry] of [['Controller',c.controller],['Proxy',c.proxy]]) {
+            row(cert,label,date(expiry,false)+' · '+(expiry<=now()?'Expired':days(expiry)+' days left'),
+                expiry<=now()?'bad':expiry-now()<=30*86400?'warn':'good');
+        }
+        item(cert,'p','Checked '+date(c.checked)+'. Schedule renewal at least 30 days before expiry.','note');
+    }
+    const a = data.advisories, audit = id('audit');
+    audit.replaceChildren(audit.firstElementChild);
+    if (!a || !fresh(a.checked,600)) {
+        item(audit,'span','Awaiting current monitor data','tag warn');
+        return;
+    }
+    const issue = !a.scheduled || a.overdue || !fresh(a.packages_checked,26*3600) || !fresh(a.upstream_checked,7*3600);
+    const oldInventory = a.inventory_overdue || !fresh(a.inventory_collected,26*3600);
+    const review = a.review || oldInventory || !a.live || !a.release_labelled;
+    item(audit,'span',issue?'Check schedule and feeds':review?'Review required':'Checks current',
+        'tag '+(issue?'bad':review?'warn':'good'));
+    row(audit,a.live?'Guest inventory':'Cached inventory',date(a.inventory_collected),oldInventory?'warn':'');
+    row(audit,'Debian and CISA scan',date(a.packages_checked));
+    row(audit,'Known exploited catalog matches',a.kev_matches.toLocaleString(),a.kev_matches?'warn':'');
+    row(audit,'Matches with fixes',a.fixable_matches.toLocaleString());
+    row(audit,'Upstream check',date(a.upstream_checked));
+    row(audit,'Upstream notices',a.upstream_changed+' changed · '+a.upstream_tracked+' tracked');
+    if(a.reboot_pending) row(audit,'Guest restart','Pending','warn');
+    if(!a.release_labelled) row(audit,'Image promotion','No release label','warn');
+    item(audit,'p','Source matches need review against installed binaries. No updates are applied by this monitor.','note');
+}
+id('reload').addEventListener('click',()=>location.reload());
+if(data) {
+    render();
+    setInterval(render,15000);
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden) render()});
+}
+</script>
+</body>
+</html>

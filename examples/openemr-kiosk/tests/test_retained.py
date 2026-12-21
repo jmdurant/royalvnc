@@ -38,7 +38,7 @@ class CertificateTests(unittest.TestCase):
     def test_probe_does_not_block_or_duplicate_and_redacts_failure(self):
         pool, probe = Mock(), Mock()
         future = pool.submit.return_value
-        monitor = workspace.CertificateMonitor()
+        monitor = workspace.BackgroundMonitor("Unable to verify private TLS", 3600)
         with patch.object(workspace.time, "monotonic", return_value=10) as clock:
             future.done.return_value = False
             for _ in range(2):
