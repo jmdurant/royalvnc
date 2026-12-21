@@ -2,7 +2,7 @@
 
 Use this runbook for the private, synthetic Desk 02 pilot. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
 
-**Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The clinic, browser issuer and authenticated proxy routes need deployment and validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
+**Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The live NetBird issuer and Google redirect now use the private login name. The clinic and authenticated proxy routes still need deployment and validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
 
 ## Choose the starting point
 
@@ -96,6 +96,31 @@ done
 
 Require four 204 responses. A 503 on the home page means the private edge is still offline for employees. The controller and broker use separately pinned private certificates. Check those independently.
 
+## Switch the browser issuer
+
+Do this once on the retained controller after the guest has been commissioned, with VM 2102 stopped and no proxy services configured. A working controller already advertising the demo issuer needs only the verification steps. Keep the NetBird server at the pinned 0.85.2 release for this migration. The procedure depends on that release's embedded Dex schema.
+
+1. Install the private edge first. It requires the controller running on localhost, its trusted leaf in `~/dod-netbird-pilot/private/tls.crt` and the dedicated Docker network. The installer pins a certificate-only copy and reads the Docker subnet. Verify that only the NetBird edge and dashboard are attached. The controller shares the edge network namespace. Re-run the installer after changing the network or renewing its certificate.
+2. Place `netbird/{demo.py,connector_redirect.py,pilot.py,compose.yaml}` in the private Alienware pilot directory. Use Python 3.11+ with SQLite deserialize support, Compose and the exact pinned Python and Caddy images. Inspect the issuer and account assignments first. The helper requires the existing Google client and all three expected peers. The two management peers must be online.
+3. Run in `~/dod-netbird-pilot` on Alienware. On a fresh host, pull the pinned helper image once. The installer runs it without a network.
+
+```sh
+umask 077
+chmod 644 connector_redirect.py
+docker pull python@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+python3 -B demo.py check
+# One-time switch from the localhost issuer only
+python3 -B demo.py apply
+python3 -B demo.py retain
+python3 -B demo.py check
+```
+
+The Google connector has its own stored redirect. [NetBird's update API mapping](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/identity_provider.go) omits it, and [Dex retains omitted fields](https://github.com/netbirdio/netbird/blob/v0.85.2/idp/dex/connector.go). The pilot tool stops management, backs up configuration and the volume in `private/before-demo-issuer/`, rehearses an exact round trip on a memory copy, then changes only the callback in the existing connector in one SQLite transaction. This is an offline lab migration. Preserve the owner-only backup. Avoid manual SQL edits and never delete and recreate the identity provider. Its ID binds existing staff accounts. Use `python3 -B demo.py restore` during a drained maintenance window to reverse the callback and issuer while retaining peer data. Verify after rollback. Keep the backup even after a successful rollback.
+
+[NetBird derives signaling and relay addresses from exposedAddress](https://github.com/netbirdio/netbird/blob/v0.85.2/combined/cmd/config.go). Keep `server.exposedAddress` at `https://localhost:18445` for these three peers and set only `server.auth.issuer` to `https://login.dod.vr2fit.com:19443/oauth2`. The test guest has no default route. Advertising the browser host for signaling stranded it. The controller's own proxy callback is `https://login.dod.vr2fit.com:19443/api/reverse-proxy/callback`. Google instead returns to `/oauth2/callback`.
+
+`demo.py check` verifies discovery, the live redirect and requested scopes, stopping before Google login. From the Mac require 200 for `/oauth2/.well-known/openid-configuration` and `/oauth2/keys`. Verify that `/api/users`, `/oauth2/auth/local`, `/oauth2/userinfo` and `/oauth2/token` stay closed to employee browsers. `retain` sets `DOD_RESTART=unless-stopped` in the isolated Compose environment and reads back the running restart policies. Existing empty-pilot labs retain the original defaults. Recheck after a real Alienware restart.
+
 ## Prepare a replacement manager and one guest
 
 Skip this entire section for a working manager. These are operator steps for an **empty** host. The new YAML is a validated starting template. The original machine was built interactively and subsequently put into plain mode. A fresh rebuild with these files still needs a separate rehearsal.
@@ -105,7 +130,7 @@ Skip this entire section for a working manager. These are operator steps for an 
 3. In a trusted copy of the kiosk directory on the manager, install [the bridge unit](dod-lab-bridge.service) with `sudo install -m644 pilot/dod-lab-bridge.service /etc/systemd/system/`, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dod-lab-bridge.service`. Require IPv4 forwarding off. The isolated `vmbr91` uses 10.96.91.1/24, one lease at .28, no gateway and a frontend namespace at .51. Expand and isolate the address plan before adding another employee.
 4. Transfer the verified VMA and digest to the manager. [Restore template 9200](../proxmox/README.md#restore-the-local-lab-artifact), verify `template: 1`, keep it stopped and [provision a full clone](../proxmox/README.md#provision-a-guest) using node `lima-dod-desk02`, host `localhost`, VMID 2102 and a fresh SSH public key. Run the read-only check first. Use a dedicated, short-lived provisioning token for the one-time `--apply` step. Check guest agent, cloud-init, unique VM UUID and host keys, `dod-2102`, two cores, 2048 MiB, `onboot: 0`. Pin the guest SSH alias `desk02`.
 5. Enroll independent NetBird identities for the manager (`DOD broker`), namespace (`DOD frontend`) and guest (`DOD guests`). Use single-use keys and preserve the resulting root-only configurations in `/root/nb/{broker,frontend,guests}.json` on their respective hosts. Install the matching Linux Arm64 NetBird binary in `/usr/local/bin` and the verified controller certificate as `/root/nb/ca.crt`. The SSH supervisor forwards 18445 to the controller and 18449 to the synthetic clinic. The [bridge helper](bridge) restricts clinic access to the guest address. Never bridge the test network to the LAN.
-6. Issue separate peer server certificates with the correct tunnel IP in each SAN. Keep the private CA key on the manager. Configure mutual trust of the intended server CA on the clients. [Bind the clone and install the broker and guest](../proxmox/workspace.md#bind-a-clone). Confirm the actual proxy source in a live request before enabling employee traffic. The retained wake token has only `VM.Audit`, `VM.GuestAgent.Audit`, `VM.PowerMgmt` on `/vms/2102` with separated privileges, no scheduled expiry, and no clone rights.
+6. Issue separate peer server certificates with the correct tunnel IP in each SAN. Keep the private CA key on the manager. Pin the intended server CA on the clients. [Bind the clone and install the broker and guest](../proxmox/workspace.md#bind-a-clone). Confirm the actual proxy source in a live request before enabling employee traffic. The retained wake token has only `VM.Audit`, `VM.GuestAgent.Audit`, `VM.PowerMgmt` on `/vms/2102` with separated privileges, no scheduled expiry, and no clone rights.
 7. Deploy the chosen [provider release](../sso/module-tests/README.md#build-and-stage-the-app) at the generated path. The baseline uses `/staff/` and the synthetic loopback clinic. Install the matching profile and [handoff checks](../sso/README.md#broker-and-guest). Set `DOD_ACCESS=directory` and `DOD_HANDOFF=1` on both hosts. In a trusted checkout, install `access/mode` in `/opt/dod-workspace/access/mode` on the manager and run `sudo access/install guest` on the guest with its manager address, CA and assignment hash present.
 8. While drained, run `sudo pilot/install-network` on both enrolled hosts. It enables the required units for boot. Verify the manager key via the local VM console and place the public key under alias `dod-desk02` in `$DESK/manager_hosts`. [Install and load the Mac login agent](README.md#reinstall-the-supervisor). Check the broker loads an empty binding on boot. Check the guest denies access while unapproved.
 
@@ -139,7 +164,7 @@ On the manager, check `systemctl is-enabled dod-access.timer`, `systemctl is-act
 | Grant revoked or key rotated | Drain access. Stop the timer and service, remove only their volatile cache and decision, revoke the old grant and quarantine obsolete root-only files. Enroll the replacement in an empty private directory. Verify identity before reopening. |
 | SSH key mismatch or manager false | Inspect Lima via the console. Confirm key and machine identity independently. Preserve SSH host keys on the existing manager across cloud-init changes. Never automatically accept an unexpected key. |
 | Directory true, clinic binding false | No matching clinic account is active. Verify the provider profile, OAuth callback, user ID and loaded broker binding. The guest should still deny access. |
-| TLS false | Compare DNS to the VPN address, check Caddy and ACME, then verify the chain and validity dates. Check the controller and peer pins separately with `openssl x509 -in FILE -noout -dates`. |
+| TLS false | Compare DNS to the VPN address, check Caddy and ACME, then verify the chain and validity dates. The private_tls check flags less than 48 hours remaining on the controller, lab CA, broker or staged guest certificate. Check the actual guest copy separately. Verify the dates with `openssl x509 -in FILE -noout -dates`. |
 | Control down | Verify Tailscale SSH, the two SSH tunnel processes, the controller Compose project and its private data. Recover existing services before considering enrollment. |
 
 With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify `qm status 2102` is stopped. Leave the login agent loaded. Run `limactl stop dod-desk02` and let launchd recover it. Check the **new boot** journal and the timestamp in `$BASE/health.json`. Require a new Directory decision without an admin prompt, the same VM UUID, and the guest still stopped. Check the MAC and peer IDs privately. Run `python3 -B pilot/workspace.py start` to test wake separately, then stop when idle. Preserve the manager disk and kit. Do not snapshot a signed-in machine.
@@ -148,7 +173,7 @@ With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify `qm
 
 Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
 
-- Wire the trusted login issuer and NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
+- Exercise the trusted issuer with the NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
 - Connect the retained synthetic clinic, module, guest and broker. Require the same Google identity. Reject a wrong user before wake. Keep consent and account confirmation explicit whenever required.
 - Reboot the Mac, sign in to macOS and open the trusted workspace bookmark. Require ordinary browser trust, Google MFA, the assigned dashboard, an audited empty search and a denied privileged read. Repeat after logout, timeout and revocation.
 - Record five warm and five cold runs. For warm measurements time authentication completion through the first usable keyboard-driven Flutter action. Report prompts separately. The target is under 30 seconds and has yet to be measured on this route.

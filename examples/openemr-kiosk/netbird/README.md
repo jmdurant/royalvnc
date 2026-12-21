@@ -1,5 +1,7 @@
 # Private NetBird pilot
 
+For the retained Desk 02 network, use the [issuer migration and verification instructions](../pilot/SETUP.md#switch-the-browser-issuer). Run `demo.py check` for the private HTTPS issuer. The empty lab checks below use localhost.
+
 This is an isolated Linux lab for the [mobile workspace](../access/README.md#mobile-connectivity). Run it from a private directory on a dedicated test machine. It publishes **only 127.0.0.1:18445**. No staging server, public DNS, Google credentials or clinical data are needed for the network and redirect tests. A phone cannot enroll against this loopback address.
 
 ## Bring up an empty lab

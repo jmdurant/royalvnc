@@ -11,6 +11,16 @@
     }
 }
 
+(controller) {
+    header_up Host localhost:18445
+    header_up -X-NetBird-User
+    header_up -X-NetBird-Groups
+    transport http {
+        tls_server_name localhost
+        tls_trust_pool file /run/controller.crt
+    }
+}
+
 https://workspace.dod.vr2fit.com:19443, https://desk02.dod.vr2fit.com:19443, https://clinic.dod.vr2fit.com:19443, https://login.dod.vr2fit.com:19443 {
     bind {$DOD_PRIVATE_IP}
     # The local resolver caches negative TXT replies. The CA validates DNS-01 directly.
@@ -28,6 +38,37 @@ https://workspace.dod.vr2fit.com:19443, https://desk02.dod.vr2fit.com:19443, htt
         path /_pilot/tls
         method GET HEAD
     }
-    respond @probe 204
-    respond "OpenEMR workspace is offline. Please try again later." 503
+    # No dashboard, management API, password login or other connector on this virtual host.
+    @login {
+        host login.dod.vr2fit.com
+        method GET HEAD
+        path_regexp login ^/oauth2/(auth(/google-[a-z0-9]+)?|callback|approval|keys|\.well-known/openid-configuration|theme/[A-Za-z0-9._-]+)$|^/api/reverse-proxy/callback$
+    }
+    @approve {
+        host login.dod.vr2fit.com
+        method POST
+        path /oauth2/approval
+    }
+    # The controller uses its own discovery URLs to complete a code exchange.
+    @controller {
+        host login.dod.vr2fit.com
+        remote_ip {$DOD_CONTROLLER_NET}
+        method GET POST
+        path /oauth2/token /oauth2/userinfo
+    }
+    route {
+        respond @probe 204
+        reverse_proxy @login https://127.0.0.1:18445 {
+            import controller
+            header_up -Authorization
+        }
+        reverse_proxy @approve https://127.0.0.1:18445 {
+            import controller
+            header_up -Authorization
+        }
+        reverse_proxy @controller https://127.0.0.1:18445 {
+            import controller
+        }
+        respond "OpenEMR workspace is offline. Please try again later." 503
+    }
 }

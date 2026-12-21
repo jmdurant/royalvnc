@@ -1,6 +1,7 @@
 name: dod-netbird-pilot
 
 x-limit: &limited
+  restart: ${DOD_RESTART:-no}
   cpus: 0.75
   mem_limit: 384m
   pids_limit: 128

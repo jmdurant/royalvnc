@@ -16,8 +16,23 @@ image=$(docker image inspect "${DOD_CADDY_IMAGE:-practice-local-caddy}" --format
 [[ $DOD_DNS_FILE =~ ^/[-A-Za-z0-9_./]+$ ]]
 mkdir -p private/data
 chmod 700 private private/data
+controller="${DOD_CONTROLLER_DIR:-$HOME/dod-netbird-pilot}"
+cert="$controller/private/tls.crt"
+[[ -s $cert && ! -L $cert && -O $cert ]]
+openssl x509 -in "$cert" -noout -checkend 3600 >/dev/null
+curl -q --noproxy '*' --cacert "$cert" -fsS --max-time 8 https://localhost:18445/oauth2/.well-known/openid-configuration >/dev/null
+openssl x509 -in "$cert" -out private/controller.next
+mv private/controller.next private/controller.crt
+net=$(docker network inspect dod-netbird-pilot_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
+python3 - "$net" <<'PY'
+import ipaddress,sys
+n = ipaddress.IPv4Network(sys.argv[1])
+if not n.subnet_of(ipaddress.IPv4Network('172.16.0.0/12')) or n.prefixlen < 16:
+    sys.exit("Expected a dedicated NetBird Docker bridge")
+PY
 printf 'DOD_CADDY_IMAGE=%s\nDOD_PRIVATE_IP=%s\nDOD_DNS_FILE=%s\nDOD_UID=%s\nDOD_GID=%s\n' \
     "$image" "$ip" "$DOD_DNS_FILE" "$(id -u)" "$(id -g)" >private/edge.env
+printf 'DOD_CONTROLLER_NET=%s\n' "$net" >>private/edge.env
 compose=(docker compose --env-file private/edge.env -f edge-compose.yaml)
 "${compose[@]}" config --quiet
 "${compose[@]}" run --rm --no-deps --entrypoint /bin/sh tls -ec \

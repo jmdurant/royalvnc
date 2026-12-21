@@ -145,7 +145,9 @@ def ensure():
     output([LIMA, "start", "--tty=false", "--timeout=180s", MACHINE], 210)
 
 
-def probe(label):
+def probe(label, *, discovery=False):
+    if label not in NAMES or (discovery and label != "login"):
+        return False
     host = label + ".dod.vr2fit.com"
     ip = output(["/usr/local/bin/tailscale", "ip", "-4", "james-alienware-aurora-r12"])
     if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10") or set(
@@ -166,20 +168,44 @@ def probe(label):
             "--resolve",
             f"{host}:19443:{ip}",
             "-sS",
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            f"https://{host}:19443/_pilot/tls",
+            *(
+                [
+                    "--fail",
+                    "--max-filesize",
+                    "131072",
+                    f"https://{host}:19443/oauth2/.well-known/openid-configuration",
+                ]
+                if discovery
+                else [
+                    "-o",
+                    "/dev/null",
+                    "-w",
+                    "%{http_code}",
+                    f"https://{host}:19443/_pilot/tls",
+                ]
+            ),
         ]
     )
-    return reply == "204"
+    if not discovery:
+        return reply == "204"
+    doc = json.loads(reply)
+    issuer = f"https://{host}:19443/oauth2"
+    return isinstance(doc, dict) and all(
+        doc.get(k) == issuer + path
+        for k, path in (
+            ("issuer", ""),
+            ("authorization_endpoint", "/auth"),
+            ("jwks_uri", "/keys"),
+            ("token_endpoint", "/token"),
+        )
+    )
 
 
 def health():
     info = {}
-    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
         jobs = {"tls_" + label: pool.submit(probe, label) for label in NAMES}
+        jobs["login_issuer"] = pool.submit(probe, "login", discovery=True)
         jobs["manager"] = pool.submit(manager, "check")
         for name, future in jobs.items():
             try:

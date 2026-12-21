@@ -67,6 +67,27 @@ class OperatorTests(unittest.TestCase):
         self.assertFalse(info["manager"])
         self.assertTrue(info["tls_clinic"])
 
+    def test_issuer_must_be_exactly_the_private_login_origin(self):
+        answer = self.enterContext(patch.object(workspace.socket, "gethostbyname_ex"))
+        answer.return_value = ("name", [], ["100.64.0.5"])
+        run = self.enterContext(patch.object(workspace, "output"))
+        issuer = "https://login.dod.vr2fit.com:19443/oauth2"
+        doc = {
+            "issuer": issuer,
+            "authorization_endpoint": issuer + "/auth",
+            "token_endpoint": issuer + "/token",
+            "jwks_uri": issuer + "/keys",
+        }
+        run.side_effect = ["100.64.0.5", json.dumps(doc)]
+        self.assertTrue(workspace.probe("login", discovery=True))
+        for key in doc:
+            run.side_effect = [
+                "100.64.0.5",
+                json.dumps({**doc, key: "https://localhost:18445/oauth2"}),
+            ]
+            self.assertFalse(workspace.probe("login", discovery=True))
+        self.assertFalse(workspace.probe("desk02", discovery=True))
+
     def test_existing_stopped_desk_is_not_started_by_stop(self):
         pve = Mock()
         pve.api.request.return_value = {"status": "stopped"}

@@ -96,6 +96,16 @@ def inspect(provider, desk):
             == 0
         )
 
+    def valid_for_two_days(path):
+        return (
+            subprocess.run(
+                ["openssl", "x509", "-in", path, "-noout", "-checkend", "172800"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+
     from access import policy
 
     key = asset(desk)
@@ -112,6 +122,15 @@ def inspect(provider, desk):
         == "status: stopped",
         "broker": up("dod-workspace") and Path("/run/dod-workspace/loaded").is_file(),
         "frontend": up("dod-peer@frontend"),
+        "private_tls": all(
+            valid_for_two_days(file)
+            for file in (
+                "/root/nb/ca.crt",
+                "/root/tls/lab-ca.crt",
+                "/etc/dod-workspace/server.crt",
+                "/root/tls/guests.crt",
+            )
+        ),
         "control": up("dod-peer@broker")
         and subprocess.run(
             [

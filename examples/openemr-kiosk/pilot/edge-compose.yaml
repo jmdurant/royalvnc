@@ -15,6 +15,7 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./private/data:/data
+      - ./private/controller.crt:/run/controller.crt:ro
       - ${DOD_DNS_FILE:?DNS credential file required}:/run/secrets/dns:ro
     tmpfs:
       - /tmp:mode=1777,nosuid,nodev,noexec
@@ -22,6 +23,7 @@ services:
       XDG_CONFIG_HOME: /tmp
       XDG_DATA_HOME: /data
       DOD_PRIVATE_IP: ${DOD_PRIVATE_IP:?Expected a private tunnel address}
+      DOD_CONTROLLER_NET: ${DOD_CONTROLLER_NET:?Expected the private controller network}
     entrypoint: [/bin/sh, -ec]
     command:
       - |

@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / "private"
 ORIGIN = "https://localhost:18445"
 ISSUER = ORIGIN + "/oauth2"
-DEMO_CALLBACK = "https://login.dod.vr2fit.com:19443/oauth2/callback"
+DEMO_ORIGIN = "https://login.dod.vr2fit.com:19443"
+DEMO_CALLBACK = DEMO_ORIGIN + "/oauth2/callback"
 OWNER = "recovery@pilot.invalid"
 PROVIDERS = "/api/identity-providers"
 
@@ -199,11 +200,24 @@ def check_device():
     )
 
 
+def configured_origin():
+    server = check_private(PRIVATE / "config.yaml")["server"]
+    origin = server["auth"]["issuer"].removesuffix("/oauth2")
+    if (
+        server["exposedAddress"] != ORIGIN
+        or origin not in (ORIGIN, DEMO_ORIGIN)
+        or server["auth"]["issuer"] != origin + "/oauth2"
+    ):
+        raise ValueError("Unexpected controller origin")
+    return origin
+
+
 def ready():
+    issuer = configured_origin() + "/oauth2"
     for _ in range(60):
         try:
             data = api("/oauth2/.well-known/openid-configuration", public=True)
-            if data.get("issuer") != ISSUER:
+            if data.get("issuer") != issuer:
                 raise ValueError("Unexpected identity provider")
             return
         except (OSError, http.client.HTTPException, RuntimeError):
@@ -487,7 +501,8 @@ def google_request(document):
     if (
         not isinstance(web, dict)
         or "installed" in document
-        or web.get("redirect_uris") not in ([local], [local, DEMO_CALLBACK], [DEMO_CALLBACK, local])
+        or web.get("redirect_uris")
+        not in ([local], [local, DEMO_CALLBACK], [DEMO_CALLBACK, local])
         or web.get("javascript_origins")
         or web.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth"
         or web.get("token_uri") != "https://oauth2.googleapis.com/token"
@@ -530,17 +545,24 @@ def check_google():
     if not providers:
         raise ValueError("No Google provider registered")
     provider = providers[0]
+    check_connector(provider, ORIGIN, request_local)
+
+
+def check_connector(provider, origin, fetch):
+    if origin not in (ORIGIN, DEMO_ORIGIN):
+        raise ValueError("Unexpected origin")
+    callback = "/nb-auth" if origin == ORIGIN else "/api/reverse-proxy/callback"
     query = urllib.parse.urlencode(
         {
             "client_id": "netbird-dashboard",
-            "redirect_uri": ORIGIN + "/nb-auth",
+            "redirect_uri": origin + callback,
             "scope": "openid profile email",
             "response_type": "code",
             "state": secrets.token_urlsafe(24),
             "nonce": secrets.token_urlsafe(24),
         }
     )
-    status, page = request_local("/oauth2/auth?" + query, public=True)
+    status, page = fetch("/oauth2/auth?" + query, public=True)
     path = "/oauth2/auth/" + provider["id"]
     links = [
         html.unescape(link)
@@ -549,7 +571,7 @@ def check_google():
     ]
     if status != 200 or len(links) != 1:
         raise ValueError("Missing or ambiguous Google login link")
-    status, target = request_local(links[0], public=True, redirect=True)
+    status, target = fetch(links[0], public=True, redirect=True)
     url = urllib.parse.urlsplit(target)
     params = urllib.parse.parse_qs(url.query, keep_blank_values=True)
     if (
@@ -559,7 +581,7 @@ def check_google():
         or url.path != "/o/oauth2/v2/auth"
         or url.fragment
         or params.get("client_id") != [provider["client_id"]]
-        or params.get("redirect_uri") != [ISSUER + "/callback"]
+        or params.get("redirect_uri") != [origin + "/oauth2/callback"]
         or params.get("response_type") != ["code"]
         or len(params.get("scope", [])) != 1
         or set(params["scope"][0].split()) != {"openid", "email", "profile"}

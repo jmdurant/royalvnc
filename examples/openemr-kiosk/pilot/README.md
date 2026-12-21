@@ -19,7 +19,7 @@ python3 -B workspace.py stop
 
 The operator controls apply only to the commissioned VM 2102. They compare its name, node and UUID to the existing assignment before acting. The start path reuses the broker's VM-scoped API token. Stop runs the guest idle check under the launcher lock, refuses a busy guest and never forces a shutdown. The guest's own idle timer checks for 15 minutes of continuous inactivity, absence of logins, grants and browser state. It can sleep between appointments. Use the [provisioning CLI](../proxmox/README.md) for a **new** assignment. It refuses to overwrite a VM. The bridge in this pilot has a single guest lease. Expand it before adding another guest.
 
-The installed bookmark is `OpenEMR Workspace.webloc`. Its target is `https://workspace.dod.vr2fit.com:19443/`. The initial private edge serves a 503 offline response and the TLS probe only. A healthy certificate does not imply that employee access is enabled. Do not enable a launch route until the issuer, assigned proxy, Directory reader and clinic are ready.
+The installed bookmark is `OpenEMR Workspace.webloc`. Its target is `https://workspace.dod.vr2fit.com:19443/`. The private edge currently serves NetBird sign-in paths and the TLS probes. The workspace itself still returns 503. A healthy certificate does not imply that employee access is enabled. The supervisor checks the advertised login issuer and private certificate expiration separately. Do not enable launch until the assigned proxy and clinic are ready.
 
 ## Reinstall the supervisor
 
