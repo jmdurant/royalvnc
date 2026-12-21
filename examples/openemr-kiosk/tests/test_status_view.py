@@ -34,6 +34,25 @@ class StatusViewTests(unittest.TestCase):
             ]
         )
 
+    def test_proxy_failures_survive_recovery_and_expire_after_one_hour(self):
+        samples = status_view.proxy_history(None, 1000, {"proxy_source": False})
+        samples = status_view.proxy_history(samples, 1022, {})
+        self.report.update(checked=1045, proxy_history=samples)
+        self.assertEqual(
+            status_view.payload(self.report)["proxy"],
+            {
+                "since": 1000,
+                "missing": 1,
+                "last_missing": 1000,
+                "unknown": 1,
+                "samples": 3,
+            },
+        )
+        self.report["checked"] = 4600
+        self.assertIsNone(status_view.payload(self.report)["proxy"]["last_missing"])
+        self.report["checked"] = 950
+        self.assertEqual(status_view.payload(self.report)["proxy"]["samples"], 1)
+
     def test_expiry_requires_valid_date_and_skips_unavailable_reports(self):
         self.report["certificates"] = {
             "checked": 123,
@@ -54,6 +73,7 @@ class StatusViewTests(unittest.TestCase):
         marker = "</script><script>private_marker()</script>"
         self.checks.update(vm=marker, manager=marker, unexpected=marker)
         self.report.update(email=marker, advisories={"error": marker})
+        self.report["proxy_history"] = [[1, marker], [2, "verified", marker]]
         status_view.publish(self.folder, self.report)
         page = self.folder / "OpenEMR Status.html"
         self.assertEqual(stat.S_IMODE(page.stat().st_mode), 0o600)
@@ -63,6 +83,7 @@ class StatusViewTests(unittest.TestCase):
         model = json.JSONDecoder().raw_decode(text.split("const data = ", 1)[1])[0]
         self.assertEqual(model["vm"], "unknown")
         self.assertIsNone(model["advisories"])
+        self.assertEqual(model["proxy"]["samples"], 1)
         self.report["checked"] = "unsafe"
         with self.assertRaises(ValueError):
             status_view.publish(self.folder, self.report)

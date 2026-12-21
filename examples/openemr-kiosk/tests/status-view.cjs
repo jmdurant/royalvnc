@@ -24,6 +24,7 @@ async function check() {
         assert.equal(await text('#state'), '19 of 19 checks passed');
         assert.match(await text('#cert'), /Controller/);
         assert.match(await text('#audit'), /Upstream notices/);
+        assert.match(await text('#history'), /of \d+ samples/);
         for (const width of [1280, 900, 768, 390, 320]) {
             await page.setViewport({width, height: 700});
             assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -31,6 +32,14 @@ async function check() {
         // Modify only this in-memory page to check fallback displays.
         await page.evaluate(() => { data.vm = 'stopped'; render(); });
         assert.equal(await text('#title'), 'Desktop asleep');
+        await page.evaluate(() => {
+            data.proxy = {since:now()-100, samples:4, unknown:1, missing:1, last_missing:now()-50};
+            render();
+        });
+        assert.match(await text('#history'), /2 of 4 samples/);
+        assert.match(await text('#history'), /Last failed identity check/);
+        assert.match(await text('#history'), /Manager checks unavailable/);
+        assert.equal(await text('#state'), '19 of 19 checks passed');
         await page.evaluate(() => {
             data.groups['Desktop services']['Desktop broker'] = false;
             data.advisories.scheduled = false;
@@ -49,6 +58,7 @@ async function check() {
         });
         assert.equal(await text('#title'), 'Status out of date');
         assert.doesNotMatch(await text('#checks'), /Passed/);
+        assert.doesNotMatch(await text('#history'), /samples/);
         assert.match(await text('#cert'), /Awaiting/);
         assert.match(await text('#audit'), /Awaiting/);
         await Promise.all([page.waitForNavigation(), page.click('#reload')]);

@@ -7,6 +7,15 @@
 }
 https://localhost:@CONTROLLER_PORT@ {
 	tls /tls.crt /tls.key
+	# These bidi streams can be quiet while the peer remains connected.
+	@streams {
+		method POST
+		header Content-Type application/grpc*
+		path /management.ManagementService/Job /management.ProxyService/SyncMappings /signalexchange.SignalExchange/ConnectStream
+	}
+	timeouts @streams {
+		read_timeout 30m
+	}
 	@grpc header Content-Type application/grpc*
 	reverse_proxy @grpc h2c://127.0.0.1:8080
 	@backend path /relay* /ws-proxy/* /api/* /oauth2/*

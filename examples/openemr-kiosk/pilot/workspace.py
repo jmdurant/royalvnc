@@ -493,6 +493,17 @@ pwd -P""",
         children = []
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
+        history = []
+        if not clinic and self.cfg.assignment == "https":
+            try:
+                previous = json.loads((BASE / "health.json").read_bytes())
+                if (
+                    isinstance(previous, dict)
+                    and previous.get("profile") == self.cfg.fingerprint()
+                ):
+                    history = previous.get("proxy_history")
+            except (OSError, ValueError):
+                pass
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 
         def finish(*_):
@@ -525,6 +536,11 @@ pwd -P""",
                     self.sync_proxy()
                 report = {"checked": int(time.time()), "checks": self.health()}
                 if self.cfg.assignment == "https":
+                    history = status_view.proxy_history(
+                        history, report["checked"], report["checks"]
+                    )
+                    report["profile"] = self.cfg.fingerprint()
+                    report["proxy_history"] = history
                     report["certificates"] = monitor.poll(pool, self.certificates)
                     report["advisories"] = advisories.poll(pool, self.advisories)
                     try:

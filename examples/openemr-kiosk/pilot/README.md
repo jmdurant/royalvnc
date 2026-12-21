@@ -33,6 +33,8 @@ Open `OpenEMR Status.html` in the local application folder. The Mac writes a pri
 
 Allow a second supervision cycle for the first certificate and advisory results. The Mac reads these independently once per hour and once every five minutes respectively. If collection fails, the supervisor retries after two minutes. A failed or missing probe never counts as a successful check. For details run `workspace.py check`, `workspace.py certificates` and `workspace.py advisories` with Python. If the page itself stops updating, inspect `health.json` and the login agent. This is a service view. Only a fresh login, search and session cleanup can establish employee readiness.
 
+**Recent proxy checks** shows up to one hour of samples for the current deployment. A missing identity means the manager could not verify the embedded NetBird source. An unavailable manager means the supervisor had no decision to report. Refresh after a failure to distinguish an ongoing issue from a recovery. The historical counts never grant access. They have no samples for intervals when the supervisor was off.
+
 ## Reinstall the supervisor
 
 From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.

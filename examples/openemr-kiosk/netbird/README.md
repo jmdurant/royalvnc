@@ -27,6 +27,20 @@ Bootstrap creates a recovery owner, encryption keys, a 30-day lab certificate an
 
 Caddy and management share the edge network namespace so that the embedded identity provider can reach its own HTTPS issuer. The backend listens on loopback. Test peers forward their own localhost traffic to Caddy without terminating TLS. This design is specific to the lab.
 
+## Keep private controller streams connected
+
+The pinned controller runs Caddy 2.11.9 on loopback. The default idle read timer can cut off a quiet bidirectional gRPC request after one minute. The [controller template](Caddyfile.in) uses a 30-minute idle read limit only for POST requests with a gRPC content type on the job, proxy mapping and signal streams. No additional routes are exposed. Browser login, viewer leases, the public-facing TLS service and Directory decision lifetimes are independent. See Caddy's [timeout options](https://caddyserver.com/docs/caddyfile/options#timeouts) and [per-request settings](https://caddyserver.com/docs/caddyfile/directives/timeouts).
+
+For the previous retained version, first verify the clinic is idle and the manager has no pending sign-in. Copy the current `netbird/Caddyfile.in` to **`Caddyfile.streams`** beside the existing controller files, leaving both existing files intact. Copy [stream_policy.py](stream_policy.py) beside `pilot.py`. Run as the controller owner from that directory.
+
+```sh
+python3 -B stream_policy.py check
+python3 -B stream_policy.py apply
+python3 -B proxy_source.py source >/dev/null
+```
+
+The installer accepts only the reviewed old and new templates and an exact match to the configured port. It validates the candidate in the running container, preserves the previous template under `private/`, updates the bind-mounted file in place and requests a [Caddy reload](https://caddyserver.com/docs/command-line#signals). Verify Caddy reports successful reload. Check private controller health, live proxy decisions, all signed-out redirects and the manager after old streams drain. Count timeout messages by RPC name only. Do not copy raw request logs. If a route fails to recover, run `python3 -B stream_policy.py rollback` from the same directory and check again. A fresh install already has the new template.
+
 ## Verify sign-in and isolation
 
 ```sh

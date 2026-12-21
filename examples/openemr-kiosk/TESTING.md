@@ -1,5 +1,21 @@
 # OpenEMR workspace test record
 
+## December 21 private NetBird connection stability
+
+During the pre-shift drill the manager briefly had no verified proxy identity. It recovered on a later refresh. The cause of that single missing observation is unresolved. Separately, the controller's Caddy 2.11.9 logs showed job requests failing at 60 seconds and idle reads timing out on two other streams. The broker reported recurring HTTP 502 and RST_STREAM events.
+
+Applied the [three-route idle timeout](netbird/README.md#keep-private-controller-streams-connected) to the controller's loopback listener. The running Caddy process validated the configuration and logged a successful reload at 22:27:19 UTC. Browser routes, lease timers, Directory freshness and the public HTTPS configuration were unchanged.
+
+| Controller timeout events | Five minutes before reload | First 61 s after reload | Next five minutes |
+| --- | ---: | ---: | ---: |
+| Signal ConnectStream | 19 | 4 | 0 |
+| Management Job | 19 | 4 | 0 |
+| Proxy SyncMappings | 5 | 1 | 0 |
+
+Counted messages containing timeout in the error or message fields for the named paths. The first minute included connections established before reload. The final interval also had no matching 502 or RST_STREAM messages on the broker. Across 91 observations at two-second intervals the manager always had a valid proxy decision. Maximum observed age was 23.81 seconds. This excludes long idle periods and does not test the new 30-minute boundary.
+
+Installed one hour of aggregate proxy history in the [private operator page](pilot/README.md#operator-dashboard). Reloaded only the Mac workspace supervisor while the guest was idle. Health returned in about four seconds, the bookmark was byte-identical and all five signed-out paths redirected with the expected callback and PKCE. The first status sample showed pending certificate and advisory probes. Chrome checks passed once the second sample arrived, including five viewport widths, historical failures independent of current status, refresh and no external requests.
+
 ## December 21 pre-shift wake
 
 The [plan](pilot/SETUP.md#prepare-an-assigned-desktop-before-a-shift) matched one enrolled Proxmox guest. All four VM entries remained stopped. The first actual start observed the assigned NetBird tunnel in **18.51 seconds**. A repeat on the running VM took **0.04 seconds** with the same QEMU PID. Both isolated lab clones and the template stayed off. The launcher and idle timer were active, the kiosk was inactive, and there was no active controller grant, clinical token, profile or new login. All 19 health checks passed. No recurring timer was enabled.

@@ -44,6 +44,7 @@ footer{padding:16px 0 0}
 <div class="summary"><div><h1 id="title">Workspace status</h1><p id="detail">Waiting for a local health report.</p></div><span class="tag" id="state" role="status">Unknown</span></div>
 <noscript>Enable JavaScript to view this local snapshot.</noscript>
 <div class="grid" id="checks"></div>
+<section id="history" style="margin-top:16px"><h2>Recent proxy checks</h2></section>
 <div class="grid pair">
 <section id="cert"><h2>Private certificates</h2></section>
 <section id="audit"><h2>Package monitoring</h2></section>
@@ -92,6 +93,18 @@ function render() {
         for (const [label, pass] of Object.entries(checks)) {
             row(section,label,!current ? 'Stale' : pass ? 'Passed' : 'Check',!current ? 'muted' : pass ? 'good' : 'bad');
         }
+    }
+    const history = id('history'), proxy = data.proxy;
+    history.replaceChildren(history.firstElementChild);
+    if (!current || !proxy) {
+        item(history,'p','Refresh for a current sample.','note');
+    } else {
+        const verified = proxy.samples - proxy.unknown - proxy.missing;
+        row(history,'Identity verified since ' + date(proxy.since),
+            verified + ' of ' + proxy.samples + ' samples',verified === proxy.samples ? 'good' : 'warn');
+        if (proxy.missing) row(history,'Last failed identity check',date(proxy.last_missing),'warn');
+        if (proxy.unknown) row(history,'Manager checks unavailable',String(proxy.unknown),'warn');
+        item(history,'p','Up to one hour of observations. Gaps between checks are unmeasured.','note');
     }
     const c = data.certificates, cert = id('cert');
     cert.replaceChildren(cert.firstElementChild);

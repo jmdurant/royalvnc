@@ -53,6 +53,40 @@ def flag(value):
     return value
 
 
+def proxy_history(previous, checked, checks):
+    """Retain one hour of supervisor samples, with no request or identity data."""
+    samples = []
+    if isinstance(previous, list):
+        for pair in previous[-200:]:
+            if (
+                isinstance(pair, list)
+                and len(pair) == 2
+                and type(pair[0]) is int
+                and checked - 3600 < pair[0] < checked
+                and (not samples or pair[0] > samples[-1][0])
+                and pair[1] in ("verified", "missing", "unknown")
+            ):
+                samples.append(pair)
+    outcome = "unknown"
+    if type(checks.get("proxy_source")) is bool:
+        outcome = "verified" if checks["proxy_source"] else "missing"
+    return samples + [[checked, outcome]]
+
+
+def proxy_summary(report):
+    samples = proxy_history(
+        report.get("proxy_history"), report["checked"], report["checks"]
+    )
+    missing = [t for t, status in samples if status == "missing"]
+    return {
+        "since": count(samples[0][0]),
+        "samples": len(samples),
+        "missing": len(missing),
+        "last_missing": count(missing[-1]) if missing else None,
+        "unknown": sum(status == "unknown" for _, status in samples),
+    }
+
+
 def certificates(data):
     import calendar
     import time
@@ -104,6 +138,7 @@ def payload(report):
     checks = report["checks"]
     data = {
         "checked": count(report["checked"]),
+        "proxy": proxy_summary(report),
         "vm": checks.get("vm")
         if checks.get("vm") in ("running", "stopped")
         else "unknown",
