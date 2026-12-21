@@ -256,15 +256,20 @@ Complete the Directory reader step below before serving a retained clinic. The a
 4. Reinstall the edge using the profile and commands above. Verify the public DNS names resolve to the VPN address. Reinstall both Mac login agents from the kiosk checkout. On first setup use the following commands.
 
 ```sh
-python3 -B pilot/workspace.py install
-python3 -B pilot/workspace.py install-clinic
+export DOD_AGENT_PYTHON=/Library/Developer/CommandLineTools/usr/bin/python3
+"$DOD_AGENT_PYTHON" -B pilot/workspace.py install
+"$DOD_AGENT_PYTHON" -B pilot/workspace.py install-clinic
 for name in com.desktopondemand.openemr com.desktopondemand.openemr.clinic; do
     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$name.plist"
 done
 python3 -B pilot/workspace.py check
 ```
 
-For a running agent use `launchctl kickstart -k "gui/$(id -u)/$name"` after updating scripts. To reload a changed plist, use `launchctl bootout "gui/$(id -u)/$name"` and bootstrap the plist again. Stop only the clinic agent for offline checks. Confirm its database stopped before repeating an offline command. The previous supervisor and edge files can be restored from the private pre-clinic backups.
+Use a local Python 3.9+ binary for both agents. The default is the separate Apple Command Line Tools installation. Set `DOD_AGENT_PYTHON` during both installs to choose a different local interpreter. The macOS `/usr/bin/python3` selector can point at a removable Xcode volume. The installer rejects that selector, a shim launching a different executable, or an interpreter, MariaDB or PHP binary on a different volume from Application Support. Check the paths after moving Homebrew or changing toolchains.
+
+For a running agent use `launchctl kickstart -k "gui/$(id -u)/$name"` after updating scripts. To reload changed plists, first drain the clinic and stop the assigned VM. Confirm zero active grants via `pilot/observe.py`. Back up the installed scripts and plists privately. Use `launchctl bootout "gui/$(id -u)/$name"` for the clinic, wait for `$BASE/clinic/db.pid` and `$BASE/clinic/mysql.sock` to disappear, then unload the workspace job. Bootstrap both plists in the order above. Verify each loaded program with `launchctl print "gui/$(id -u)/$name"`. Stop only the clinic agent for offline checks. Confirm its database stopped before repeating an offline command. The previous supervisor and edge files can be restored from the private pre-clinic backups.
+
+The socket-only MariaDB child sets `UMASK=0600` and `UMASK_DIR=0700` so an unexpected shutdown leaves a private PID file the supervisor can validate. The database directory, its parent and the clinic remain private. Never remove a live database's PID file or socket. Run `"$DOD_AGENT_PYTHON" -B tests/clinic-restart.py` with the installed MariaDB utilities on PATH to exercise recovery in a fresh temporary directory. The test stops only the database it creates.
 
 The `clinic_service` check follows the private TLS connection through Caddy to the Mac service and compares deployment fingerprints. The employee route admits only the module's authorization, callback, confirmation and stock consent paths. The token, synthetic read and service probes require a connection from and to the controller's loopback address. The broker must enable `DOD_CLINIC_RECEIPTS=1` under its private systemd runtime directory. It writes a one-use hash of each sign-in request. The clinic checks the exact request against the broker over SSH and rechecks the live Directory decision for this assignment. During migration, a loopback assignment or missing clinical binding still denies sign-in. Only a full browser exercise proves the account, PKCE, consent, desktop and application work together.
 

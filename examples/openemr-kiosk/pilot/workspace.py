@@ -26,6 +26,7 @@ else:
 HOME = Path.home()
 BASE = deployment.BASE
 SCRIPT = BASE / "workspace.py"
+CLT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3"
 LIMA = "/opt/homebrew/bin/limactl"
 LABEL = "com.desktopondemand.openemr"
 PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
@@ -113,6 +114,34 @@ def certificate_report(values, manager_pin, now):
         }
         for key in ("controller", "proxy")
     }
+
+
+def agent_python():
+    """Use an installed binary independent of xcode-select and removable drives."""
+    binary = Path(os.environ.get("DOD_AGENT_PYTHON", CLT_PYTHON))
+    if (
+        not binary.is_absolute()
+        or binary == Path("/usr/bin/python3")
+        or not binary.is_file()
+        or not os.access(binary, os.X_OK)
+        or binary.stat().st_dev != BASE.stat().st_dev
+        or binary.stat().st_uid not in (0, os.getuid())
+        or binary.stat().st_mode & 0o022
+    ):
+        raise ValueError("Choose a local Python interpreter for the login agents")
+    # Reject shims that delegate to an external Xcode, pyenv or checkout.
+    code = (
+        "import json, os, sys, ssl, socketserver, concurrent.futures; "
+        "print(json.dumps([sys.version_info >= (3, 9), sys.executable, sys.base_prefix]))"
+    )
+    ok, exe, prefix = json.loads(output([str(binary), "-I", "-B", "-c", code]))
+    if (
+        not ok
+        or not binary.samefile(exe)
+        or Path(prefix).stat().st_dev != BASE.stat().st_dev
+    ):
+        raise ValueError("Use a local Python 3.9+ installation")
+    return str(binary)
 
 
 class BackgroundMonitor:
@@ -520,26 +549,33 @@ pwd -P""",
     def install_clinic(self):
         if not (BASE / "clinic/retained-clinic").is_file():
             raise ValueError("Prepare the synthetic clinic first")
-        binaries = [shutil.which(name) for name in ("mariadbd", "php", "php-cgi")]
-        if not all(binaries):
+        job = plistlib.loads(PLIST.read_bytes())
+        python = agent_python()
+        if job["ProgramArguments"][0] != python:
+            raise ValueError("Reinstall the workspace supervisor with the same Python")
+        binaries = [
+            shutil.which(name) for name in ("mariadbd", "mariadb", "php", "php-cgi")
+        ]
+        if not all(
+            p and Path(p).is_absolute() and Path(p).stat().st_dev == BASE.stat().st_dev
+            for p in binaries
+        ):
             raise ValueError("Add MariaDB and PHP to PATH first")
         for name in ("clinic.py", "check-clinic.php", "revoke-clinic.php"):
             copy = BASE / (name + ".next")
             copy.write_bytes(Path(__file__).with_name(name).read_bytes())
             copy.chmod(0o600)
             copy.replace(BASE / name)
-        job = plistlib.loads(PLIST.read_bytes())
         job["Label"] = LABEL + ".clinic"
         job["ProgramArguments"] = [
-            "/usr/bin/python3",
+            python,
             "-B",
             str(SCRIPT),
             "serve-clinic",
         ]
         paths = [str(Path(p).parent) for p in binaries]
-        job["EnvironmentVariables"]["PATH"] = (
-            ":".join(dict.fromkeys(paths)) + ":" + job["EnvironmentVariables"]["PATH"]
-        )
+        paths.extend(job["EnvironmentVariables"]["PATH"].split(":"))
+        job["EnvironmentVariables"]["PATH"] = ":".join(dict.fromkeys(paths))
         CLINIC_PLIST.write_bytes(plistlib.dumps(job))
         print("Installed the retained clinic LaunchAgent.")
 
@@ -547,6 +583,7 @@ pwd -P""",
         if not self.desk.is_dir() or not (self.desk / "manager_hosts").is_file():
             raise RuntimeError("The retained manager has not been provisioned")
         self.manager_ssh()
+        python = agent_python()
         for name in ("deployment.py", "status.html", "status_view.py"):
             copy = BASE / (name + ".next")
             copy.write_bytes(Path(__file__).with_name(name).read_bytes())
@@ -559,7 +596,7 @@ pwd -P""",
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         job = {
             "Label": LABEL,
-            "ProgramArguments": ["/usr/bin/python3", "-B", str(SCRIPT), "supervise"],
+            "ProgramArguments": [python, "-B", str(SCRIPT), "supervise"],
             "RunAtLoad": True,
             "KeepAlive": True,
             "ThrottleInterval": 20,
@@ -574,7 +611,7 @@ pwd -P""",
         )
         command = BASE / "OpenEMR Pilot.command"
         command.write_text(
-            '#!/bin/sh\nexec /usr/bin/python3 -B "$(dirname "$0")/workspace.py" open\n'
+            f'#!/bin/sh\nexec {shlex.quote(python)} -B "$(dirname "$0")/workspace.py" open\n'
         )
         command.chmod(0o700)
         print("Installed LaunchAgent and bookmark under Application Support.")

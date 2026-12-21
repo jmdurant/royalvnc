@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 login agent recovery
+
+The Mac's system Python selector resolved to Xcode on an external SSD. Both [login agents](pilot/SETUP.md#connect-the-retained-clinic) and the manual opener now use the internal Command Line Tools Python. Verified the live parent and clinic child executable paths. The bookmark remained byte-for-byte identical. No macOS reboot, logout or drive removal occurred.
+
+A disposable MariaDB 11.4 process left a 0660 PID file and a stale socket after an abrupt stop. The clinic's owner-only file check refused the next launch. Ran `tests/clinic-restart.py` with explicit MariaDB creation modes. The new PID was 0600, the next instance opened and answered a SQL query, and a graceful stop cleared both files. The live clinic was never forcibly stopped.
+
+With no active clinical grants, stopped the idle guest, unloaded the clinic and workspace agents, waited for normal database cleanup and reloaded both plists. A direct check passed all 19 tests nine seconds after unloading started. The first dashboard sample correctly showed the clinic still starting. The following sample was healthy, with both monitor results and the VM still asleep. All eight clinic preflight checks passed, including our SSO module, callback, client and scopes. Five signed-out routes redirected to the expected NetBird authorization endpoint with S256. No access or refresh token remained active. This covers the two jobs after Mac login, separately from a complete boot and employee sign-in.
+
 ## December 21 local operator page
 
 Reloaded the Mac workspace supervisor with the original employee bookmark unchanged. The first snapshot showed pending background probes. The next had 19/19 checks, both live certificate expiry dates and the current Proxmox advisory summary. The HTML file was owner-only. Chrome opened it in an isolated profile and loaded no external resources. Tested widths of 1280, 900, 768, 390 and 320 pixels. In-memory changes covered sleep, service failure, expired certificate, inactive scheduler, stale results and refresh. The separate Chrome session fixture passed all 15 paths including timeout, interrupted video and successful logout. Neither test represents physical phone coverage.

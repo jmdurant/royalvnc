@@ -1,12 +1,81 @@
 """Tests for retained infrastructure. No live Google, DNS or Proxmox calls."""
 
 import json
+import os
+import plistlib
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from pilot import deployment, manager, workspace
+
+
+class LoginAgentTests(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.job = self.base / "supervisor.plist"
+        self.clinic = self.base / "clinic.plist"
+        self.enterContext(
+            patch.multiple(
+                workspace,
+                BASE=self.base,
+                SCRIPT=self.base / "workspace.py",
+                PLIST=self.job,
+                CLINIC_PLIST=self.clinic,
+            )
+        )
+        self.enterContext(patch.dict(os.environ, DOD_AGENT_PYTHON=sys.executable))
+
+    def test_reject_selector_relative_and_redirected_runtime(self):
+        for path in ("/usr/bin/python3", "python3", "./python3"):
+            with (
+                patch.dict(os.environ, DOD_AGENT_PYTHON=path),
+                self.assertRaises(ValueError),
+            ):
+                workspace.agent_python()
+        shim = self.base / "shim"
+        shim.write_text("#!/bin/sh\nexit 1\n")
+        shim.chmod(0o700)
+        with (
+            patch.dict(os.environ, DOD_AGENT_PYTHON=str(shim)),
+            patch.object(
+                workspace,
+                "output",
+                return_value=json.dumps([True, sys.executable, sys.base_prefix]),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            workspace.agent_python()
+
+    def test_installed_agents_and_manual_launcher_use_same_python(self):
+        cfg = Mock(desktop="assigned", manager="host")
+        cfg.plan.return_value = {"bookmark": "https://example.invalid/"}
+        desk = self.base / cfg.desktop
+        desk.mkdir(mode=0o700)
+        (desk / "manager_hosts").touch(mode=0o600)
+        (self.base / "clinic").mkdir()
+        (self.base / "clinic/retained-clinic").touch()
+        app = workspace.Workspace(cfg)
+        binary = str(self.base / "Python With Spaces")
+        with (
+            patch.object(workspace, "agent_python", return_value=binary),
+            patch.object(workspace.shutil, "which", return_value=str(self.base)),
+        ):
+            app.install()
+            app.install_clinic()
+        for path, op in ((self.job, "supervise"), (self.clinic, "serve-clinic")):
+            job = plistlib.loads(path.read_bytes())
+            self.assertEqual(
+                job["ProgramArguments"], [binary, "-B", str(workspace.SCRIPT), op]
+            )
+        self.assertIn(
+            f"exec '{binary}' -B", (self.base / "OpenEMR Pilot.command").read_text()
+        )
+        for name in ("status.html", "status_view.py", "deployment.py", "clinic.py"):
+            self.assertTrue((self.base / name).is_file())
 
 
 class CertificateTests(unittest.TestCase):

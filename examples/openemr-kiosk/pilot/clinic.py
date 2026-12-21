@@ -165,6 +165,9 @@ def database(cfg):
                 "--secure-file-priv=" + str(LAB),
                 "--log-error=" + str(LAB / "db.log"),
             ],
+            # MariaDB uses its own creation modes even with a private parent
+            # umask. A stale pid file must still pass owned() after a crash.
+            env={**os.environ, "UMASK": "0600", "UMASK_DIR": "0700"},
             cwd=LAB,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -196,6 +199,7 @@ def database(cfg):
                 time.sleep(0.2)
             else:
                 raise TimeoutError("Database unavailable")
+            owned(pid)
             yield db
         finally:
             if db.poll() is None:
