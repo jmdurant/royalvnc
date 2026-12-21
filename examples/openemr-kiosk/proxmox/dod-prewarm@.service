@@ -1,0 +1,26 @@
+[Unit]
+Description=Preassigned OpenEMR desktop warm-up (%i)
+After=dod-workspace.service dod-access.service
+Requisite=dod-workspace.service
+
+[Service]
+Type=oneshot
+User=dod-workspace
+WorkingDirectory=/opt/dod-workspace
+EnvironmentFile=/etc/dod-workspace/config
+EnvironmentFile=-/opt/dod-workspace/access/mode
+EnvironmentFile=/etc/dod-workspace/prewarm.conf
+Environment=DOD_PVE_CA=/etc/dod-workspace/pve-ca.pem
+LoadCredential=wake.token:/etc/dod-workspace/wake.token
+ExecStart=/usr/bin/python3 -B -m proxmox.prewarm %i
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+TimeoutStartSec=200

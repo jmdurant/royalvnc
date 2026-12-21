@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepare assigned OpenEMR desktops before a shift
+
+[Timer]
+OnCalendar=@SHIFT@
+Unit=dod-prewarm@run.service
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

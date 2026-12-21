@@ -449,6 +449,19 @@ Every six hours the manager checks advisories for NetBird, Selkies, Jitsi Meet, 
 
 These checks do not inventory the manager, templates, other guests, the Mac or controller. A source match needs review against the architecture, shipped binaries and configuration. Inspect unmatched sources separately. A guest without a commissioned release label may be monitored but cannot be promoted. No package installation or image switch is scheduled. To suspend monitoring, disable both timers with `sudo systemctl disable --now dod-pilot-audit@{watch,refresh}.timer` in Bash on the manager. Keep the scan history for recovery.
 
+## Prepare an assigned desktop before a shift
+
+The manager can bring a preassigned Proxmox guest up before the employee opens the bookmark. The job never opens Chromium, starts a viewer, signs in, issues a clinical grant or suppresses [guest idle shutdown](../launcher/README.md#optional-idle-shutdown). The running VM consumes resources even if no one arrives. Use a start time within the configured idle window and keep the ordinary on-demand route available.
+
+1. On the Mac, run `python3 -B pilot/workspace.py check` and check the deployed HTTPS profile, assigned guest and private routes. Confirm that the guest's `dod-idle.timer` is enabled. The current pilot supports one assigned desktop. Avoid overlap with a cold-start trial, maintenance, a pending sign-in or a deliberate shutdown.
+2. Run `python3 -B pilot/install-prewarm` from the checkout. This uses the existing pinned SSH path. The manager checks the clinic client, guest UUID, Directory decision, current broker invocation, proxy observation and absence of a maintenance hold. It installs the [job](../proxmox/dod-prewarm@.service) with the existing VM wake credential and an operator-reviewed list of assignment and identity fingerprints. It runs the plan only. A replacement assignment requires a fresh review and reinstall. No OAuth credentials go to the warm-up job.
+3. On the manager, run `sudo systemctl start dod-prewarm@plan.service` to check without starting any VM. For a single start use `sudo systemctl start dod-prewarm@run.service`. Review `sudo journalctl -u dod-prewarm@run.service -n 6 -o cat`. A ready tunnel means the expected VM and NetBird address were observed. Follow with the Mac health check and a [fresh employee trial](#time-a-fresh-employee-login) to test the application.
+4. A blocked or pending desktop fails the job. Check maintenance, assignments, proxy and Directory freshness before retrying. Changed or missing identity data never selects a spare VM. There is one start attempt per selected VM. The job does not power anything off if access changes while it is waiting. Access enforcement and the idle timer are independent.
+
+**Optional recurrence.** No schedule is installed by default. For an agreed shift, render the [timer template](../proxmox/dod-prewarm.timer.in) with a reviewed systemd calendar in place of `@SHIFT@`. For example, `Mon..Fri *-*-* 07:55:00 America/New_York` starts five minutes before an 8 a.m. weekday shift. Verify it with `systemd-analyze calendar` and `systemd-analyze verify`. Install the result under `/etc/systemd/system/dod-prewarm.timer`, run `sudo systemctl daemon-reload`, then `sudo systemctl enable --now dod-prewarm.timer`. Check the next start with `systemctl list-timers dod-prewarm.timer`. Missed starts do not run later. Use `sudo systemctl disable --now dod-prewarm.timer` before changing assignments or resuming on-demand operation.
+
+The [worker](../proxmox/prewarm.py) also accepts a bounded list of reviewed assignments on a general Proxmox broker. Multiple targets have only been tested with fixtures. The eight-entry guard limits a job's scope and says nothing about host capacity. The retained installer deliberately enforces one VM. Automatic employee assignment and a shared pool of unassigned VMs are separate work.
+
 ## Recovery and restart drill
 
 | Observation | Check and recovery |

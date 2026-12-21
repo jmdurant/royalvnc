@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 pre-shift wake
+
+The [plan](pilot/SETUP.md#prepare-an-assigned-desktop-before-a-shift) matched one enrolled Proxmox guest. All four VM entries remained stopped. The first actual start observed the assigned NetBird tunnel in **18.51 seconds**. A repeat on the running VM took **0.04 seconds** with the same QEMU PID. Both isolated lab clones and the template stayed off. The launcher and idle timer were active, the kiosk was inactive, and there was no active controller grant, clinical token, profile or new login. All 19 health checks passed. No recurring timer was enabled.
+
+A later repeat reported one blocked desktop. The proxy observation was missing while the Directory and guest checks passed. The supervisor restored the observation and a subsequent run accepted the same running VM in 0.07 seconds. Treat this as a failed readiness sample. The job did not try another guest. These times end at tunnel readiness. The employee's browser, prompts and first usable action were outside this test.
+
 ## December 21 clipboard, file transfer and release timing
 
 Ran the [offline checks](tests/media/README.md#offline-proxmox-lab) on the same no-NIC clone after a clean boot. Three runs accepted an ordinary key through Selkies. Ctrl+V pasted only the guest marker. Ctrl+C changed only the guest clipboard. Each viewer frame received the generated filename in a drop event. The guest input and home stayed clear of the file. In the latter two runs a separate test download succeeded on each side and the viewer received only its own file. These checks exercise Chromium keyboard shortcuts, drag and drop and an ordinary in-app download on two X displays. They do not cover native pickers, mobile clients, uploads to other sites or other exfiltration paths.

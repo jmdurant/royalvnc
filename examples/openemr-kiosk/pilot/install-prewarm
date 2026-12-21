@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Install and check an on-demand warm-up on the private, single-VM manager."""
+
+import io
+import shlex
+import subprocess
+import tarfile
+from pathlib import Path
+
+import deployment
+from workspace import Workspace
+
+ROOT = Path(__file__).resolve().parent.parent
+FILES = ("proxmox/prewarm.py", "proxmox/dod-prewarm@.service")
+INSTALL = r"""
+set -euo pipefail
+umask 077
+cd /opt/dod-workspace
+exec 9>/run/dod-install-prewarm.lock
+flock -n 9
+for unit in dod-prewarm@plan.service dod-prewarm@run.service dod-prewarm.timer; do
+    if systemctl is-active --quiet "$unit"; then exit 1; fi
+done
+stage=$(mktemp -d /root/dod-prewarm.XXXXXXXX)
+tar --no-same-owner -xf - -C "$stage"
+# Keep the broker's private credentials out of the new process. Only the VM
+# wake credential is needed at run time, in a systemd credentials directory.
+python3 -B - "$1" "$stage" <<'PY'
+import runpy, sys
+from pathlib import Path
+from pilot import deployment, manager
+from maintenance.identity import asset
+cfg = deployment.load(deployment.MANAGER, owner=0)
+if cfg.assignment != "https" or cfg.fingerprint() != sys.argv[1]:
+    sys.exit("Different deployment")
+stage = Path(sys.argv[2])
+_, desk = manager.target(cfg)
+info = manager.handoff(cfg)
+if info["server"] != cfg.origin("clinic") or info["bindings"][asset(desk)]["client_id"] != cfg.provider_client:
+    sys.exit("Different clinic")
+module = runpy.run_path(str(stage/"proxmox/prewarm.py"))
+if not module["eligible"](desk, module["binding"](desk, info["bindings"][asset(desk)]["google_id"]), True):
+    sys.exit("Check holds and live Directory and proxy decisions")
+module["broker_receipt"]({desk.email: desk})
+(stage / "prewarm.list").write_text(module["review"]({desk.email: desk}, [desk], info))
+PY
+printf '%s\n' DOD_EMBEDDED_PROXY=1 > "$stage/prewarm.conf"
+systemd-analyze verify "$stage/proxmox/dod-prewarm@.service"
+put() {
+    local source=$1 target=$2 mode=$3 group=$4
+    test ! -L "$target"
+    if test -e "$target"; then
+        cp -p "$target" "$stage/previous-$(basename "$target")"
+    fi
+    install -o root -g "$group" -m "$mode" "$source" "$target.next"
+    mv -T "$target.next" "$target"
+}
+put "$stage/proxmox/prewarm.py" proxmox/prewarm.py 644 root
+put "$stage/proxmox/dod-prewarm@.service" /etc/systemd/system/dod-prewarm@.service 644 root
+put "$stage/prewarm.conf" /etc/dod-workspace/prewarm.conf 600 root
+put "$stage/prewarm.list" /etc/dod-workspace/prewarm.list 640 dod-workspace
+systemctl daemon-reload
+systemctl start dod-prewarm@plan.service
+echo 'Preflight passed. No timer was enabled or desktop started.'
+"""
+
+
+def main():
+    cfg = deployment.load()
+    if cfg.assignment != "https":
+        raise SystemExit("Requires the commissioned HTTPS deployment")
+    payload = io.BytesIO()
+    with tarfile.open(mode="w", fileobj=payload) as archive:
+        for name in FILES:
+            path = ROOT / name
+            if path.resolve() != path or not path.is_file():
+                raise SystemExit("Missing or linked file in installer")
+            archive.add(path, arcname=name, recursive=False)
+    cmd = "sudo -n bash -c " + shlex.quote(INSTALL) + " -- " + cfg.fingerprint()
+    subprocess.run(
+        [*Workspace(cfg).manager_ssh(), cfg.node, cmd],
+        input=payload.getvalue(),
+        timeout=90,
+        check=True,
+    )
+
+
+if __name__ == "__main__":
+    main()

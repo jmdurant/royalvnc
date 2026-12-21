@@ -27,6 +27,8 @@ Use `python3 -B workspace.py advisories` for the [scheduled advisory checks](SET
 
 ## Operator dashboard
 
+An optional [pre-shift warm-up](SETUP.md#prepare-an-assigned-desktop-before-a-shift) starts the commissioned VM ahead of sign-in. The default remains on demand. Both paths leave Google authentication and the OpenEMR grant to the employee.
+
 Open `OpenEMR Status.html` in the local application folder. The Mac writes a private, read-only snapshot after each HTTPS health check. It includes the 19 named checks, guest power state, internal certificate dates and advisory counts. There are no patient or employee details, remote scripts or control buttons. The employee bookmark is separate. Select **Refresh** to read a new snapshot. The open page marks checks stale after two minutes even if the supervisor has stopped. A stopped, healthy VM can start on demand.
 
 Allow a second supervision cycle for the first certificate and advisory results. The Mac reads these independently once per hour and once every five minutes respectively. If collection fails, the supervisor retries after two minutes. A failed or missing probe never counts as a successful check. For details run `workspace.py check`, `workspace.py certificates` and `workspace.py advisories` with Python. If the page itself stops updating, inspect `health.json` and the login agent. This is a service view. Only a fresh login, search and session cleanup can establish employee readiness.
