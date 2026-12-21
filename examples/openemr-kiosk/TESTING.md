@@ -1,5 +1,25 @@
 # OpenEMR workspace test record
 
+## Safari through the retained HTTPS bookmark
+
+On December 21, 2026 the tester reached the Flutter dashboard on a warm Debian VM through the trusted bookmark, NetBird, Google MFA and our `oe-module-workspace-sso` on stock OpenEMR. The first Google account had no desktop. NetBird recorded a different login and Safari showed a denial. There was no corresponding new clinic authorization or MFA acceptance. The assigned account then succeeded. The clinic contained zero patients.
+
+| Time (UTC) | Observation |
+| --- | --- |
+| 20:32:58.630 | NetBird recorded the assigned login |
+| 20:33:02–03 | Workspace authorization reached OpenEMR and the module accepted Google MFA |
+| 20:33:09 | Consent posted with persistence off |
+| 20:33:10.579 | Kiosk service started on the running VM |
+| 20:33:12.864 | First claim, 707 ms after handoff became available |
+| 20:33:13–14.012 | OpenEMR issued one access record and the running kiosk marked delivery |
+| 20:33:41 | The assigned client and user made a Patient search. The tester confirmed using search |
+| 20:35:14.301 | Kiosk stopped and tester reported the session ended |
+| 20:35:16–28 | No unrevoked access records on the first poll. Follow-up checks confirmed both native token records revoked, no persistent consent, controller state cleared, runtime directory and browser profile gone and both guest listeners closed |
+
+The interval between NetBird login and delivery was **about 15.4 seconds**, including consent. These are separate host clocks. The tester confirmed the dashboard before searching. The first usable keystroke was not timed. The 42-second interval to the audited request includes time the tester spent before searching. Repeat with a standardized first action to evaluate the 30-second target. Still open for this route are cold and post-reboot login, privileged-read denial, visual checks of session endings and live revocation mid-session.
+
+The 13 clinic API log entries reviewed at this point contained no observed authorization-code, state, secret or bearer values in the inspected fields and no response bodies. Stock OpenEMR created a refresh **record** even with `offline_access` excluded. The broker rejects a returned refresh credential. The access and refresh records both showed revoked after disconnect. The disposable module replay also checks both tables after cleanup. Keep checking both on upgrades.
+
 **2026-12-21 · [Provider startup](pilot/SETUP.md#measure-the-provider-startup).** The retained candidate used app revision `5ef22a94` and its generated Build Customizer profile. Verified the release checksums, matched 109 staged files to the sealed web archive and compared the guest's index, config, Flutter bootstrap, app JS and Wasm and skwasm binary with the candidate. The Mac and guest used different hardware and timing boundaries.
 
 | Mac Chrome 159 renderer | Navigation to local claim response in ms | Median |

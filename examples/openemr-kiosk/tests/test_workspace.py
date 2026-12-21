@@ -88,6 +88,27 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(request(self.app, desk, "/ready")[0], 204)
             provider.ready.assert_called_with(desk, False)
 
+    def test_unassigned_bookmark_explains_retry_without_revealing_assignment(self):
+        bodies = []
+        for changes in [
+            {"HTTP_X_NETBIRD_USER":"wrong@example.invalid"},
+            {"HTTP_X_NETBIRD_USER":""},
+            {"REMOTE_ADDR":"127.0.0.1"},
+        ]:
+            code, headers, page = request(self.app, LOCAL, "/", REQUEST_METHOD="GET",
+                **{"HTTP_HOST":ENTRY,"REMOTE_ADDR":PROXY,**changes})
+            self.assertEqual(code,403)
+            self.assertEqual(headers["Cache-Control"],"no-store")
+            self.assertNotIn("Location",headers)
+            self.assertIn(b"private or incognito",page)
+            for excluded in (LOCAL.email,LOCAL.host,PROXY,"wrong@example.invalid","<script"):
+                self.assertNotIn(excluded.encode(),page)
+            bodies.append(page)
+        self.assertEqual(len(set(bodies)),1)
+        self.assertEqual(request(self.app, LOCAL, "/access", HTTP_X_NETBIRD_USER="")[2],b"")
+        for provider in self.providers.values():
+            provider.ready.assert_not_called()
+
     def test_never_powers_on_without_matching_proxy_origin_and_account(self):
         for change in [
             {"REMOTE_ADDR": PROXY, "HTTP_X_FORWARDED_FOR": LOCAL.proxy},

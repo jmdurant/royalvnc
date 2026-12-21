@@ -1,8 +1,8 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Next milestone** — verify the corrected broker exchange through the [retained HTTPS route](pilot/SETUP.md#employee-route-acceptance). The bookmark wakes the VM and reaches our OpenEMR module. The module denied a browser session without MFA evidence and accepted a fresh Google two-step sign-in. The operator reached the desktop. Repeat the [earlier dashboard and audit checks](TESTING.md#assigned-desktop-with-a-recurring-directory-check), then verify macOS restart and each session ending. Measure cold and warm startup separately. Keep the current manager and clone.
+**Next milestone** — repeat the [successful Safari login, search and teardown](TESTING.md#safari-through-the-retained-https-bookmark) on a cold VM and measure time to the first usable action on both paths. The warm VM delivered the grant about 15.4 seconds after NetBird recorded login. Keep the commissioned manager and clone. Test the [employee route](pilot/SETUP.md#employee-route-acceptance) after a Mac restart when the operator schedules one.
 
-On December 21 the [cold boot and successful login](TESTING.md#assigned-desktop-with-a-recurring-directory-check) were separate runs. The cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. Adding those times would give a misleading estimate. The successful path included an explicit Google account confirmation and OpenEMR consent.
+In the [earlier trials](TESTING.md#assigned-desktop-with-a-recurring-directory-check) the cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. The starting events differ between these trials. Keep the measurements separate.
 
 ## Keep the harness between runs
 

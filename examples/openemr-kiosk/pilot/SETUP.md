@@ -396,7 +396,9 @@ With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify `qm
 
 ## Employee route acceptance
 
-Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
+The [first warm Safari run](../TESTING.md#safari-through-the-retained-https-bookmark) passed through search and cleanup. Keep the other checks below open until recorded.
+
+On the Mac with the retained clinic running and `mariadb` on PATH, run `python3 -B pilot/observe.py --watch 600` before sign-in. Omit the flag for one snapshot. The first line gives the baseline. Subsequent lines contain changes only. The tool validates the selected deployment, assigned user UUID, client and empty patient table. It reads the controller at most once per ten seconds and reports the latest assigned and other login times in UTC without account names. A change to the other timestamp can come from any other login. Confirm the browser outcome with the tester. Clinic request counts do not establish response status or dashboard readiness. Check that both unrevoked counts return to zero and verify guest cleanup independently. Do not save cookies, codes, email addresses or request contents in the test record.
 
 - Exercise the trusted issuer with the NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
 - Recheck the installed [oe-module-workspace-sso](../sso/oe-module-workspace-sso/README.md) on the stock synthetic OpenEMR clinic. Route the [one-time account confirmation POST](../sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) and normal consent requests. Connect the guest and broker. Require the same Google identity and reject a wrong user before wake.

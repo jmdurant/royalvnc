@@ -966,6 +966,14 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
                 b.adapter.next_check = 0
                 b.adapter.sweep()
                 assert b.adapter.bearer is None and not b.adapter.cleanup_pending
+                # Stock OpenEMR can retain a refresh record even when its
+                # response excludes the refresh token. Both tables must close.
+                assert (
+                    db(
+                        "SELECT COUNT(*) FROM api_refresh_token WHERE client_id='workspace-test' AND revoked=0"
+                    )
+                    == "0"
+                )
                 assert (
                     db(
                         "SELECT COUNT(*) FROM api_token WHERE client_id='workspace-test' AND revoked=0"

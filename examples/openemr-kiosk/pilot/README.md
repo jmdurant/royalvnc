@@ -19,7 +19,7 @@ python3 -B workspace.py stop
 
 The operator controls apply only to the commissioned VM 2102. They compare its name, node and UUID to the existing assignment before acting. The start path reuses the broker's VM-scoped API token. Stop runs the guest idle check under the launcher lock, refuses a busy guest and never forces a shutdown. The guest's own idle timer checks for 15 minutes of continuous inactivity, absence of logins, grants and browser state. It can sleep between appointments. Use the [provisioning CLI](../proxmox/README.md) for a **new** assignment. It refuses to overwrite a VM. The bridge in this pilot has a single guest lease. Expand it before adding another guest.
 
-The installed bookmark is `OpenEMR Workspace.webloc`. Its target is `https://workspace.dod.vr2fit.com:19443/`. The private edge routes signed-out requests to NetBird. The supervisor checks the workspace and desktop redirects, private clinic service, current reverse proxy source, Directory decision and installed clinic binding. A complete Google login remains a separate acceptance test. The [clinic login agent](SETUP.md#connect-the-retained-clinic) must also be installed.
+The installed bookmark is `OpenEMR Workspace.webloc`. Its target comes from the deployment profile. The private edge routes signed-out requests to NetBird. The supervisor checks the workspace and desktop redirects, private clinic service, current reverse proxy source, Directory decision and installed clinic binding. The [clinic login agent](SETUP.md#connect-the-retained-clinic) must also be installed. The [warm Safari acceptance run](../TESTING.md#safari-through-the-retained-https-bookmark) covered Google login, the dashboard, a synthetic search and cleanup.
 
 ## Reinstall the supervisor
 

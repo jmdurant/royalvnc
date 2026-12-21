@@ -17,6 +17,34 @@ from .assignment import VPN, directory, hostname
 from .handoff import Handoff
 
 
+# Never reveal which account or address the broker expected. Keep the same
+# response for an unknown identity, stale proxy source or wrong hostname.
+ACCESS_HELP = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Check your account · OpenEMR workspace</title>
+<style>
+body { margin:0; padding:1rem; min-height:100dvh; box-sizing:border-box; display:grid;
+       place-items:center; background:#eef4f7; color:#123549; font:16px/1.55 system-ui }
+main { background:white; border:1px solid #cedee6; width:min(100%,29rem);
+       box-sizing:border-box; padding:clamp(1.4rem,6vw,2.25rem); border-radius:1rem }
+strong { color:#056558 }
+h1 { font-size:1.55rem; line-height:1.2 }
+p { color:#435f70 }
+p:last-child { font-size:.9rem; margin-bottom:0; padding-top:1rem; border-top:1px solid #dbe6eb }
+</style>
+<main>
+  <strong>OpenEMR workspace</strong>
+  <h1>Check your Google account</h1>
+  <p>We couldn’t open an assigned desktop with this sign-in.</p>
+  <p>Open your workspace bookmark in a new private or incognito window.
+     Choose the Google account your organization assigned to this desktop.</p>
+  <p>Already using that account? Contact your administrator to check your access.</p>
+</main>
+</html>""".encode()
+
+
 class Workspace:
     def __init__(
         self,
@@ -129,7 +157,9 @@ class Workspace:
                 or env.get("REMOTE_ADDR") != expected
                 or (not entry and env.get("HTTP_HOST") != desk.host)
             ):
-                return reply("403 Forbidden", b"No desktop assigned to this account.")
+                if env["REQUEST_METHOD"] == "GET" and path == "/":
+                    return reply("403 Forbidden", ACCESS_HELP)
+                return reply("403 Forbidden")
         if denied := self.refusal(desk):
             return reply(denied)
         if path == "/guest-access":
