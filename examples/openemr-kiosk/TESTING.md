@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## Search-only provider candidate
+
+On December 21, 2026 the full provider requested 133 entries after excluding offline access. These included 68 reads and 61 writes despite the synthetic clinic exposing only a limited search and a capability check. The [isolated candidate](pilot/SETUP.md#build-and-test-the-search-only-provider) used the same source and Customizer settings with one resource read and four protocol entries. The JS and Wasm artifacts each contained just the Patient read string from the 129 provider resource names. Of 109 web files, only the build identifier, bootstrap, JS and Wasm changed. The archive SHA-256 was `7f6205d8383c85c4431eebdfc41b10742ad1324b8c96082897919565e77a5482`.
+
+Chrome accepted the synthetic five-entry grant on skwasm and CanvasKit and stopped after a denied launch. The disposable stock OpenEMR replay passed all 13 checks. A first attempt expected the role denial (403) for Practitioner. The stock route handler returns 401 before role checks when the resource scope is missing. Direct calls for Practitioner and LicenseVerification both returned 401. The same token then returned a 200 empty Patient bundle, and failed after desktop closure. The clinic adapter now denies the capability check locally when its scope is absent. The full-scope test still requires the clinician ACL to deny it. No OpenEMR core changes.
+
+After the warm Safari trial, the broker received an updated wrong-account page while the guest was idle. Five signed-out routes redirected to the expected NetBird issuer with the configured callback and S256. All 19 health checks passed. The new page still needs a visual check in the real wrong-account flow.
+
 ## Safari through the retained HTTPS bookmark
 
 On December 21, 2026 the tester reached the Flutter dashboard on a warm Debian VM through the trusted bookmark, NetBird, Google MFA and our `oe-module-workspace-sso` on stock OpenEMR. The first Google account had no desktop. NetBird recorded a different login and Safari showed a denial. There was no corresponding new clinic authorization or MFA acceptance. The assigned account then succeeded. The clinic contained zero patients.

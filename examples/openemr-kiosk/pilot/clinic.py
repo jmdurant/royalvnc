@@ -593,6 +593,13 @@ class Clinic:
     def read(self, path, query, bearer):
         require(self.bearer and secrets.compare_digest(self.bearer[0], bearer))
         self.check_grant()
+        # A search-only session has no reason to call the admin endpoint.
+        # Keep the capability denial separate from an expired login (401).
+        if (
+            path == PRIVILEGED
+            and "user/LicenseVerification.read" not in self.scope.split()
+        ):
+            return 403, b"{}"
         status, url, data = self.cgi(path, query=query, bearer=bearer)
         self.check_grant()
         require(not url)

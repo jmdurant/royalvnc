@@ -16,6 +16,33 @@ from deployment import load
 
 HERE = Path(__file__).resolve().parent
 PROFILE = Path("ci/profiles/desktop_on_demand_provider_web.json")
+SCOPES = Path("assets/config/oauth-client-profiles.json")
+
+
+def search_only(manifest):
+    """Limit the exported provider to the pilot's one FHIR read.
+
+    The app's generator requires its five protocol entries. The desktop
+    broker removes offline_access before registration and authorization.
+    """
+    profile = manifest["provider"]
+    required = [
+        "openid",
+        "api:oemr",
+        "api:port",
+        "api:fhir",
+        "offline_access",
+        "user/Patient.read",
+    ]
+    if (
+        manifest["version"] != 1
+        or profile["role"] != "user"
+        or profile["registration"] != "per_install_private"
+        or not isinstance(profile["scopes"], list)
+        or not all(profile["scopes"].count(scope) == 1 for scope in required)
+    ):
+        raise ValueError("Incompatible provider scope contract")
+    return {**manifest, "provider": {**profile, "scopes": required}}
 
 
 def production(profile, cfg):
@@ -57,13 +84,19 @@ def production(profile, cfg):
 
 def record(candidate):
     with (candidate / "SHA256SUMS").open("x") as manifest:
-        for name in ("deployment.json", PROFILE.name, "revision", "web.tgz"):
+        for name in (
+            "deployment.json",
+            PROFILE.name,
+            SCOPES.name,
+            "revision",
+            "web.tgz",
+        ):
             with (candidate / name).open("rb") as file:
                 digest = hashlib.file_digest(file, "sha256").hexdigest()
             manifest.write(f"{digest}  {name}\n")
 
 
-def build(repo, candidate, source):
+def build(repo, candidate, source, *, search=False):
     os.umask(0o077)
     cfg = replace(source, assignment="https")
     rev = subprocess.check_output(
@@ -121,6 +154,18 @@ def build(repo, candidate, source):
         DART_SUPPRESS_ANALYTICS="true",
     )
     with (candidate / "build.log").open("x") as log:
+        if search:
+            manifest = search_only(json.loads((app / SCOPES).read_bytes()))
+            (app / SCOPES).write_text(json.dumps(manifest, indent=2) + "\n")
+            subprocess.run(
+                ["dart", "tool/generate_oauth_scopes.dart"],
+                cwd=app,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+        (candidate / SCOPES.name).write_bytes((app / SCOPES).read_bytes())
         for args in (
             ["flutter", "--version"],
             ["flutter", "pub", "get", "--offline", "--enforce-lockfile"],
@@ -184,9 +229,15 @@ if __name__ == "__main__":
     parser.add_argument("repo", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--profile", type=Path, help="Validated candidate site profile")
+    parser.add_argument(
+        "--search-only",
+        action="store_true",
+        help="Build a separate pilot candidate with only the patient search resource scope",
+    )
     args = parser.parse_args()
     build(
         args.repo.resolve(strict=True),
         args.candidate.resolve(),
         load(args.profile) if args.profile else load(),
+        search=args.search_only,
     )

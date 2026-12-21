@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--assigned|--prepare-clinic) ;;
-    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic|--search-only) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -35,7 +35,24 @@ if [ "$1" = --check ]; then exit 0; fi
 # Use the cached dependencies. The clinic creates a new local socket and keys.
 export COMPOSER_DISABLE_NETWORK=1
 driver="$here/run-lab"
+scopes=oauth-client-profiles.json
 case "$1" in
+    --search-only)
+        : "${DOD_SEARCH_CANDIDATE:?Set the absolute path to the isolated search-only candidate}"
+        [[ "$DOD_SEARCH_CANDIDATE" == /* ]] || exit 2
+        scopes="$DOD_SEARCH_CANDIDATE/oauth-client-profiles.json"
+        python3 -B - "$scopes" "$here" <<'PY'
+import json,runpy,sys
+from pathlib import Path
+folder=Path(sys.argv[2]).resolve().parents[1]/"pilot"
+sys.path.insert(0,str(folder))
+limit=runpy.run_path(str(folder/"build-provider"))["search_only"]
+expected=limit(json.loads(Path("oauth-client-profiles.json").read_bytes()))
+if json.loads(Path(sys.argv[1]).read_bytes())!=expected:
+    raise SystemExit("Expected the isolated search-only profile from the provider build")
+PY
+        set --
+        ;;
     --module) driver=./baseline/sso/module-tests/run-lab; set -- ;;
     --current) set -- ;;
     --prepare-clinic)
@@ -49,7 +66,7 @@ case "$1" in
         set -- --assigned
         ;;
 esac
-exec "$driver" "$@" openemr.tar.gz oauth-client-profiles.json \
+exec "$driver" "$@" openemr.tar.gz "$scopes" \
     modules/oe-module-{ondemand-care,online-booking,patient-mfa,patient-registration} \
     modules/oe-module-{portal-messaging-v2,provider-scheduling-v2,provider-sync} \
     modules/oe-module-{pnotes-fhir,outreach,doximity} \

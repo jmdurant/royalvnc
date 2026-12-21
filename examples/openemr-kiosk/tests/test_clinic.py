@@ -315,6 +315,26 @@ class ClinicTest(unittest.TestCase):
         app.bearer = ("Bearer test", time.monotonic() + 60, "a" * 64)
         return app
 
+    def test_search_only_capability_denied_without_forwarding_bearer(self):
+        app = self.grant()
+        app.scope = "openid api:fhir user/Patient.read"
+        with patch.object(app, "check_grant") as check, patch.object(app, "cgi") as cgi:
+            with self.assertRaises(ValueError):
+                app.read(clinic.PRIVILEGED, {}, "Bearer wrong")
+            self.assertEqual(
+                app.read(clinic.PRIVILEGED, {}, "Bearer test"), (403, b"{}")
+            )
+            check.assert_called_once()
+            cgi.assert_not_called()
+            app.scope += " user/LicenseVerification.read"
+            cgi.return_value = (200, "", b"private")
+            with self.assertRaises(ValueError):
+                app.read(clinic.PRIVILEGED, {}, "Bearer test")
+            cgi.return_value = (403, "", b"private")
+            self.assertEqual(
+                app.read(clinic.PRIVILEGED, {}, "Bearer test"), (403, b"{}")
+            )
+
     def test_revoked_during_read_never_returns_data(self):
         app = self.grant()
         with (

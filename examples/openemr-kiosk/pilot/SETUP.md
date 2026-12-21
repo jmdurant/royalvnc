@@ -198,6 +198,19 @@ For a different site, append `--profile /private/path/deployment.json` to the bu
 
 The wrapper stages the output through [stage-provider-web](../stage-provider-web) with the handoff enabled and checks the package, browser settings, client ID, empty secret, release mount, compiled Wasm and JavaScript. The output includes the exact candidate settings, Git revision, saved profile, private build log and a separate `web.tgz`. Keep the live profile, VM and original kit untouched during this step. A successful build alone does not switch any traffic. Never serve the build workspace or its logs.
 
+### Build and test the search-only provider
+
+For the synthetic clinic, the only required resource is `user/Patient.read`. The builder narrows the **exported** provider manifest and regenerates the Dart scope contract before running the same Build Customizer profile. The main provider checkout, patient profile and saved releases stay intact. The generator requires `offline_access` in the source manifest. The registration and authorization paths remove it. The remaining selectors are `openid`, `api:oemr`, `api:port` and `api:fhir`. The private clinic accepts only a fixed empty test query and an admin capability check. A general Patient read permission alone would allow more than the test query.
+
+```sh
+export DOD_SEARCH_CANDIDATE="$BASE/candidates/search-$(date +%Y%m%d-%H%M%S)"
+uv run --no-project --python 3.13 python -B pilot/build-provider "$APP_REPO" "$DOD_SEARCH_CANDIDATE" --search-only
+(cd "$DOD_SEARCH_CANDIDATE" && shasum -a 256 -c SHA256SUMS)
+sso/module-tests/replay-pilot --search-only "$KIT"
+```
+
+Use the [browser comparison](#measure-the-provider-startup) with `CANDIDATE="$DOD_SEARCH_CANDIDATE"`. Verify the live grant separately after deployment. Never mix a reduced Flutter build and a broader registered client or broker profile. The one-time HTTPS migration checks the candidate manifest against the clinic scopes and the manager checks its installed profile. Legacy releases have a four-file inventory. New releases include the provider manifest as the fifth file.
+
 ## Prepare and check the retained clinic
 
 Use the verified kit, cached dependencies, PHP and MariaDB tools in the [module lab prerequisites](../TESTING.md#repeat-the-module-lab). Set `DOD_LAB_EMAIL` privately to the approved synthetic user's primary address. On the Mac run the first command only for an empty installation.
@@ -277,7 +290,9 @@ For a separate Mac browser comparison, verify the Customizer release and archive
 python3 -B pilot/check-provider "$CANDIDATE"
 (cd "$CANDIDATE" && shasum -a 256 -c SHA256SUMS)
 mount="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webBasePath"])' "$CANDIDATE/desktop_on_demand_provider_web.json")"
-node tests/desktop-login.cjs "$CANDIDATE/web$mount" "$KIT/oauth-client-profiles.json" "$CANDIDATE/deployment.json" 5
+manifest="$CANDIDATE/oauth-client-profiles.json"
+if [ ! -f "$manifest" ]; then manifest="$KIT/oauth-client-profiles.json"; fi
+node tests/desktop-login.cjs "$CANDIDATE/web$mount" "$manifest" "$CANDIDATE/deployment.json" 5
 ```
 
 The harness blocks external requests and uses a local synthetic token. It measures navigation through the local response, checks one denied launch, then alternates the order of skwasm and CanvasKit across five trials. Neither timer measures authentication through the first usable dashboard action. Keep those employee measurements separate.

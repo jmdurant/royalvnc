@@ -906,10 +906,19 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
         assert broker.handle(desk, subject, env)[0] == "425 Too Early"
         auth = {"HTTP_AUTHORIZATION": "Bearer " + payload["access_token"]}
         if clinician:
-            assert (
-                Browser().send("fhir/Practitioner/" + binding["uuid"], extra=auth)[0]
-                == 403
-            )
+            practitioner = Browser().send(
+                "fhir/Practitioner/" + binding["uuid"], extra=auth
+            )[0]
+            # Stock HttpRestRouteHandler returns 401 for a missing resource
+            # scope. With that scope, the clinician still fails the ACL (403).
+            expected = 403 if "user/Practitioner.read" in scopes else 401
+            assert practitioner == expected, ("practitioner", practitioner)
+            if "user/LicenseVerification.read" not in scopes:
+                assert (
+                    Browser().send("fhir/LicenseVerification/access", extra=auth)[0]
+                    == 401
+                )
+                print("PASS stock OpenEMR denied both out-of-scope resources")
             bearer = auth["HTTP_AUTHORIZATION"]
             assert b.adapter.read(clinic.PRIVILEGED, {}, bearer)[0] == 403
             status, data = b.adapter.read(
@@ -1030,7 +1039,7 @@ if __name__ == "__main__":
     check_broker(recent=not prefix)
     if prefix:
         # Change only the fresh fixture's role. Repeat all login steps and the
-        # exchange with the same client and scope set, including Practitioner.read.
+        # exchange with the same client and scope set.
         db(
             "UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id "
             "JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id "

@@ -481,6 +481,50 @@ def manager(old, new, action):
     print("PASS retained HTTPS assignment installed", flush=True)
 
 
+def verify_inventory(folder, registered_scopes):
+    """Check the complete release, including the scope manifest on new builds."""
+    inventory = folder / "SHA256SUMS"
+    require(not inventory.is_symlink() and inventory.is_file(), "Invalid inventory")
+    manifest = folder / "oauth-client-profiles.json"
+    expected = {
+        "web.tgz",
+        "deployment.json",
+        "desktop_on_demand_provider_web.json",
+        "revision",
+    }
+    if manifest.exists() or manifest.is_symlink():
+        expected.add(manifest.name)
+    seen = set()
+    for line in inventory.read_text().splitlines():
+        digest, name = line.split("  ")
+        require(
+            name in expected
+            and name not in seen
+            and not (folder / name).is_symlink()
+            and (folder / name).is_file()
+            and hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest,
+            "Invalid candidate",
+        )
+        seen.add(name)
+    require(seen == expected, "Missing build checksums")
+    if manifest.name in seen:
+        data = json.loads(manifest.read_bytes())
+        provider = data["provider"]
+        scopes = provider["scopes"]
+        require(
+            data["version"] == 1
+            and provider["role"] == "user"
+            and provider["registration"] == "per_install_private"
+            and isinstance(scopes, list)
+            and all(isinstance(s, str) and s.split() == [s] for s in scopes)
+            and len(set(scopes)) == len(scopes)
+            and scopes.count("offline_access") == 1
+            and " ".join(s for s in scopes if s != "offline_access")
+            == registered_scopes,
+            "Provider scopes do not match the registered clinic client",
+        )
+
+
 def mac(folder, action):
     import clinic
     from workspace import Workspace
@@ -491,27 +535,8 @@ def mac(folder, action):
         old.assignment == "loopback" and replace(old, assignment="https") == new,
         "Deployment mismatch",
     )
-    seen = set()
-    for line in (folder / "SHA256SUMS").read_text().splitlines():
-        digest, name = line.split("  ")
-        require(
-            name
-            in (
-                "web.tgz",
-                "deployment.json",
-                "desktop_on_demand_provider_web.json",
-                "revision",
-            )
-            and name not in seen
-            and not (folder / name).is_symlink()
-            and hashlib.sha256((folder / name).read_bytes()).hexdigest() == digest,
-            "Invalid candidate",
-        )
-        seen.add(name)
-    require(
-        len(seen) == 4,
-        "Missing build checksums",
-    )
+    registered_scopes = (clinic.LAB / "scopes").read_text().strip()
+    verify_inventory(folder, registered_scopes)
     run(
         sys.executable,
         "-B",
@@ -529,7 +554,7 @@ def mac(folder, action):
         "callback": fixture["callback"],
         "uuid": fixture["uuid"],
         "secret": fixture["secret"],
-        "scope": (clinic.LAB / "scopes").read_text().strip(),
+        "scope": registered_scopes,
         "google_id": uid,
     }
     files = {

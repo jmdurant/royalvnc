@@ -17,6 +17,7 @@ PILOT = Path(__file__).resolve().parents[1] / "pilot"
 with patch.dict(sys.modules, deployment=deployment):
     build = runpy.run_path(str(PILOT / "build-provider"))
     verify = runpy.run_path(str(PILOT / "check-provider"))["verify"]
+    inventory = runpy.run_path(str(PILOT / "cutover.py"))["verify_inventory"]
 
 
 class ProviderCandidateTests(unittest.TestCase):
@@ -72,6 +73,61 @@ class ProviderCandidateTests(unittest.TestCase):
                 info = tarfile.TarInfo("custom/clinical/" + name)
                 info.size = len(value.encode())
                 archive.addfile(info, io.BytesIO(value.encode()))
+
+    def search_profile(self):
+        return {
+            "version": 1,
+            "provider": {
+                "role": "user",
+                "registration": "per_install_private",
+                "scopes": [
+                    "openid",
+                    "api:oemr",
+                    "api:port",
+                    "api:fhir",
+                    "offline_access",
+                    "user/Patient.read",
+                ],
+            },
+        }
+
+    def test_search_only_preserves_source_and_rejects_missing_or_duplicate_scopes(self):
+        full = self.search_profile()
+        scopes = full["provider"]["scopes"]
+        scopes.extend(["user/Patient.write", "user/Observation.read"])
+        self.assertEqual(build["search_only"](full), self.search_profile())
+        self.assertIn("user/Patient.write", scopes)
+        for invalid in (scopes[1:], scopes + ["user/Patient.read"], "openid"):
+            full["provider"]["scopes"] = invalid
+            with self.assertRaises(ValueError):
+                build["search_only"](full)
+
+    def test_inventory_requires_exact_registration_and_every_checksum(self):
+        self.web()
+        (self.root / "revision").write_text("a" * 40)
+        (self.root / "deployment.json").write_text("{}")
+        profile = self.root / build["SCOPES"].name
+        profile.write_text(json.dumps(self.search_profile()))
+        build["record"](self.root)
+        scopes = "openid api:oemr api:port api:fhir user/Patient.read"
+        inventory(self.root, scopes)
+        with self.assertRaisesRegex(ValueError, "registered clinic"):
+            inventory(self.root, scopes + " user/Patient.write")
+        checksums = self.root / "SHA256SUMS"
+        checksums.write_text(
+            "".join(
+                line
+                for line in checksums.read_text().splitlines(True)
+                if profile.name not in line
+            )
+        )
+        with self.assertRaises(ValueError):
+            inventory(self.root, scopes)
+        profile.unlink()
+        inventory(self.root, scopes)  # Original, four-file releases.
+        profile.symlink_to(self.root / "absent")
+        with self.assertRaises(ValueError):
+            inventory(self.root, scopes)
 
     def test_customizer_owns_mount_and_package_and_site_supplies_clinic(self):
         settings = build["production"](self.custom, self.site)
