@@ -211,6 +211,30 @@ sso/module-tests/replay-pilot --search-only "$KIT"
 
 Use the [browser comparison](#measure-the-provider-startup) with `CANDIDATE="$DOD_SEARCH_CANDIDATE"`. Verify the live grant separately after deployment. Never mix a reduced Flutter build and a broader registered client or broker profile. The one-time HTTPS migration checks the candidate manifest against the clinic scopes and the manager checks its installed profile. Legacy releases have a four-file inventory. New releases include the provider manifest as the fifth file.
 
+### Switch a commissioned pilot to search only
+
+Use a quiet period on the dedicated synthetic pilot. Keep the original signed-in browser closed. The two inputs are private directories containing the original HTTPS build (`FULL`) and the reduced build (`DOD_SEARCH_CANDIDATE`). Keep **both** directories for rollback. Use the same committed app revision, build profile, compiler and site configuration for both. Confirm each release's origin and checksums. The comparison covers the actual compiled JS and Wasm and the installed guest file inventory. It permits only the two compiled files, Flutter bootstrap and build identifier to change.
+
+With the retained clinic and both Mac login agents running, place MariaDB, PHP and PHP CGI on PATH. The guard requires a running, empty guest, an active assigned Directory decision, no pending sign-ins or active grants and 310 seconds since the most recent sign-in or broker restart. A busy guest or mismatched scope list stops the update.
+
+```sh
+python3 -B pilot/workspace.py start
+python3 -B pilot/observe.py
+python3 -B pilot/deploy-search check "$FULL" "$DOD_SEARCH_CANDIDATE"
+python3 -B pilot/deploy-search apply "$FULL" "$DOD_SEARCH_CANDIDATE"
+python3 -B pilot/workspace.py check
+python3 -B pilot/observe.py
+# Once the post-restart idle interval has elapsed
+python3 -B pilot/deploy-search check-restore "$FULL" "$DOD_SEARCH_CANDIDATE"
+python3 -B pilot/check-session --timing
+```
+
+The manager and guest hold the existing maintenance locks. The update briefly unloads the clinic login agent, switches the client with stock OpenEMR's `ClientRepository::saveScopes` and revokes previous grants. It verifies the registered scopes, stages the app, restarts the broker with the matching provider profile and reloads the clinic agent. It preserves the site, callback, client ID, client secret, account binding, consent requirements and VM. Run the [employee acceptance test](#employee-route-acceptance) after deployment.
+
+**Rollback.** `check-restore` validates the reverse change and stages a private copy without publishing it. Only if reverting is necessary, use `restore` with the same arguments in the same order. It restores the saved full client privileges, broker profile and previous web release. Revoked tokens stay revoked. The current adapter supports either profile. Repeat the health and login checks after rollback.
+
+**Recovery after interruption.** A three-host deployment can lose contact during the final commit. If its status is uncertain, keep employee routes closed. Compare the Mac `$BASE/clinic/scopes` with the enabled client's scope list and the manager's installed and systemd-loaded `oauth-client-profiles.json` after excluding offline access. Verify the guest against the appropriate web archive. The printed ticket identifies the Mac `$BASE/before-provider-<ticket>`, manager `/root/dod-previous-<ticket>` and guest `/srv/dod-previous-<ticket>` backups for steps that reached installation. Preserve `$BASE/clinic/previous-provider-scopes` as the original limit for rollback. Check that the clinic agent is loaded, both runtime maintenance holds have cleared and all health checks pass before accepting a sign-in.
+
 ## Prepare and check the retained clinic
 
 Use the verified kit, cached dependencies, PHP and MariaDB tools in the [module lab prerequisites](../TESTING.md#repeat-the-module-lab). Set `DOD_LAB_EMAIL` privately to the approved synthetic user's primary address. On the Mac run the first command only for an empty installation.
@@ -420,6 +444,21 @@ On the Mac with the retained clinic running and `mariadb` on PATH, run `python3 
 - Reboot the Mac, sign in to macOS and open the trusted workspace bookmark. Require ordinary browser trust, Google MFA, the assigned dashboard, an audited empty search and a denied privileged read. Repeat after logout, timeout and revocation.
 - Record five warm and five cold runs. For warm measurements time authentication completion through the first usable keyboard-driven Flutter action. Report prompts separately. The target is under 30 seconds and has yet to be measured on this route.
 - Continue the [employee, security, telehealth and scale checks](../PILOT-PLAN.md#test-in-this-order). Rehearse a rebuild on a separate clean machine before relying on this procedure for recovery.
+
+### Time a fresh employee login
+
+Use the dedicated empty pilot. Confirm that the Mac and controller clocks agree, close any earlier desktop and put the VM in the intended state. For a warm run start it and wait for its tunnel to be ready. For a cold run stop the idle guest and let the bookmark wake it. Use the same client, network and browser for the series.
+
+```sh
+python3 -B pilot/workspace.py check
+python3 -B pilot/observe.py --trial warm --watch 600
+# For a separate trial starting from a stopped guest
+python3 -B pilot/observe.py --trial cold --watch 600
+```
+
+Wait for the first snapshot, then open the bookmark in a fresh private browser window. Sign in with the assigned account, note the prompts and immediately use the keyboard to search for `labtest` as soon as the dashboard responds. Confirm the empty result. End the session and run `python3 -B pilot/observe.py` to check both token counts. Repeat each scenario five times. Record failures as well as median and slowest successful times.
+
+The trial uses NetBird's assigned login timestamp rounded down to a whole second. It records when the Mac first observes issuance and then the assigned search request. Output excludes query content, addresses and credentials. Polling, clock skew, consent and human input affect the results. These are proxies for usability. Keep a separate time for the first successful keyboard action. The trial refuses the wrong initial VM state, a live grant, persistent consent, ambiguous counts and a re-used login. If a login or authorization fails, keep that outcome and start a fresh trial.
 
 ## Repeat the configuration checks
 

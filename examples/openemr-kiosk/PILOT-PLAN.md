@@ -1,6 +1,6 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Next milestone** — repeat the [successful Safari login, search and teardown](TESTING.md#safari-through-the-retained-https-bookmark) on a cold VM and measure time to the first usable action on both paths. The warm VM delivered the grant about 15.4 seconds after NetBird recorded login. Keep the commissioned manager and clone. Test the [employee route](pilot/SETUP.md#employee-route-acceptance) after a Mac restart when the operator schedules one.
+**Next milestone** — repeat the [successful Safari login, search and teardown](TESTING.md#safari-through-the-retained-https-bookmark) with the [reduced provider](TESTING.md#retained-search-only-release). Use the [warm and cold trial procedure](pilot/SETUP.md#time-a-fresh-employee-login) to measure time to the first usable action on both paths. The earlier warm VM delivered the grant about 15.4 seconds after NetBird recorded login. Keep the commissioned manager and clone. Test the [employee route](pilot/SETUP.md#employee-route-acceptance) after a Mac restart when the operator schedules one.
 
 In the [earlier trials](TESTING.md#assigned-desktop-with-a-recurring-directory-check) the cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. The starting events differ between these trials. Keep the measurements separate.
 

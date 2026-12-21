@@ -1029,6 +1029,36 @@ def reenroll():
     return json.loads(Path("fixture.json").read_text())
 
 
+def check_scope_change():
+    full = Path("scopes").read_text().strip()
+    limited = "openid api:oemr api:port api:fhir user/Patient.read"
+    if not prefix or full == limited or not set(limited.split()) <= set(full.split()):
+        return
+    script = Path(__file__).resolve().parents[2] / "pilot" / "provider-scopes.php"
+
+    def edit(before, after):
+        return subprocess.run(
+            ["php", *clinic.php_options(), script],
+            check=False,  # This drill includes two deliberate refusals.
+            input=json.dumps(
+                {"client": client, "before": before, "after": after}
+            ).encode(),
+            capture_output=True,
+            timeout=20,
+        )
+
+    with patch.object(clinic, "LAB", lab):
+        assert edit(full, limited + " user/Patient.write").returncode != 0
+        assert edit(full, limited).stdout == b"UPDATED\n"
+        assert edit(full, limited).returncode != 0
+        assert edit(limited, full).stdout == b"UPDATED\n"
+        assert (
+            db("SELECT scope FROM oauth_clients WHERE client_id='workspace-test'")
+            == full
+        )
+    print("PASS stock scope reduction, stale profile refusal and registration rollback")
+
+
 if __name__ == "__main__":
     check_confirmation()
     check_refusals()
@@ -1055,3 +1085,4 @@ if __name__ == "__main__":
     db("DELETE FROM login_mfa_registrations WHERE user_id=1")
     check_broker(clinician=bool(prefix), recent=True, mode="google_only")
     assert db("SELECT COUNT(*) FROM login_mfa_registrations WHERE user_id=1") == "0"
+    check_scope_change()

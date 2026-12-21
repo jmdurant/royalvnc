@@ -2,6 +2,8 @@
 
 **For a new installation or recovery**, use the [commissioning runbook](SETUP.md). It lists the three Google clients, exact redirect URIs, host prerequisites, private files, deployment order, tests and known gaps. Use the commands below for daily operation.
 
+The retained demo runs the [search-only provider](SETUP.md#switch-a-commissioned-pilot-to-search-only). Its only resource permission is `user/Patient.read`. Use the empty synthetic clinic and the fixed test query. Keep the original provider and the matching reduced release together.
+
 The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints, ports and VM. The values below describe the current synthetic lab. Run `python3 -B deployment.py plan` to review the installed settings. Keep the private VM disk and the guest. The December 21 kit is the fallback for rebuilding a lost machine. A routine restart should never restore an archive or enroll the same peers again.
 
 ## Use the existing setup

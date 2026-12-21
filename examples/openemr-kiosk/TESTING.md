@@ -1,5 +1,19 @@
 # OpenEMR workspace test record
 
+## Retained search-only release
+
+The December 21 Safari test below preceded this change. The manager reported the guest stopped after the idle period. The operator start command restored the assigned tunnel in 19.7 seconds. The [release preflight](pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only) compared all 109 files and rejected a stopped guest. It passed on the running idle guest. The disposable full-profile replay tested stock scope reduction, a stale edit and registration rollback before the retained update.
+
+The retained update then passed eight clinic checks before and after the change, including the original client secret and redirect. Verified the manager's loaded systemd credential matched the installed provider manifest. It yielded the same five entries as the active database registration. The only resource permission was `user/Patient.read`. All 19 health checks and five signed-out NetBird redirects passed. Access and refresh records from the earlier Safari run remained revoked. Chrome passed the 15 local launcher scenarios including goodbye, timeout, lost connection and denied access. A new Google login through the reduced release remains a separate test.
+
+The reverse deployment check staged the archived release on the guest and left the reduced release active. The initial credential check assumed the systemd copy had the same mode as the private input. The actual systemd mount is root-owned 0440, with the persistent source 0600. The corrected check verified both copies byte for byte. The 190 local Python tests, 14 full-profile and 13 limited-profile replay checks passed. The new [trial monitor](pilot/SETUP.md#time-a-fresh-employee-login) refused to report a result when only the earlier login was present.
+
+Five fresh kiosk sessions on the warm guest took **3760, 1001, 967, 1283 and 605 ms** from handoff availability to Flutter's first claim. The median was 1001 ms. Keep the first trial after the release switch in the record. The earlier median was 771 ms under different conditions. Neither series times the employee login. All five checked live Selkies restrictions, a wrong session digest, teardown and profile removal. These drills do not grant access to the clinic.
+
+A sixth session ran without renewals. The guest watchdog expired its controller lease. The old session failed validation, the profile was removed and the controller was empty. The observer reported zero unrevoked tokens of either kind and all 19 health checks passed. This exercises viewer loss separately from the browser's maximum-runtime screen.
+
+Use live observation time for new runs. The clinic uses both DATETIME and TIMESTAMP audit columns. The MariaDB session on this Mac defaults to EST. Switching it to UTC shifted the displayed API times by five hours relative to the contemporaneous login and guest evidence. Never calculate employee latency by subtracting timestamps across those columns.
+
 ## Search-only provider candidate
 
 On December 21, 2026 the full provider requested 133 entries after excluding offline access. These included 68 reads and 61 writes despite the synthetic clinic exposing only a limited search and a capability check. The [isolated candidate](pilot/SETUP.md#build-and-test-the-search-only-provider) used the same source and Customizer settings with one resource read and four protocol entries. The JS and Wasm artifacts each contained just the Patient read string from the 129 provider resource names. Of 109 web files, only the build identifier, bootstrap, JS and Wasm changed. The archive SHA-256 was `7f6205d8383c85c4431eebdfc41b10742ad1324b8c96082897919565e77a5482`.

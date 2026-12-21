@@ -110,10 +110,13 @@ if cfg.fingerprint()!=data["profile"] or cfg.assignment!="https":
     raise ValueError("Wrong profile")
 provider,desk=manager.target(cfg)
 if data["action"]=="start":
-    if time.time()-manager.RUNTIME.stat().st_mtime<=310 or any(
-        time.time()-f.stat().st_mtime<=310 for f in manager.RUNTIME.glob("*.signin")
-    ):
-        raise ValueError("Recent sign-in or broker restart")
+    newest = max([manager.RUNTIME.stat().st_mtime] + [
+        f.lstat().st_mtime for f in manager.RUNTIME.glob("*.signin")
+    ])
+    remaining = 310 - (time.time() - newest)
+    if remaining >= 0:
+        print("defer", int(remaining)+1)
+        sys.exit(0)
 data.update(asset=asset(desk),uuid=desk.uuid)
 script=data.pop("guest")
 result=subprocess.check_output(["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
@@ -173,6 +176,11 @@ def run():
 
     start = time.monotonic()
     digest = guest("start")
+    if digest.startswith("defer "):
+        delay = int(digest.split()[1])
+        sys.exit(
+            f"Recent sign-in or broker restart. Retry the idle session drill in {delay} seconds."
+        )
     expired = False
     try:
         clinic.require(len(digest) == 64 and guest("verify") == "ready")
