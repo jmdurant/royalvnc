@@ -23,30 +23,13 @@ else:
     import workspace
 
 
-# Keep the list of accounts and the pilot's API credential on the controller.
-# Other accounts are deliberately combined and never named in the report.
+# Observe the sole member of the commissioned desktop group. This is a
+# timing signal only. Clinic audit events and access checks remain independent.
 CONTROLLER = """
-import json,sys,pilot
-from datetime import datetime
-cfg=pilot.profile()
-data=json.load(sys.stdin)
-if data['profile']!=cfg.fingerprint():
-    raise ValueError('Controller profile mismatch')
-assigned,others=[],[]
-for user in pilot.api('/api/users'):
-    correct=user.get('email','').casefold()==data['staff'].casefold()
-    if correct and (user.get('is_blocked') or user.get('pending_approval')):
-        raise ValueError('Blocked or pending')
-    stamp=user.get("last_login")
-    epoch=0
-    if stamp and not stamp.startswith("0001-"):
-        parsed=datetime.fromisoformat(stamp.replace('Z','+00:00'))
-        if parsed.tzinfo is None:
-            raise ValueError('Invalid time')
-        epoch=int(parsed.timestamp())
-    (assigned if correct else others).append(epoch)
-(value,)=assigned
-print(json.dumps([value,max(others,default=0)]))
+import json,sys,pilot,proxy_source
+if json.load(sys.stdin) != {"profile":pilot.profile().fingerprint()}:
+    raise ValueError("Controller profile mismatch")
+proxy_source.lookup(timing=True)
 """
 
 # Compare cumulative counts instead of mixing timestamp columns.
@@ -147,9 +130,6 @@ def parse_counts(row):
 
 
 def logins(app):
-    path = clinic.LAB / "fixture.json"
-    clinic.owned(path)
-    staff = json.loads(path.read_bytes())["staffEmail"]
     ssh, host = app.controller_ssh()
     data = subprocess.check_output(
         [
@@ -157,7 +137,7 @@ def logins(app):
             host,
             "cd ~/dod-netbird-pilot && python3 -B -c " + shlex.quote(CONTROLLER),
         ],
-        input=json.dumps({"profile": app.cfg.fingerprint(), "staff": staff}).encode(),
+        input=json.dumps({"profile": app.cfg.fingerprint()}).encode(),
         stderr=subprocess.DEVNULL,
         timeout=12,
     )

@@ -73,6 +73,35 @@ class ProxySourceTests(unittest.TestCase):
         self.db.execute("UPDATE peers SET ip=? WHERE id=1", (json.dumps("100.78.2.5"),))
         self.assertEqual(proxy_source.resolve(self.db, self.settings), "100.78.2.5")
 
+    def test_timing_requires_one_unblocked_member_and_verified_route(self):
+        # No email, identifier, credential or session columns are needed.
+        self.db.executescript("""
+            CREATE TABLE users(account_id,role,is_service_user,blocked,pending_approval,auto_groups,last_login);
+            INSERT INTO users VALUES(1,'user',0,0,0,'[2,1]','2026-01-01 00:01:00+00:00');
+            INSERT INTO users VALUES(1,'user',0,0,0,'[1,3]','2026-01-01 00:00:00+00:00');
+            INSERT INTO users VALUES(1,'owner',0,0,0,'[]',NULL);
+            INSERT INTO users VALUES(2,'user',0,0,0,'[1,2]','2026-01-02 00:00:00+00:00');
+            INSERT INTO users VALUES(1,'user',1,0,0,'[]','2026-01-02 00:00:00+00:00');
+        """)
+        self.assertEqual(proxy_source.logins(self.db, self.settings), [1767225660, 1767225600])
+        for change in (
+            "UPDATE users SET blocked=1",
+            "UPDATE users SET pending_approval=1",
+            "UPDATE users SET role='admin'",
+            "UPDATE users SET last_login='invalid'",
+            "UPDATE users SET auto_groups='[2]'",
+            "UPDATE users SET auto_groups='[1,2,3]'",
+            "DELETE FROM users",
+            "INSERT INTO users SELECT * FROM users",
+            "UPDATE services SET enabled=0",
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                try:
+                    self.db.execute(change)
+                    proxy_source.logins(self.db, self.settings)
+                finally:
+                    self.db.rollback()
+
     def test_stale_or_ambiguous_identity_and_route_changes_fail_closed(self):
         for change in (
             "UPDATE management_instances SET last_seen=datetime('now','-5 minutes')",

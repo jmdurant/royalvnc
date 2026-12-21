@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 retained health and login timing
+
+The bootstrap admin token returned HTTP 401 after its one-day lifetime. Employee sign-in redirects and service checks still worked. On Alienware the updated read-only controller helper returned the same approved embedded proxy source as the installed reader. It reported 20:32:58 UTC for the assigned group and 20:30:59 UTC for the latest other login. No recovery login, new admin token or email lookup was needed. The retained clinic reported one audited search and zero outstanding access or refresh tokens.
+
+After checking the desktop was empty, restarted just the Mac workspace supervisor. All 19 checks passed. The background certificate check verified both private listeners and trust copies. The controller expires January 19, 2027 at 20:57:48 UTC and triggered the 30-day warning. The proxy expires December 21, 2027 at 19:24:24 UTC. No certificates were changed. Recheck with the [operator commands](pilot/SETUP.md#renew-private-peer-certificates). A full Mac restart remains deferred.
+
 ## Retained search-only release
 
 The December 21 Safari test below preceded this change. The manager reported the guest stopped after the idle period. The operator start command restored the assigned tunnel in 19.7 seconds. The [release preflight](pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only) compared all 109 files and rejected a stopped guest. It passed on the running idle guest. The disposable full-profile replay tested stock scope reduction, a stale edit and registration rollback before the retained update.

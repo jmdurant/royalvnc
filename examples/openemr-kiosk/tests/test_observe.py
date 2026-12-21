@@ -87,6 +87,8 @@ class ObservationTests(unittest.TestCase):
                     {"assigned_login": "2023-11-14T22:13:20Z", "other_login": None},
                 )
                 self.assertNotIn(email, str(command.call_args.args))
+                self.assertEqual(json.loads(command.call_args.kwargs["input"]), {"profile": "profile"})
+                self.assertNotIn("pilot.api(", observe.CONTROLLER)
                 self.assertNotIn("private", str(command.call_args.kwargs["input"]))
                 for bad in (
                     b'{"assigned":"staff","other":"private"}',

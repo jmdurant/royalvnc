@@ -86,7 +86,41 @@ def resolve(db, settings):
     return str(source)
 
 
-def lookup():
+def logins(db, settings):
+    """Timing only. Never read encrypted emails, keys or browser sessions."""
+    resolve(db, settings)
+    domain, _, desktop, group, _, _ = settings
+    ((account, desk, common),) = db.execute(
+        """SELECT s.account_id,d.id,c.id FROM services s
+        JOIN groups d ON d.account_id=s.account_id AND d.name=?
+        JOIN groups c ON c.account_id=s.account_id AND c.name='DOD users'
+        WHERE s.domain=? AND s.proxy_cluster=? AND d.id<>c.id""",
+        (group, desktop, domain),
+    ).fetchall()
+    assigned, other = [], []
+    for role, blocked, pending, groups, timestamp in db.execute(
+        """SELECT role,blocked,pending_approval,auto_groups,
+        CASE WHEN last_login IS NULL OR last_login LIKE '0001-%' THEN 0
+             ELSE unixepoch(last_login) END
+        FROM users WHERE account_id=? AND is_service_user=0""",
+        (account,),
+    ):
+        memberships = json.loads(groups)
+        if not isinstance(memberships, list) or timestamp is None:
+            raise ValueError("Unknown login record")
+        if desk in memberships:
+            if (role, blocked, pending) != ("user", 0, 0) or (
+                len(memberships) != 2 or common not in memberships
+            ):
+                raise ValueError("Unexpected desktop membership")
+            assigned.append(timestamp)
+        else:
+            other.append(timestamp)
+    (value,) = assigned
+    return [value, max(other, default=0)]
+
+
+def lookup(timing=False):
     import demo
     import retained_proxy
 
@@ -124,12 +158,15 @@ def lookup():
             "python",
             "-B",
             "/reader.py",
-            "read",
+            "times" if timing else "read",
             *args,
         ],
         timeout=10,
         text=True,
     ).strip()
+    if timing:
+        print(json.dumps(json.loads(source)))
+        return
     print(
         json.dumps(
             {"profile": cfg.fingerprint(), "ip": str(ipaddress.IPv4Address(source))}
@@ -140,10 +177,15 @@ def lookup():
 if __name__ == "__main__":
     if sys.argv[1:] == ["source"]:
         lookup()
-    elif sys.argv[1] == "read":
+    elif sys.argv[1:] == ["logins"]:
+        lookup(timing=True)
+    elif sys.argv[1] in ("read", "times"):
         with closing(sqlite3.connect("file:/data/store.db?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
-            print(resolve(conn, sys.argv[2:]))
+            if sys.argv[1] == "times":
+                print(json.dumps(logins(conn, sys.argv[2:])))
+            else:
+                print(resolve(conn, sys.argv[2:]))
     else:
         sys.exit(1)

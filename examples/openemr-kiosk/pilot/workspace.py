@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -51,6 +52,94 @@ SSH = [
     "-T",
 ]
 
+# Run only over the controller's pinned operator channel. The browser-facing
+# certificates are independently checked with the Mac's normal trust store.
+CONTROL_TLS = """
+import hashlib,json,socket,ssl,sys
+from pathlib import Path
+import pilot,retained_proxy
+cfg=pilot.profile()
+record=pilot.check_private(retained_proxy.TOKEN)
+if (cfg.fingerprint()!=sys.argv[1] or record["profile"]!=cfg.fingerprint()
+    or record["name"]!=cfg.peer_prefix+"-proxy" or type(record["port"]) is not int
+    or not 1024<=record["port"]<=65535):
+    raise ValueError("Wrong controller")
+edge=Path.home()/"dod-private-edge"
+if (edge/"deployment.json").read_bytes()!=(pilot.ROOT/"deployment.json").read_bytes():
+    raise ValueError("Wrong private edge")
+def check(pin,copy,port,names):
+    if pin.is_symlink() or copy.is_symlink() or pin.read_bytes()!=copy.read_bytes():
+        raise ValueError("Wrong edge pin")
+    expected=ssl.PEM_cert_to_DER_cert(pin.read_text())
+    context=ssl.create_default_context(cafile=str(pin))
+    for name in names:
+        with socket.create_connection(("127.0.0.1",port),timeout=3) as raw:
+            with context.wrap_socket(raw,server_hostname=name) as conn:
+                if conn.getpeercert(binary_form=True)!=expected:
+                    raise ValueError("Wrong served certificate")
+                expires=int(ssl.cert_time_to_seconds(conn.getpeercert()["notAfter"]))
+    return expires
+pin=pilot.PRIVATE/"tls.crt"
+report={
+    "controller":check(pin,edge/"private/controller.crt",cfg.controller_port,["localhost"]),
+    "proxy":check(retained_proxy.ROOT/"tls/tls.crt",edge/"private/routes/proxy.crt",
+        record["port"],[cfg.host("workspace"),cfg.host("desktop")]),
+    "pin":hashlib.sha256(pin.read_bytes()).hexdigest(),
+}
+print(json.dumps(report))
+"""
+
+
+def certificate_report(values, manager_pin, now):
+    if (
+        not isinstance(values, dict)
+        or set(values) != {"controller", "proxy", "pin"}
+        or not re.fullmatch("[0-9a-f]{64}", manager_pin)
+        or manager_pin != values["pin"]
+        or any(
+            type(values[key]) is not int or not now < values[key] <= 253402300799
+            for key in ("controller", "proxy")
+        )
+    ):
+        raise ValueError("Cannot confirm private certificates")
+    return {
+        key: {
+            "expires_utc": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime(values[key])
+            ),
+            "renew_within_30_days": values[key] - now <= 30 * 86400,
+            "days_left": int((values[key] - now) // 86400),
+        }
+        for key in ("controller", "proxy")
+    }
+
+
+class CertificateMonitor:
+    """Keep slow operator SSH probes off the short-lived proxy refresh path."""
+
+    def __init__(self):
+        self.pending = None
+        self.refresh_at = 0
+        self.report = {"pending": True}
+
+    def poll(self, pool, probe):
+        now = time.monotonic()
+        if self.pending is None and now >= self.refresh_at:
+            self.pending = pool.submit(probe)
+        if self.pending is not None and self.pending.done():
+            try:
+                self.report = {"checked": int(time.time()), **self.pending.result()}
+                self.refresh_at = now + 3600
+            except Exception:
+                # Never export SSH args, remote output or credential paths.
+                self.report = {
+                    "checked": int(time.time()),
+                    "error": "Unable to verify private TLS",
+                }
+                self.refresh_at = now + 120
+            self.pending = None
+        return self.report
+
 
 class Workspace:
     def __init__(self, cfg):
@@ -63,6 +152,24 @@ class Workspace:
         if row["name"] != self.cfg.manager:
             raise ValueError("Unexpected manager")
         return row["status"]
+
+    def certificates(self):
+        if self.cfg.assignment != "https":
+            raise ValueError("Requires commissioned HTTPS deployment")
+        ssh, host = self.controller_ssh()
+        command = (
+            "cd ~/dod-netbird-pilot && python3 -B -c "
+            + shlex.quote(CONTROL_TLS)
+            + " "
+            + self.cfg.fingerprint()
+        )
+        report = json.loads(output([*ssh, host, command]))
+        pin = output(
+            [*self.manager_ssh(), self.cfg.node, "sudo -n sha256sum /root/nb/ca.crt"]
+        )
+        return certificate_report(
+            report, pin.removesuffix("  /root/nb/ca.crt"), time.time()
+        )
 
     def controller_ssh(self):
         peers = json.loads(output(["/usr/local/bin/tailscale", "status", "--json"]))[
@@ -341,6 +448,8 @@ pwd -P""",
 
     def supervise(self, clinic=False):
         children = []
+        monitor = CertificateMonitor()
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
         def finish(*_):
             raise SystemExit(0)
@@ -371,6 +480,8 @@ pwd -P""",
                 if self.cfg.assignment == "https":
                     self.sync_proxy()
                 report = {"checked": int(time.time()), "checks": self.health()}
+                if self.cfg.assignment == "https":
+                    report["certificates"] = monitor.poll(pool, self.certificates)
                 tmp = BASE / "health.tmp"
                 tmp.write_text(json.dumps(report) + "\n")
                 tmp.replace(BASE / "health.json")
@@ -379,6 +490,7 @@ pwd -P""",
                         return
                     time.sleep(1)
         finally:
+            pool.shutdown(wait=False, cancel_futures=True)
             for child in children:
                 if child.poll() is None:
                     child.terminate()
@@ -467,6 +579,11 @@ def main():
         app.supervise()
     elif action in ("start", "stop"):
         print(app.manager(action))
+    elif action == "certificates":
+        report = app.certificates()
+        print(json.dumps(report, sort_keys=True))
+        if any(item["renew_within_30_days"] for item in report.values()):
+            sys.exit(2)
     elif action == "check":
         report = app.health()
         print(json.dumps(report, sort_keys=True))
@@ -480,7 +597,7 @@ def main():
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
         sys.exit(
-            "Usage: workspace.py install|install-clinic|check|start|stop|open|supervise|serve-clinic"
+            "Usage: workspace.py install|install-clinic|check|certificates|start|stop|open|supervise|serve-clinic"
         )
 
 

@@ -414,7 +414,9 @@ python3 -B pilot/workspace.py check
 
 On the manager inspect `systemctl list-timers dod-peer-tls.timer` and `journalctl -u dod-peer-tls.service --no-pager -n 10`. A refusal leaves the session intact. Check identity, clock, idle state and service connectivity. For a partial CA rollout, preserve `/root/tls/next-ca.crt` and retry the same operation after correcting the failure. Keep the prior public certificates in the manager's `/root/tls/before-*`, the guest's `/root/dod-peer-tls-*` and the controller's `private/retained-proxy/before-*`. Failed local listener checks trigger restoration of the previous files and a service restart. A crash or interrupted SSH deployment may require manual restoration from these matching backups before reopening the pilot. Never discard a different maintenance ticket.
 
-Inspect the controller's `private/tls.crt` and `private/retained-proxy/tls/tls.crt` separately. The peer timer does not renew either one. The manager's historical `/root/tls/clinic.crt` belongs to the retired loopback lab. The current clinic uses the configured HTTPS hostname and normal browser trust.
+Run `python3 -B pilot/workspace.py certificates` before a pilot window. It checks both private listeners and their edge trust copies over the pinned operator connection. It also compares the controller certificate with the manager's copy. Exit 0 means both have more than 30 days remaining. Exit 2 means plan renewal now. A verification failure exits 1. The peer timer does not renew either one.
+
+On the Mac the HTTPS supervisor writes a separate `certificates` object to `health.json` in the pilot application support directory. It runs the checks in the background once an hour, retries failures after two minutes and leaves the short-lived proxy refresh independent. Expect `pending` at startup. Investigate an error or stale timestamp. Monitor `renew_within_30_days` for each listener even when the service checks pass. Before replacing the controller leaf, plan a coordinated trust update for the edge and all enrolled peers, including stopped guests and other pilots that use that controller. Never replace a pin just to clear a warning.
 
 ## Recovery and restart drill
 
@@ -446,6 +448,8 @@ On the Mac with the retained clinic running and `mariadb` on PATH, run `python3 
 - Continue the [employee, security, telehealth and scale checks](../PILOT-PLAN.md#test-in-this-order). Rehearse a rebuild on a separate clean machine before relying on this procedure for recovery.
 
 ### Time a fresh employee login
+
+Use the matching [controller reader](../netbird/proxy_source.py) installed with the private proxy. From its directory, `python3 -B proxy_source.py logins` returns two Unix timestamps, the sole employee in the configured desktop group and the latest other human login. The reader verifies the active route, account, group memberships and approval status in a read-only transaction. Missing or ambiguous assignments stop the trial. It needs neither the setup token nor the employee's email. This is an observation of group activity only. The independent Directory and clinic checks still decide access.
 
 Use the dedicated empty pilot. Confirm that the Mac and controller clocks agree, close any earlier desktop and put the VM in the intended state. For a warm run start it and wait for its tunnel to be ready. For a cold run stop the idle guest and let the bookmark wake it. Use the same client, network and browser for the series.
 

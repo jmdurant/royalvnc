@@ -9,6 +9,56 @@ from unittest.mock import Mock, patch
 from pilot import deployment, manager, workspace
 
 
+class CertificateTests(unittest.TestCase):
+    def test_warn_at_thirty_days_without_rounding_into_the_window(self):
+        now = 1_700_000_000
+        expiry = now + 30 * 86400
+        pin = "a" * 64
+        values = {"pin": pin, "controller": expiry, "proxy": expiry + 1}
+        result = workspace.certificate_report(values, pin, now)
+        self.assertTrue(result["controller"]["renew_within_30_days"])
+        self.assertFalse(result["proxy"]["renew_within_30_days"])
+        self.assertEqual(result["controller"]["days_left"], 30)
+        self.assertEqual(result["controller"]["expires_utc"], "2023-12-14T22:13:20Z")
+
+    def test_wrong_pin_or_invalid_certificate_data_fails_closed(self):
+        values = {"pin": "a" * 64, "controller": 200, "proxy": 201}
+        for change in (
+            {"pin": "b" * 64},
+            {"controller": 100},
+            {"proxy": 99},
+            {"proxy": True},
+            {"extra": 200},
+            {"controller": "200"},
+            {"controller": 253402300800},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                workspace.certificate_report({**values, **change}, "a" * 64, 100)
+
+    def test_probe_does_not_block_or_duplicate_and_redacts_failure(self):
+        pool, probe = Mock(), Mock()
+        future = pool.submit.return_value
+        monitor = workspace.CertificateMonitor()
+        with patch.object(workspace.time, "monotonic", return_value=10) as clock:
+            future.done.return_value = False
+            for _ in range(2):
+                self.assertEqual(monitor.poll(pool, probe), {"pending": True})
+            future.result.assert_not_called()
+            future.done.return_value = True
+            future.result.side_effect = [ValueError("sensitive"), {"controller": {}}]
+            error = monitor.poll(pool, probe)
+            self.assertEqual(error["error"], "Unable to verify private TLS")
+            clock.return_value = 129
+            self.assertEqual(monitor.poll(pool, probe), error)
+            pool.submit.assert_called_once_with(probe)
+            clock.return_value = 130
+            ok = monitor.poll(pool, probe)
+            self.assertIn("controller", ok)
+            clock.return_value = 3729
+            self.assertEqual(monitor.poll(pool, probe), ok)
+            self.assertEqual(pool.submit.call_count, 2)
+
+
 class OperatorTests(unittest.TestCase):
     def setUp(self):
         self.cfg = deployment.load(
