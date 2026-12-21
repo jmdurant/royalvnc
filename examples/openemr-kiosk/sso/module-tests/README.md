@@ -1,5 +1,22 @@
 # Repeat the Flutter provider handoff
 
+## Two clinicians on a disposable clinic
+
+The [retained kit](../../PILOT-PLAN.md#keep-the-harness-between-runs) supplies a pinned OpenEMR archive and the provider modules. Set `KIT` to that directory and `DOD_SEARCH_CANDIDATE` to the absolute path of the [verified search build](../../pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only). Use the same PHP, MariaDB and Composer prerequisites as the single-user lab.
+
+```sh
+export DOD_SEARCH_CANDIDATE
+sso/module-tests/replay-pilot --current "$KIT"
+sso/module-tests/replay-pilot --search-only "$KIT"
+sso/module-tests/replay-pilot --pair "$KIT"
+```
+
+The pair test creates its own socket-only database. Two synthetic clinicians receive distinct staff UUIDs, OAuth registrations, callbacks and broker sessions. The installer remains separate. A single initial authorization initializes stock OAuth keys before parallel requests. Initializing the stock authentication helper once also avoids two concurrent first writes of login defaults. Keep these commissioning steps separate from employee timing.
+
+Expect rejected client, mapping and role changes, two overlapping grants, two distinct audit identities, refusal of crossed sessions, and successful search for the second clinician after revoking the first. Local disablement must clear both token types even while the second lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
+
+The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. The Google HTTP response, lease decisions and local transport are test fixtures. The retained single-guest controller and clinic are untouched. Verify two actual desktops and concurrent Google sessions separately.
+
 To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
 
 Use a disposable, single-user Lima guest and an empty clinic. The result applies to the [lab topology and source revisions](../../TESTING.md#live-google-sign-in-to-flutter-over-netbird). The two-peer test has no Directory reader, permanent assignment, viewer or lease. For the full employee path use the [assigned VM variant](#assigned-vm-and-live-broker). Never route it to a real OpenEMR database or install the lab adapter as a service.

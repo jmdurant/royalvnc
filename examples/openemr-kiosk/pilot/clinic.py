@@ -289,6 +289,7 @@ class Clinic:
         self.cfg = cfg
         self.web = web
         self.fixture = fixture
+        self.db_socket = LAB / "mysql.sock"
         self.scope = (LAB / "scopes").read_text().strip()
         self.uid = uid
         email = fixture["staffEmail"]
@@ -327,9 +328,65 @@ class Clinic:
         require(result.stdout.strip() == b"CLEARED")
         self.cleanup_pending = False
 
-    def active(self, digest):
+    def lease(self, digest):
         require(self.cfg.assignment == "https" and not self.cleanup_pending)
         require(subject(self.cfg, self.fixture, "active", digest) == self.uid)
+
+    def registration(self):
+        """Recheck the empty pilot's local assignment even with a healthy VM."""
+        # The socket and every comparison come from the local commissioning
+        # record. Never send the bearer, a query string or a login to the CLI.
+        info = self.db_socket.lstat()
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid())
+        staff = self.binding["staff_id"]
+        require(type(staff) is int and staff > 0)
+
+        def digest(value):
+            return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+        sql = f"""
+        START TRANSACTION READ ONLY;
+        SELECT COUNT(*) = 1
+          AND MIN(g.name = 'Clinicians') = 1
+          AND (SELECT COUNT(*) FROM users WHERE google_signin_email =
+               (SELECT google_signin_email FROM users WHERE id={staff})) = 1
+          AND (SELECT COUNT(*) FROM modules WHERE mod_directory='oe-module-workspace-sso'
+               AND mod_active=1) = 1
+          AND NOT EXISTS (SELECT 1 FROM patient_data)
+        FROM users u
+        JOIN users_secure s ON s.id=u.id AND BINARY s.username=u.username AND s.password<>''
+        JOIN gacl_aro a ON a.section_value='users' AND a.value=u.username
+        JOIN gacl_groups_aro_map m ON m.aro_id=a.id
+        JOIN gacl_aro_groups g ON g.id=m.group_id
+        JOIN oauth_clients c ON SHA2(c.client_id,256)='{digest(self.cfg.provider_client)}'
+        WHERE u.id={staff} AND u.active=1 AND u.authorized=1
+          AND SHA2(LOWER(HEX(u.uuid)),256)='{digest(self.fixture["uuid"].replace("-", ""))}'
+          AND SHA2(u.google_signin_email,256)='{digest(self.fixture["staffEmail"])}'
+          AND c.is_enabled=1 AND c.is_confidential=1 AND c.client_role='user'
+          AND c.skip_ehr_launch_authorization_flow=0 AND c.grant_types='authorization_code'
+          AND SHA2(c.redirect_uri,256)='{digest(self.cfg.callback())}'
+          AND SHA2(c.scope,256)='{digest(self.scope)}';
+        ROLLBACK;
+        """
+        result = subprocess.check_output(
+            [
+                "mariadb",
+                "--no-defaults",
+                "--protocol=socket",
+                "--socket=" + str(self.db_socket),
+                "-N",
+                "-B",
+                "workslab",
+            ],
+            input=sql.encode("ascii"),
+            timeout=4,
+            stderr=subprocess.DEVNULL,
+        )
+        require(result.strip() == b"1")
+
+    def active(self, digest):
+        self.lease(digest)
+        self.registration()
 
     def check_grant(self):
         try:
@@ -365,6 +422,7 @@ class Clinic:
     def verify(self, raw=None):
         digest = hashlib.sha256(raw.encode("ascii")).hexdigest() if raw else None
         require(self.cfg.assignment == "https")
+        self.registration()
         require(
             subject(self.cfg, self.fixture, "claim" if raw else "check", digest)
             == self.uid
@@ -722,6 +780,7 @@ class Handler(BaseHTTPRequestHandler):
         if role == "check":
             require(self.command == "GET" and self.path == "/_pilot/clinic")
             require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
+            app.registration()
             return self.reply(200, app.cfg.fingerprint().encode())
         path, _, raw = self.path.partition("?")
         body = None

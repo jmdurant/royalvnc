@@ -10,6 +10,12 @@ done
 if [ "$(id -u)" = 0 ]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
 live=0
 retained=0
+pair=0
+if [ "${1:-}" = --pair ]; then
+    pair=1
+    shift
+    [[ "$#" -ge 3 && "$1" != --* ]] || exit 2
+fi
 if [ "${1:-}" = --prepare-clinic ]; then
     retained=1
     shift
@@ -208,11 +214,20 @@ SQL
 fi
 
 phase=seed
-lab_php seed.php >seed.log 2>&1
-phase=checks
-python3 -B "$here/check.py"
-phase=observer
-python3 -B "$here/check-observer.py"
+if [ "$pair" = 1 ]; then
+    [[ "$live" = 0 && "$retained" = 0 && -f mounted ]]
+    touch pair-lab
+    lab_php seed.php >seed.log 2>&1
+    phase=pair
+    lab_php "$here/seed-pair.php"
+    python3 -B "$here/check-pair.py"
+else
+    lab_php seed.php >seed.log 2>&1
+    phase=checks
+    python3 -B "$here/check.py"
+    phase=observer
+    python3 -B "$here/check-observer.py"
+fi
 phase=disable
 module_action disable
 test "$(db -N -e "SELECT mod_active FROM modules WHERE mod_directory='$pilot'")" = 0

@@ -283,6 +283,8 @@ An explicit handoff failure or refused desktop binding removes the viewer and re
 
 ### Check session cleanup
 
+The retained empty-clinic adapter checks the local OpenEMR assignment at health checks, browser verification, both sides of token issuance and reads, and each active grant sweep. The commissioned staff ID, UUID, email, active and authorized state, sole Clinicians role, module, empty patient table, confidential client, exact scope string and callback must still agree. The read-only query uses the existing private MariaDB socket. An unreadable or changed registration denies access even with an eligible Google account. On an idle pilot, save the previous installed scripts and clinic plist privately, install the clinic agent from this checkout and reload only that agent. Confirm `clinic_service` is healthy before a login.
+
 The retained clinic is for one synthetic clinician and one dedicated confidential client. Keep the client exclusive to that assignment. Cleanup revokes the entire user/client pair using stock OpenEMR. Never share this registration with another desktop, a mobile app or an ordinary provider login. The implementation does not support multiple simultaneous grants for one pair.
 
 When updating a commissioned pair, drain employee access and preserve the previous broker, manager and Mac agent scripts. Update both ends together. Run `python3 -B pilot/deploy-reader prepare` and `python3 -B pilot/deploy-reader enable` on the Mac. Restart `dod-workspace` on the idle manager to load the new broker. Reinstall both Mac agents as above and reload the clinic agent. For a stuck launchd restart, unload and bootstrap just the clinic plist. Retain the original database, desktop assignment and reader grant. Verify all health checks before reopening access.
@@ -303,6 +305,8 @@ python3 -B pilot/workspace.py check
 Expect a live Chromium profile, the configured Selkies restrictions on the running process, acceptance of the bound session and refusal of a different session. The first drill stops its own invocation, checks profile and controller removal and verifies that the former session is denied. The second waits 45 seconds without renewing the lease and checks that the watchdog cleaned up on its own. A failed connection before teardown leaves the normal lease watchdog in charge. Test user-visible clipboard and transfer behavior separately with the employee browser.
 
 Use `sso/module-tests/replay-pilot --current "$KIT"` for the complementary disposable OpenEMR test. It exchanges a synthetic grant, reads an empty search, simulates desktop loss, verifies the native token records and retries the identical bearer against unmodified OpenEMR. This test replaces Google and SSH. Keep the full employee login in the acceptance plan.
+
+For the [two-clinician replay](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) use the five-scope build with the same pinned kit. Run it before changing an employee assignment. Never disable a real user to exercise the lab.
 
 ### Measure the provider startup
 

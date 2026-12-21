@@ -339,6 +339,7 @@ class ClinicTest(unittest.TestCase):
         app = self.grant()
         with (
             patch.object(clinic, "subject", side_effect=["123", "321"]) as check,
+            patch.object(app, "registration") as local,
             patch.object(
                 clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
             ),
@@ -356,8 +357,48 @@ class ClinicTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 app.read(clinic.SEARCH, {}, "Bearer test")
             self.assertEqual(check.call_count, 2)
+            local.assert_called_once()
             self.assertIsNone(app.bearer)
             self.assertFalse(app.cleanup_pending)
+
+    def test_disabled_staff_or_unreadable_registry_blocks_even_a_healthy_lease(self):
+        for failure in (ValueError, OSError):
+            app = self.grant()
+            with (
+                self.subTest(failure=failure),
+                patch.object(app, "lease") as lease,
+                patch.object(app, "registration", side_effect=failure),
+                patch.object(app, "cgi") as cgi,
+                patch.object(
+                    clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
+                ) as clear,
+            ):
+                with self.assertRaises(failure):
+                    app.read(clinic.SEARCH, {}, "Bearer test")
+                lease.assert_called_once_with("a" * 64)
+                self.assertIsNone(app.bearer)
+                self.assertFalse(app.cleanup_pending)
+                cgi.assert_not_called()
+                clear.assert_called_once()
+
+    def test_local_access_change_during_read_discards_the_response(self):
+        app = self.grant()
+        with (
+            patch.object(app, "lease"),
+            patch.object(app, "registration", side_effect=[None, ValueError]),
+            patch.object(
+                app,
+                "cgi",
+                return_value=(200, "", b'{"resourceType":"Bundle","total":0}'),
+            ) as cgi,
+            patch.object(
+                clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                app.read(clinic.SEARCH, {}, "Bearer test")
+            cgi.assert_called_once()
+            self.assertIsNone(app.bearer)
 
     def test_cleanup_failure_blocks_new_logins_and_retries(self):
         app = self.grant()

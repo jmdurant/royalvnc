@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 21 local access and two-clinician replay
+
+The [disposable pair](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) initially exposed competing first-use initialization on a blank site. The new harness initializes the authentication helper and warms the real module once before simultaneous logins. The two new staff accounts belong only to Clinicians. The harness rejects additional administrator access, a disabled registration, an unauthorized clinician and an altered email mapping.
+
+Before the fix, clearing the OpenEMR user's active flag with a valid synthetic lease left one access and one refresh record unrevoked after a sweep. This demonstrated missing cleanup. We did not establish that the disabled account could still read data. With the fix both counts dropped to zero on the next sweep. Restoring the account did not reactivate the original bearer. The other test ended the first employee's lease while the second could still search. Both calls had separate audit identities. The patient table was empty throughout.
+
+All 9 pair checks, 13 search-only checks and 14 full-profile checks passed, including native rejection of reused tokens. The full-profile replay also restored the previous OAuth scope registration in the disposable database. The Google transport and remote leases were simulated. Separate live Google logins and two provisioned desktops with these controls remain to be tested.
+
+Seven read-only checks of the retained registration took 23.2–25.5 ms per check (median 24.6 ms). Saved a private rollback copy before updating the idle clinic agent. All 19 service checks passed with the guest stopped and again after its tunnel returned in 19.0 seconds. No login was requested.
+
 ## December 21 retained health and login timing
 
 The bootstrap admin token returned HTTP 401 after its one-day lifetime. Employee sign-in redirects and service checks still worked. On Alienware the updated read-only controller helper returned the same approved embedded proxy source as the installed reader. It reported 20:32:58 UTC for the assigned group and 20:30:59 UTC for the latest other login. No recovery login, new admin token or email lookup was needed. The retained clinic reported one audited search and zero outstanding access or refresh tokens.

@@ -27,6 +27,18 @@ if (is_file('retained-clinic')) {
     }
 }
 $expected = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+if (is_file('pair-lab')) {
+    // The pair is created only by the offline CGI harness. Never mix its
+    // registrations with the commissioned pilot.
+    if (is_file('retained-clinic') || is_file('assigned-desktop') || !is_file('mounted')) {
+        exit(1);
+    }
+    $pairRecords = json_decode(file_get_contents('pair.json'), true, 8, JSON_THROW_ON_ERROR);
+    $fixture = $pairRecords[$expected['client']] ?? null;
+    if (!$fixture) {
+        exit(1);
+    }
+}
 if (!is_string($expected['client']) || $expected['client'] === ''
     || $expected['client'] !== $fixture['client'] || $expected['uuid'] !== $fixture['uuid']) {
     exit(1);
@@ -49,7 +61,8 @@ if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab'
     || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] !== 0) {
     exit(1);
 }
-$user = sqlQueryNoLog("SELECT uuid FROM users WHERE username='labclinician'");
+$username = isset($pairRecords) ? $fixture['username'] : 'labclinician';
+$user = sqlQueryNoLog("SELECT uuid FROM users WHERE username=?", [$username]);
 $client = (new ClientRepository())->getRawClientRow($fixture['client']);
 if (!$user || !$client || $client['redirect_uri'] !== $fixture['callback']
     || UuidRegistry::uuidToString($user['uuid']) !== $fixture['uuid']) {

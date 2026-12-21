@@ -54,9 +54,11 @@ binding = {
 
 
 class Browser:
-    def __init__(self, mode=None, **policy):
+    def __init__(self, mode=None, *, identity=None, clients=None, **policy):
         self.mode = mode
         self.policy = policy
+        self.identity = identity or binding
+        self.clients = clients
         self.cookies = {}
         self.verifier = secrets.token_urlsafe(48)
         self.args = {
@@ -75,7 +77,7 @@ class Browser:
         }
 
     def send(self, path, query=None, data=None, extra=None):
-        settings = {**binding, **self.policy}
+        settings = {**self.identity, **self.policy}
         if self.mode is not None:
             settings["google_mfa"] = self.mode
         api = path.startswith(("api/", "fhir/"))
@@ -107,7 +109,9 @@ class Browser:
             "REMOTE_ADDR": "127.0.0.1",
             "CONTENT_LENGTH": str(len(body)),
             "CONTENT_TYPE": "application/x-www-form-urlencoded",
-            "OPENEMR_DESKTOP_CLIENTS": json.dumps({client: settings}),
+            "OPENEMR_DESKTOP_CLIENTS": json.dumps(
+                self.clients if self.clients is not None else {client: settings}
+            ),
             "OPENEMR_DESKTOP_GOOGLE_SECRET": "demo-secret",
             "OPENEMR_DESKTOP_GOOGLE_CLIENT_ID": desk_audience,
             "OPENEMR_WORKSPACE_SSO": "pilot",
@@ -200,7 +204,7 @@ def google(b, wrong_state=False, wrong_key=False, **changes):
     assert (
         q["prompt"] == "none"
         and q["client_id"] == desk_audience
-        and q["login_hint"] == binding["google_id"]
+        and q["login_hint"] == b.identity["google_id"]
         and q["code_challenge_method"] == "S256"
     )
     if b.mode in ("accept_recent", "observe", "google_only"):
@@ -220,9 +224,9 @@ def google_return(b, q, wrong_state=False, wrong_key=False, **changes):
         "nonce": q["nonce"],
         "aud": desk_audience,
         "email_verified": True,
-        "email": binding["email"],
-        "hd": binding["hd"],
-        "sub": binding["google_id"],
+        "email": b.identity["email"],
+        "hd": b.identity["hd"],
+        "sub": b.identity["google_id"],
     }
     claims.update(changes)
     b.callback = {
@@ -745,31 +749,38 @@ def check_google_only():
 class ClinicBrowser(Browser):
     """Exercise the retained adapter with the disposable lab's CGI transport."""
 
-    def __init__(self, mode):
-        super().__init__(mode)
+    def __init__(self, mode, *, employee=None, clients=None):
+        record = employee or fixture
+        identity = clients[record["client"]] if clients else binding
+        super().__init__(mode, identity=identity, clients=clients)
+        self.args.update(client_id=record["client"], redirect_uri=record["callback"])
         origin = "https://clinic.invalid" + prefix
         cfg = SimpleNamespace(
-            provider_client=client,
-            callback=lambda: callback,
+            provider_client=record["client"],
+            callback=lambda: record["callback"],
             origin=lambda role: origin,
             plan=lambda: {"google": {"clinic": origin + clinic.RETURN}},
         )
         with patch.object(clinic, "LAB", lab):
             self.adapter = clinic.Clinic(
-                cfg, {"client_id": desk_audience}, 1, fixture, binding["google_id"]
+                cfg,
+                {"client_id": desk_audience},
+                identity["staff_id"],
+                record,
+                identity["google_id"],
             )
         self.adapter.cgi = self.cgi
         # Directory/SSH are outside the disposable lab. CGI still checks the
         # Google identity, MFA, consent, broker challenge, client and token.
-        self.adapter.active = lambda digest: None
+        self.adapter.lease = lambda digest: None
         self.extra = None
 
     def cgi(self, path, *, query=None, body=None, cookies=None, bearer=None):
         data = u.parse_qs(body, keep_blank_values=True) if body is not None else None
         if path == clinic.TOKEN:
-            return Browser(self.mode).send("token", data=data)
+            return Browser(self.mode, clients=self.clients).send("token", data=data)
         if path.startswith(clinic.API):
-            return Browser().send(
+            return Browser(clients=self.clients).send(
                 path.removeprefix(clinic.API),
                 query=query,
                 extra={"HTTP_AUTHORIZATION": bearer},
@@ -1067,21 +1078,20 @@ if __name__ == "__main__":
     check_cancel()
     fixture = reenroll()
     check_broker(recent=not prefix)
-    if prefix:
-        # Change only the fresh fixture's role. Repeat all login steps and the
-        # exchange with the same client and scope set.
+    # Change only the fresh fixture's role. Repeat all login steps and the
+    # exchange with the same client and scope set.
+    db(
+        "UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id "
+        "JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id "
+        "WHERE a.value='labclinician' AND a.section_value='users'"
+    )
+    assert (
         db(
-            "UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id "
-            "JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id "
-            "WHERE a.value='labclinician' AND a.section_value='users'"
+            "SELECT g.name FROM gacl_aro_groups g JOIN gacl_groups_aro_map m ON m.group_id=g.id "
+            "JOIN gacl_aro a ON a.id=m.aro_id WHERE a.value='labclinician'"
         )
-        assert (
-            db(
-                "SELECT g.name FROM gacl_aro_groups g JOIN gacl_groups_aro_map m ON m.group_id=g.id "
-                "JOIN gacl_aro a ON a.id=m.aro_id WHERE a.value='labclinician'"
-            )
-            == "Clinicians"
-        )
+        == "Clinicians"
+    )
     db("DELETE FROM login_mfa_registrations WHERE user_id=1")
     check_broker(clinician=bool(prefix), recent=True, mode="google_only")
     assert db("SELECT COUNT(*) FROM login_mfa_registrations WHERE user_id=1") == "0"

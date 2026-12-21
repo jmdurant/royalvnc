@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--assigned|--prepare-clinic|--search-only) ;;
-    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -37,7 +37,7 @@ export COMPOSER_DISABLE_NETWORK=1
 driver="$here/run-lab"
 scopes=oauth-client-profiles.json
 case "$1" in
-    --search-only)
+    --search-only|--pair)
         : "${DOD_SEARCH_CANDIDATE:?Set the absolute path to the isolated search-only candidate}"
         [[ "$DOD_SEARCH_CANDIDATE" == /* ]] || exit 2
         scopes="$DOD_SEARCH_CANDIDATE/oauth-client-profiles.json"
@@ -51,7 +51,7 @@ expected=limit(json.loads(Path("oauth-client-profiles.json").read_bytes()))
 if json.loads(Path(sys.argv[1]).read_bytes())!=expected:
     raise SystemExit("Expected the isolated search-only profile from the provider build")
 PY
-        set --
+        if [ "$1" = --pair ]; then set -- --pair; else set --; fi
         ;;
     --module) driver=./baseline/sso/module-tests/run-lab; set -- ;;
     --current) set -- ;;
