@@ -1,5 +1,9 @@
 # OpenEMR workspace test record
 
+**2026-12-21 · [Private TLS renewal and guest wake](pilot/SETUP.md#renew-private-peer-certificates).** The broker and guest certificates were originally due December 27 and the private CA December 28. With the guest idle the timer refused to issue a 90-day certificate under the seven-day CA. The operator then renewed the existing CA through December 20, 2028 and both peer certificates through March 21, 2027. Verified the actual TLS listeners on 8445 and 8444, the keys locally, the proxy's mounted trust, automatic return after its restart, all five signed-out routes, assigned guest access (204) and wrong server and asset (403). No SSH keys or peer identities changed.
+
+The guest subsequently stopped on idle. An out-of-window renewal check left it stopped. A deliberate operator wake took 19.7 seconds to tunnel readiness. After wake both live certificate checks, the three guest policy checks and all 19 workspace health checks passed. The timer is enabled. The local suite passed 167 tests, including rejection of active desktops, wrong addresses and expired certificates, original file restoration after a failed listener check and the scheduled renewal threshold. This run did not exercise the future scheduled change on a sleeping guest. The separate NetBird controller certificate expires January 19, 2027. The Mac reboot test was deferred.
+
 **2026-12-21 · [Broker and clinic regression](sso/module-tests/README.md#reuse-the-desk-02-lab).** The Google-only replay now goes through the same clinic adapter that refused the first live token request. With the sealed inputs and current code, all 12 checks passed on a disposable stock OpenEMR install. The broker exchanged its real 64-character verifier once, the clinician received the 133-scope grant without refresh access, the synthetic search was empty and the privileged read was denied. The replay uses a test Google transport, local CGI and a stand-in for the Directory check. It leaves the live clinic untouched.
 
 On the retained guest after the failed sign-in, the kiosk was inactive, its systemd control group and profile directory were gone, the viewer token store was empty or absent and no pending handoff remained. This observation does not distinguish manual termination from a lease timeout. All 11 headless launcher cases passed with local HTTP fixtures including goodbye, timeout, lost access and lost viewer. The 161 Python tests include an alternate embedded proxy address and 17 invalid policy, identity or route cases. All 19 installed health checks passed. A fresh browser run still needs to prove delivery to Flutter.
@@ -220,7 +224,7 @@ The Mac built **Developmental On Demand App Provider** with Flutter 3.50.3 using
 Run the kiosk checks here, and follow the [OpenEMR test steps](sso/README.md#prepare-a-disposable-server). For Chrome use `puppeteer-core` on the Node search path and `CHROME_BIN` pointing to Chrome. The browser harness uses dedicated loopback ports 8765 and 8766 and requires the synthetic release staged with `--handoff` at `/tmp/dod-web/staff`.
 
 ```sh
-uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests \
+uv run --no-project --python 3.13 --with cryptography --with boto3 --with google-auth --with requests \
   python -B -m unittest discover -s tests
 node tests/launcher-sessions.cjs
 node tests/desktop-login.cjs /tmp/dod-web/staff "$project/assets/config/oauth-client-profiles.json"

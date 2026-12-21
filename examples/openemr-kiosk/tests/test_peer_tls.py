@@ -1,0 +1,153 @@
+"""Private workspace certificate renewal, with generated test keys only."""
+
+import ipaddress
+import os
+import tempfile
+import unittest
+from contextlib import nullcontext
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from pilot import peer_tls as tls
+
+
+class PeerTLSTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.now = datetime.now(UTC)
+        self.ip = "100.88.10.2"
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.leaf_key = ec.generate_private_key(ec.SECP256R1())
+        self.ca = self.certificate(True)
+        self.leaf = self.certificate(False)
+
+    def certificate(self, ca):
+        issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test issuer")])
+        key = self.key if ca else self.leaf_key
+        builder = (
+            x509.CertificateBuilder()
+            .issuer_name(issuer)
+            .subject_name(
+                issuer
+                if ca
+                else x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test guest")])
+            )
+            .not_valid_before(self.now - timedelta(minutes=5))
+            .not_valid_after(self.now + timedelta(days=7 if ca else 6))
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .add_extension(x509.BasicConstraints(ca, 0 if ca else None), True)
+            .add_extension(
+                x509.KeyUsage(not ca, False, False, False, False, ca, ca, False, False),
+                True,
+            )
+        )
+        if not ca:
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName(
+                    [x509.IPAddress(ipaddress.ip_address(self.ip))]
+                ),
+                False,
+            ).add_extension(
+                x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False
+            )
+        return builder.sign(self.key, hashes.SHA256())
+
+    def test_overlap_and_identity(self):
+        new = tls.issue(self.ca, self.key, self.now, 730)
+        leaf = tls.issue(self.leaf, self.key, self.now, 90)
+        for ca in (new, self.ca):
+            for candidate in (leaf, self.leaf):
+                tls.validate(ca, candidate, self.ip, self.now)
+        tls.validate(new, leaf, self.ip, self.now + timedelta(days=80))
+        self.assertEqual(leaf.public_key(), self.leaf.public_key())
+        self.assertEqual(list(leaf.extensions), list(self.leaf.extensions))
+        self.assertNotEqual(leaf.serial_number, self.leaf.serial_number)
+        for addr in ("100.88.10.3", "198.51.100.1"):
+            with self.assertRaises(ValueError):
+                tls.validate(new, leaf, addr, self.now)
+        with self.assertRaises(ValueError):
+            tls.validate(new, leaf, self.ip, self.now + timedelta(days=91))
+        with self.assertRaises(ValueError):
+            tls.cert(self.leaf.public_bytes(tls.PEM) * 2)
+
+    def test_recent_login_and_foreign_hold_are_preserved(self):
+        marker = self.path / "hold"
+        runtime = self.path / "runtime"
+        runtime.mkdir()
+        with (
+            self.assertRaisesRegex(ValueError, "Recent sign-in"),
+            tls.hold(marker, runtime, "renew"),
+        ):
+            self.fail("Recent login should block maintenance")
+        self.assertFalse(marker.exists())
+        os.utime(runtime, (1, 1))
+        with tls.hold(marker, runtime, "renew"):
+            self.assertEqual(marker.read_text(), "renew")
+            marker.write_text("other")
+        self.assertEqual(marker.read_text(), "other")
+        with self.assertRaises(FileExistsError), tls.hold(marker, runtime, "renew"):
+            self.fail("Another maintenance operation is active")
+
+    def test_busy_guest_never_restarts(self):
+        marker = self.path / "maintenance"
+        idle = SimpleNamespace(
+            launch_lock=nullcontext,
+            STATE=self.path,
+            MAINTENANCE=marker,
+            idle=Mock(return_value=False),
+        )
+        with (
+            patch.object(Path, "read_text", return_value="/session-24.scope"),
+            self.assertRaisesRegex(ValueError, "in use"),
+            tls.guest_hold(idle, "renew"),
+        ):
+            self.fail("Active workstation")
+        idle.idle.assert_called_once_with(exclude="24")
+        self.assertFalse(marker.exists())
+
+    def test_failed_live_check_reinstates_previous_files(self):
+        original = {self.path / "server.crt": b"old", self.path / "ca.crt": b"root"}
+        for path, value in original.items():
+            path.write_bytes(value)
+        new = dict.fromkeys(original, b"candidate")
+        with (
+            patch.object(tls, "read", side_effect=lambda p: p.read_bytes()),
+            patch.object(tls, "restart") as restart,
+        ):
+
+            def failed():
+                self.assertEqual({p: p.read_bytes() for p in new}, new)
+                raise RuntimeError("wrong live certificate")
+
+            with self.assertRaises(RuntimeError):
+                tls.install(new, original, "service", failed)
+            self.assertEqual(restart.call_count, 2)
+            self.assertEqual({p: p.read_bytes() for p in original}, original)
+            (self.path / "ca.crt").write_bytes(b"other")
+            with self.assertRaises(ValueError):
+                tls.install(new, original, "service", failed)
+            self.assertEqual(restart.call_count, 2)
+
+    def test_wake_uses_existing_provider_and_stops_on_identity_error(self):
+        provider, desk = Mock(), Mock()
+        provider.ready.side_effect = (False, True)
+        with patch.object(tls.time, "sleep"):
+            tls.wake_for_renewal(provider, desk)
+        self.assertEqual(provider.ready.call_count, 2)
+        provider.ready.assert_called_with(desk, True)
+        provider.ready.side_effect = RuntimeError("Clone identity changed")
+        with self.assertRaisesRegex(RuntimeError, "identity changed"):
+            tls.wake_for_renewal(provider, desk)
+
+    def test_no_work_outside_renewal_window(self):
+        with patch.object(tls, "read", return_value=self.leaf.public_bytes(tls.PEM)):
+            self.assertFalse(tls.due(self.now, 5))
+            self.assertTrue(tls.due(self.now, 6))

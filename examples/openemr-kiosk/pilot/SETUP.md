@@ -300,6 +300,32 @@ python3 -B pilot/deploy-proxy-check
 
 In `~/dod-private-edge` on the controller with the DNS token file and image selected, run `DOD_EMPLOYEE_ROUTES=enabled ./install-edge`. The [route generator](render-routes) verifies the service report and TLS pin and strips incoming identity headers. Reinstall without that flag to close employee routes. On the Mac run `python3 -B pilot/workspace.py check`. Require all booleans true. Check signed-out requests to the bookmark, desktop, launcher, workspace and wake endpoints all require NetBird sign-in. Test a proxy restart while idle. Confirm the old address loses access and the new address is accepted automatically.
 
+## Renew private peer certificates
+
+The private broker and launcher have their own issuing CA. This is separate from the DNS-validated browser certificates, the controller's localhost pin and the reverse proxy's loopback listener. Never install the pilot CA in employee browsers. This procedure preserves existing keys and trust identities. Use fresh enrollment after a key compromise or a change of peers.
+
+Start with an enrolled, matching HTTPS pair. Both Linux nodes need Python 3.11+ and `python3-cryptography` 42 or later. The controller needs Python cryptography 41 or later. Both issued server certificates must be valid, have a single exact tunnel IP SAN and match their local private keys. The manager needs its original CA key at `/root/tls/lab-ca.key` (0600) and the issued public copies at `/root/tls/{lab-ca,broker,guests}.crt`. Use the [pinned SSH setup](#prepare-a-replacement-manager-and-one-guest). Always verify the controller's public CA copy against the manager independently at first installation.
+
+From the Mac checkout with the assigned guest running, run the following. The live check never wakes a sleeping VM. Use `python3 -B pilot/workspace.py start` when a live check is needed.
+
+```sh
+python3 -B pilot/renew-peers install --days 90 --renew-before 21
+python3 -B pilot/renew-peers check
+# Only to renew the private issuing CA, with sign-ins drained
+python3 -B pilot/renew-peers renew-ca --ca-days 730 --days 90 --renew-before 21
+python3 -B pilot/renew-peers due
+python3 -B pilot/workspace.py check
+```
+
+- `install` checks both listeners and installs the [renewal service](peer_tls.py) and five-minute systemd timer on the assigned manager. The two validity settings are used by the installed service. Repeat the same options for manual operations. Keep the timer running when the checkout is disconnected.
+- `check` compares the VM UUID, assignment, addresses, certificate chain, key pairs, broker and launcher TLS handshakes, manager copies and the live proxy's public trust bundle. It fails when the guest is asleep. The regular workspace health check accepts that idle state.
+- `due` exits without waking the desktop outside the renewal window. When renewal is due it requires fresh Directory and proxy decisions, waits for a recent sign-in to clear and may start the assigned guest. It blocks new launches briefly and rechecks the idle lock before any service change. The normal idle timer can shut the VM down afterward. It cannot replace an already expired CA or recover a compromised private key.
+- `renew-ca` is a coordinated operator action. It retains the CA key, validates the old leaf certificates under the new CA, updates the dedicated proxy trust bundle and verifies the actual mount after a container restart. Only then does it activate the renewed certificates on the idle pair. The built-in example uses a two-year CA and 90-day server certificates with 21 days of overlap for renewal. Schedule CA work before the remaining CA lifetime is shorter than the next server certificate plus a day.
+
+On the manager inspect `systemctl list-timers dod-peer-tls.timer` and `journalctl -u dod-peer-tls.service --no-pager -n 10`. A refusal leaves the session intact. Check identity, clock, idle state and service connectivity. For a partial CA rollout, preserve `/root/tls/next-ca.crt` and retry the same operation after correcting the failure. Keep the prior public certificates in the manager's `/root/tls/before-*`, the guest's `/root/dod-peer-tls-*` and the controller's `private/retained-proxy/before-*`. Failed local listener checks trigger restoration of the previous files and a service restart. A crash or interrupted SSH deployment may require manual restoration from these matching backups before reopening the pilot. Never discard a different maintenance ticket.
+
+Inspect the controller's `private/tls.crt` and `private/retained-proxy/tls/tls.crt` separately. The peer timer does not renew either one. The manager's historical `/root/tls/clinic.crt` belongs to the retired loopback lab. The current clinic uses the configured HTTPS hostname and normal browser trust.
+
 ## Recovery and restart drill
 
 | Observation | Check and recovery |
@@ -332,7 +358,7 @@ Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
 Run these from the kiosk checkout. The unit tests use temporary profiles, including a second site with unrelated DNS names, port 443 and another VM. The PHP check exercises callback parsing without a web server. The module replay exercises authorization, exact client registration, consent and token exchange against a disposable database. It leaves the retained clinic and VM untouched.
 
 ```sh
-uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests python -B -m unittest discover -s tests
+uv run --no-project --python 3.13 --with cryptography --with boto3 --with google-auth --with requests python -B -m unittest discover -s tests
 php sso/module-tests/check-callback.php
 sso/module-tests/replay-pilot --current "$KIT"
 python3 -B pilot/check-provider "$KIT"

@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Operator on the Mac. Renew a retained pair without changing peers or moving keys."""
+
+import argparse
+import hashlib
+import json
+import select
+import shlex
+import ssl
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import deployment
+from workspace import Workspace
+
+HERE = Path(__file__).resolve().parent
+
+# Run on the pinned Linux controller. The Docker bind mount must see the new
+# file after a restart. Inspect the public trust bundle, never the environment.
+UPDATE = r"""
+import hashlib,io,json,os,ssl,subprocess,sys,tarfile,tempfile,time
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+import pilot,retained_proxy as proxy,proxy_check
+os.umask(0o077)
+data=json.load(sys.stdin)
+cfg=pilot.profile()
+token=pilot.check_private(proxy.TOKEN)
+name=cfg.peer_prefix+"-proxy"
+def require(ok):
+    if not ok:
+        raise ValueError("Controller trust or registration mismatch")
+require(cfg.assignment=="https" and data["profile"]==cfg.fingerprint()==token["profile"] and name==token["name"])
+def docker(*a):
+    return subprocess.check_output(["docker",*a],timeout=45,stderr=subprocess.DEVNULL)
+require(docker("inspect","-f",'{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "dod.profile"}}',name).decode().strip()==
+        "true "+proxy_check.PROXY+" "+cfg.fingerprint())
+ca=pilot.PRIVATE/"broker-ca.crt"
+roots=proxy.ROOT/"roots.crt"
+controller=(pilot.PRIVATE/"tls.crt").read_bytes()
+def bundle(pem):
+    return controller+b"\n"+pem
+def loaded():
+    with tarfile.open(fileobj=io.BytesIO(docker("cp",name+":/trust.crt","-"))) as archive:
+        (member,)=archive.getmembers()
+        require(member.isfile() and member.size<=16384)
+        return archive.extractfile(member).read()
+def owned(file):
+    return file.is_file() and not file.is_symlink() and file.stat().st_uid==os.getuid() and not file.stat().st_mode&0o077
+require(owned(ca) and owned(roots) and roots.read_bytes()==bundle(ca.read_bytes())==loaded())
+if data["action"]=="check":
+    print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest())
+    sys.exit()
+current,staged=data["active"].encode(),data["staged"].encode()
+before,after=[x509.load_pem_x509_certificate(p) for p in (current,staged)]
+for pem,cert in ((current,before),(staged,after)):
+    require(pem==cert.public_bytes(serialization.Encoding.PEM) and cert.subject==cert.issuer)
+    require(cert.extensions.get_extension_for_class(x509.BasicConstraints).value==x509.BasicConstraints(True,0))
+    cert.verify_directly_issued_by(cert)
+require(before.subject==after.subject and before.public_key()==after.public_key()
+        and list(before.extensions)==list(after.extensions) and after.not_valid_after>before.not_valid_after)
+require(ca.read_bytes() in (current,staged))
+def write(file,body):
+    with tempfile.NamedTemporaryFile(dir=file.parent,delete=False) as f:
+        f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,file)
+def activate(pem):
+    write(ca,pem)
+    write(roots,bundle(pem))
+    docker("restart",name)
+    require(loaded()==bundle(pem))
+    for _ in range(35):
+        result=subprocess.run([sys.executable,"-B","proxy_source.py","source"],
+            timeout=16,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+        if result.returncode==0 and json.loads(result.stdout)["profile"]==cfg.fingerprint():
+            return
+        time.sleep(1)
+    raise RuntimeError("Proxy failed to recover")
+if ca.read_bytes()!=staged:
+    backup=proxy.ROOT/("before-"+hashlib.sha256(current).hexdigest())
+    backup.mkdir(mode=0o700,exist_ok=True)
+    for file in (ca,roots):
+        prior=backup/file.name
+        if not prior.exists():
+            with prior.open("xb") as f:
+                f.write(file.read_bytes())
+        require(owned(prior) and prior.read_bytes()==file.read_bytes())
+    try:
+        activate(staged)
+    except Exception:
+        activate(current)
+        raise
+print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest())
+"""
+
+INSTALL = r"""set -euo pipefail
+umask 077
+cd /opt/dod-workspace
+python3 -B -c '
+from pilot import manager, deployment
+import cryptography,sys
+cfg=deployment.load(deployment.MANAGER,owner=0)
+if cfg.assignment!="https" or cfg.fingerprint()!=sys.argv[1]:
+    sys.exit("Profile mismatch")
+manager.target(cfg)
+' "$1"
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+cat >"$stage/peer_tls.py"
+python3 -B "$stage/peer_tls.py" check --profile "$1" >/dev/null
+install -m600 "$stage/peer_tls.py" pilot/peer_tls.py
+cat >"$stage/dod-peer-tls.service" <<UNIT
+[Unit]
+Description=Renew the private broker and launcher certificates while idle
+After=network-online.target dod-workspace.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/dod-workspace
+ExecStart=/usr/bin/python3 -B /opt/dod-workspace/pilot/peer_tls.py due --profile $1 --days $2 --renew-before $3
+UMask=0077
+TimeoutStartSec=10min
+UNIT
+cat >"$stage/dod-peer-tls.timer" <<UNIT
+[Unit]
+Description=Check private desktop certificate lifetimes
+
+[Timer]
+OnActiveSec=5min
+OnUnitInactiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
+UNIT
+for f in dod-peer-tls.service dod-peer-tls.timer; do install -m644 "$stage/$f" /etc/systemd/system/; done
+systemctl daemon-reload
+systemctl enable dod-peer-tls.timer
+systemctl restart dod-peer-tls.timer
+systemctl is-active --quiet dod-peer-tls.timer
+"""
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("check", "install", "renew-ca", "due"))
+    parser.add_argument("--days", type=int, default=90)
+    parser.add_argument("--renew-before", type=int, default=21)
+    parser.add_argument("--ca-days", type=int, default=730)
+    args = parser.parse_args()
+    cfg = deployment.load()
+    if cfg.assignment != "https" or not (
+        7 <= args.days <= 180
+        and 1 <= args.renew_before < args.days
+        and max(90, args.days + 2) <= args.ca_days <= 1825
+    ):
+        sys.exit("Check the HTTPS assignment and certificate lifetimes")
+    app = Workspace(cfg)
+    profile = cfg.fingerprint()
+    ssh = [*app.manager_ssh(), cfg.node]
+
+    def command(action, *opts):
+        cmd = shlex.join(
+            [
+                "sudo",
+                "-n",
+                "/usr/bin/python3",
+                "-B",
+                "/opt/dod-workspace/pilot/peer_tls.py",
+                action,
+                "--profile",
+                profile,
+                "--days",
+                str(args.days),
+                "--ca-days",
+                str(args.ca_days),
+                "--renew-before",
+                str(args.renew_before),
+                *opts,
+            ]
+        )
+        return ssh + [cmd]
+
+    def manager(action, *opts):
+        return subprocess.check_output(command(action, *opts), timeout=600).decode()
+
+    def controller(op, **data):
+        arg, host = app.controller_ssh()
+        return (
+            subprocess.check_output(
+                [
+                    *arg,
+                    host,
+                    "cd ~/dod-netbird-pilot && python3 -B -c " + shlex.quote(UPDATE),
+                ],
+                input=json.dumps(dict(action=op, profile=profile, **data)).encode(),
+                timeout=260,
+            )
+            .decode()
+            .strip()
+        )
+
+    if args.action == "install":
+        cmd = shlex.join(
+            [
+                "sudo",
+                "-n",
+                "bash",
+                "-c",
+                INSTALL,
+                "_",
+                profile,
+                str(args.days),
+                str(args.renew_before),
+            ]
+        )
+        subprocess.run(
+            ssh + [cmd],
+            input=(HERE / "peer_tls.py").read_bytes(),
+            check=True,
+            timeout=125,
+        )
+        print("Installed certificate timer on the assigned manager.")
+        return
+    if args.action == "due":
+        print(manager("due").strip())
+        return
+    if args.action == "renew-ca":
+        with subprocess.Popen(
+            command("stage-ca"), stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        ) as stage:
+            try:
+                if not select.select([stage.stdout], [], [], 90)[0]:
+                    sys.exit("No response from the manager")
+                candidate = json.loads(stage.stdout.readline(8192))
+                fingerprint = hashlib.sha256(
+                    ssl.PEM_cert_to_DER_cert(candidate["staged"])
+                ).hexdigest()
+                if controller("renew", **candidate) != fingerprint:
+                    sys.exit("Controller did not verify the staged CA")
+                stage.stdin.write((fingerprint + "\n").encode())
+            finally:
+                stage.stdin.close()
+            if stage.wait(timeout=30):
+                sys.exit("The manager did not confirm the staged CA")
+        for _ in range(12):
+            app.sync_proxy()
+            report = app.health()
+            if report.get("proxy_source") and all(
+                v for k, v in report.items() if k != "private_tls"
+            ):
+                break
+            time.sleep(2)
+        else:
+            sys.exit(
+                "Controller staged. Check the proxy and retry before activating the pair."
+            )
+        print(manager("activate-ca", "--fingerprint", fingerprint).strip())
+    actual = manager("check").strip()
+    if not actual or actual != controller("check"):
+        sys.exit("Controller and manager trust differ")
+    print(
+        "PASS installed and live certificates, assigned peer addresses and controller trust."
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(
+            "Certificate operation failed ("
+            + type(exc).__name__
+            + "). Check the last completed step."
+        )
