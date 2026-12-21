@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from test_workspace import CLOUD, ENTRY, LOCAL, PROXY, request
 
-from access import defguard, policy, refresh
+from access import defguard, policy, refresh, suspension
 from broker.assign import write
 from broker.workspace import Workspace
 from launcher.access_check import AccessCheck
@@ -22,6 +22,11 @@ class AccessTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(policy, "SNAPSHOT", self.root / "allowed"))
+        self.enterContext(
+            patch.object(policy, "SUSPENSIONS", self.root / "suspensions")
+        )
+        self.enterContext(patch.object(policy, "OWNER", os.getuid()))
+        policy.SUSPENSIONS.mkdir(mode=0o750)
         self.enterContext(patch.object(policy, "DEFGUARD", self.root / "role"))
         self.clock = self.enterContext(patch.object(policy, "now", return_value=100))
         self.desks = {d.email: d for d in (LOCAL, CLOUD)}
@@ -91,6 +96,97 @@ class AccessTests(unittest.TestCase):
         start = Mock()
         self.assertEqual(self.app(dict(env, **changes), start), [b""])
         return int(start.call_args.args[0].split()[0])
+
+    def test_suspension_survives_refresh_and_follows_only_the_same_user(self):
+        other = asset(CLOUD)
+        decisions = {**self.evaluate(), other: {"mode": "google", "google_id": "617"}}
+        refresh.publish(policy.SNAPSHOT, 100, decisions)
+        self.assertEqual(self.guest(), 204)
+        marker = policy.suspension(self.binding["google_id"])
+        marker.touch()
+        refresh.publish(policy.SNAPSHOT, 100, decisions)
+        self.assertEqual(self.guest(), 403)
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 204)
+        for path in ("/wake", "/ready", "/access"):
+            self.assertEqual(request(self.app, LOCAL, path)[0], 403)
+        self.provider.ready.assert_not_called()
+        refresh.publish(policy.SNAPSHOT, 100, {other: decisions[self.key]})
+        self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
+
+    def test_missing_or_untrusted_suspension_state_fails_closed(self):
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        marker = policy.suspension(self.binding["google_id"])
+        marker.symlink_to(self.root / "missing")
+        self.assertEqual(self.guest(), 403)
+        marker.unlink()
+        policy.SUSPENSIONS.chmod(0o770)
+        self.assertEqual(self.guest(), 403)
+        policy.SUSPENSIONS.rmdir()
+        self.assertEqual(self.guest(), 403)
+        policy.SUSPENSIONS.symlink_to(self.root)
+        self.assertEqual(self.guest(), 403)
+        policy.SUSPENSIONS.unlink()
+        policy.SUSPENSIONS.mkdir(mode=0o750)
+        refresh.publish(policy.SNAPSHOT, 100, {self.key: "google"})
+        self.assertEqual(self.guest(), 403)
+
+    def test_suspend_while_offline_and_restore_only_after_verified_refresh(self):
+        boot = self.root / "boot"
+        boot.write_text("00000000-0000-0000-0000-000000000000")
+        config = self.root / "config"
+        config.write_text(json.dumps({"bindings": {self.key: self.binding}}))
+        config.chmod(0o600)
+        self.enterContext(
+            patch.multiple(
+                suspension, ASSIGNMENTS=self.root, BINDINGS=config, BOOT=boot
+            )
+        )
+        fd = os.open(policy.SUSPENSIONS, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+
+        def change(action):
+            return suspension.apply(action, LOCAL.email, fd)
+
+        with patch.object(suspension.subprocess, "run") as run:
+            self.assertEqual(change("suspend"), "suspended")
+            marker = policy.suspension(self.binding["google_id"])
+            self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(change("suspend"), "already suspended")
+            self.assertEqual(change("status"), "suspended")
+            refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+            with self.assertRaises(RuntimeError):
+                change("restore")
+            run.assert_not_called()
+            self.clock.return_value = 411
+            with self.assertRaises(ValueError):
+                change("restore")
+            refresh.publish(policy.SNAPSHOT, 411, {})
+            with self.assertRaises(ValueError):
+                change("restore")
+            self.assertTrue(marker.exists())
+            run.side_effect = lambda *a, **kw: refresh.publish(
+                policy.SNAPSHOT, 411, self.evaluate()
+            )
+            original = marker.read_bytes()
+            marker.write_text(
+                json.dumps({**json.loads(original), "asset": asset(CLOUD)})
+            )
+            with self.assertRaises(ValueError):
+                change("restore")
+            marker.write_bytes(original)
+            self.assertEqual(change("restore"), "local suspension lifted")
+            self.assertEqual(change("status"), "approved")
+            self.assertEqual(self.guest(), 204)
+
+    def test_restoration_requires_a_full_window_after_another_boot(self):
+        before = "00000000-0000-0000-0000-000000000000"
+        after = "00000000-0000-0000-0000-000000000001"
+        record = {"boot": before, "since": 12121}
+        self.assertFalse(suspension.restore_ready(record, after, 309))
+        self.assertTrue(suspension.restore_ready(record, after, 310))
+        self.assertFalse(suspension.restore_ready(record, before, 12000))
+        with self.assertRaises(ValueError):
+            suspension.restore_ready({"boot": "", "since": 0}, after, 310)
 
     def test_revocation_blocks_wake_renewal_and_guest_directly(self):
         self.assertEqual(self.guest(), 403)
@@ -187,7 +283,12 @@ class AccessTests(unittest.TestCase):
 
     def test_guest_request_requires_matching_assignment_and_socket(self):
         refresh.publish(
-            policy.SNAPSHOT, 100, {self.key: "google", asset(CLOUD): "google"}
+            policy.SNAPSHOT,
+            100,
+            {
+                self.key: self.evaluate()[self.key],
+                asset(CLOUD): {"mode": "google", "google_id": "617"},
+            },
         )
         for change in (
             {"REMOTE_ADDR": LOCAL.proxy},
@@ -219,7 +320,10 @@ class AccessTests(unittest.TestCase):
 
     def test_optional_role_check_is_isolated_by_assignment(self):
         cloud = asset(CLOUD)
-        modes = {self.key: "google", cloud: "google+defguard"}
+        modes = {
+            self.key: self.evaluate()[self.key],
+            cloud: {"mode": "google+defguard", "google_id": "617"},
+        }
         refresh.publish(policy.SNAPSHOT, 100, modes)
         self.assertEqual(self.guest(), 204)
         self.assertEqual(request(self.app, CLOUD, "/access")[0], 403)
@@ -291,7 +395,9 @@ class AccessTests(unittest.TestCase):
     def test_sso_guest_needs_confirmation_from_an_sso_broker(self):
         server, client = "https://clinic.invalid", "provider"
         refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
-        self.assertEqual(self.guest(HTTP_X_DOD_SERVER=server, HTTP_X_DOD_CLIENT=client), 403)
+        self.assertEqual(
+            self.guest(HTTP_X_DOD_SERVER=server, HTTP_X_DOD_CLIENT=client), 403
+        )
         with (
             patch("launcher.access_check.ssl.create_default_context"),
             patch("http.client.HTTPSConnection") as connection,
@@ -307,8 +413,14 @@ class AccessTests(unittest.TestCase):
             self.assertTrue(check())
             reply.getheader.assert_called_with("X-DOD-Signin")
             connection.return_value.request.assert_called_with(
-                "POST", "/guest-access", body=b"",
-                headers={"X-DOD-Asset": self.key, "X-DOD-Server": server, "X-DOD-Client": client},
+                "POST",
+                "/guest-access",
+                body=b"",
+                headers={
+                    "X-DOD-Asset": self.key,
+                    "X-DOD-Server": server,
+                    "X-DOD-Client": client,
+                },
             )
 
     def test_failed_refresh_removes_previous_approval_and_redacts_error(self):

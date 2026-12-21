@@ -1,7 +1,10 @@
 """Short-lived decisions shared by the management service and its local broker."""
 
+import hashlib
 import ipaddress
 import json
+import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -10,6 +13,8 @@ SNAPSHOT = Path("/run/dod-access/allowed.json")
 DEFGUARD = Path("/run/dod-defguard/allowed.json")
 LIFETIME = 45
 PROXY = Path("/run/dod-proxy/source.json")
+SUSPENSIONS = Path("/etc/dod-workspace/suspensions")
+OWNER = 0
 
 
 def proxy_source(key):
@@ -47,16 +52,51 @@ def decision(snapshot, key):
     return None
 
 
-def subject(key):
+def suspension(uid):
+    """Key local decisions by Directory identity, independent of assignment churn."""
+    if not isinstance(uid, str) or not re.fullmatch("[0-9]{1,40}", uid):
+        raise ValueError("Missing Directory identity")
+    info = SUSPENSIONS.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != OWNER or info.st_mode & 0o027:
+        raise ValueError("Untrusted suspension directory")
+    return SUSPENSIONS / hashlib.sha256(uid.encode()).hexdigest()
+
+
+def directory_subject(key):
+    """The reader decision only. Used when reviewing a suspended assignment."""
     record = decision(SNAPSHOT, key)
     if isinstance(record, dict) and _permitted(key, record.get("mode")):
-        return record.get("google_id")
+        uid = record.get("google_id")
+        if isinstance(uid, str) and re.fullmatch("[0-9]{1,40}", uid):
+            return uid
+    return None
+
+
+def subject(key):
+    uid = directory_subject(key)
+    if uid is None:
+        return None
+    try:
+        marker = suspension(uid)
+        # Require the parent to exist and be accessible. An unreadable
+        # directory or dangling marker is never a reason to grant access.
+        fd = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not os.path.samestat(os.fstat(fd), marker.parent.lstat()):
+                return None
+            try:
+                os.stat(marker.name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return uid
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
     return None
 
 
 def allowed(key):
-    record = decision(SNAPSHOT, key)
-    return _permitted(key, record.get("mode") if isinstance(record, dict) else record)
+    return subject(key) is not None
 
 
 def _permitted(key, mode):

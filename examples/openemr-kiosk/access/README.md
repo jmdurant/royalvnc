@@ -115,6 +115,23 @@ sudo journalctl -u dod-defguard.service -n 8 --no-pager
 
 The reader verifies the pilot's Google provider, external MFA policy and relay ACLs. It checks the active, enrolled account's ID, username, email and EHR role against the group roster. A website-only role is insufficient. During a drain, explicitly change the selected desktop's policy in `access.json` to `google+defguard` and run `sudo systemctl start dod-access.service`. Test denial with the role unavailable before reopening routes. Disabling the adapter never switches its desktops to Google alone.
 
+## Suspend an assigned employee
+
+For a Directory-protected broker, the [local operator tool](suspension.py) can stop access when the assigned VM is asleep or Directory is offline. Use a trusted console on the manager. It prompts for the exact assigned email privately. Run only the action intended for that employee.
+
+```sh
+cd /opt/dod-workspace
+sudo /usr/bin/python3 -B -m access.suspension status
+```
+
+- **Suspend** with `sudo /usr/bin/python3 -B -m access.suspension suspend`. This may discard unsaved work. The manager uses the Google Directory identifier in the existing binding and writes a persistent root-only marker under `/etc/dod-workspace/suspensions`. Repeating the command leaves the original record intact. Check status again. Verify the kiosk stopped and clinical grants were revoked separately.
+- **Restore** with `sudo /usr/bin/python3 -B -m access.suspension restore` only after reviewing the assignment and revoking stale provider sessions. The tool requires the same desktop assignment, at least 310 seconds for old sign-in requests to expire and a new successful Directory decision including any additional role check. A manager reboot starts the wait again. If the reader cannot refresh or the assignment changed, the suspension stays in place.
+- **Audit** with `sudo journalctl -t dod-access-admin`. Confirmed actions record an assignment hash prefix and result. Retain sudo records to identify the operator. The command never needs a password, OAuth grant or employee email as an argument.
+
+The block follows the same Directory identity on this manager, even on a different assigned desktop. It takes effect on the next broker check, including guest renewal, scheduled warm-up and clinical handoff. A pending request can already be in progress. The operator can still boot a VM for maintenance. A local suspension does not disable Google, NetBird or OpenEMR, revoke their SSO cookies or administer another manager. For full offboarding, suspend on each manager first, withdraw proxy and network access, revoke the provider sessions and tokens, disable the clinical account, then remove bindings and retire the isolated machine. Keep the suspension records with private recovery inputs. Never reuse a departed employee's enrolled VM or email with active sessions.
+
+New broker installations create the protected directory. For an existing retained HTTPS pilot follow the [one-time update](../pilot/SETUP.md#install-local-suspension). Directory mode denies access if the suspension directory is missing, linked, writable by the group or unreadable, or if an old approval lacks a Google ID. Unprotected lab brokers do not implement this control.
+
 ## Failure and revocation checks
 
 - Each reader has its own service account, systemd credentials, timer and volatile approval file. Refresh runs 15 seconds after each previous run ends. The broker checks the current assignment and rejects approvals aged 45 seconds or more, measured from the start of each read. A handled refresh failure clears that reader's approvals. A blocked or killed process can leave a prior result until expiry. Directory propagation time is additional.

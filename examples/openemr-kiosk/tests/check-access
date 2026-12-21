@@ -11,6 +11,7 @@ sudo unshare --net bash -euc '
     ip route replace local 100.73.4.2/32 dev lo src 100.73.4.3 table local
     exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs python3 -B -
 ' bash "$(id -u)" "$(id -g)" <<'PY'
+import json
 import os
 import ssl
 import subprocess
@@ -18,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from access import policy, refresh
+from access import policy, refresh, suspension
 from broker.assign import write
 from launcher.access_check import AccessCheck
 from maintenance.identity import asset
@@ -33,6 +34,9 @@ with tempfile.TemporaryDirectory() as tmp:
     folder.mkdir()
     write(folder / "desk.json", desk)
     policy.SNAPSHOT = root / "approval"
+    policy.SUSPENSIONS = root / "suspensions"
+    policy.SUSPENSIONS.mkdir(mode=0o750)
+    policy.OWNER = os.getuid()
     policy.DEFGUARD = root / "roles"
     manager = "100.73.4.2"
     crt, key = root / "server.crt", root / "server.key"
@@ -45,6 +49,8 @@ from access import policy
 from broker.assignment import directory
 from broker.workspace import Workspace
 root = Path(__file__).parent
+policy.SUSPENSIONS = root / "suspensions"
+policy.OWNER = root.stat().st_uid
 policy.SNAPSHOT = root / "approval"
 policy.DEFGUARD = root / "roles"
 folder = root / "assignments"
@@ -56,7 +62,8 @@ app = Workspace(host, "100.73.4.1", directory(folder, host), {}, assignments=fol
                              "--pythonpath", tmp, "--certfile", crt, "--keyfile", key,
                              "--forwarded-allow-ips=", "--log-level=error", "lab:app"])
     try:
-        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        grant = {"mode":"google", "google_id":"1234"}
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): grant})
         for _ in range(60):
             if check():
                 break
@@ -69,19 +76,37 @@ app = Workspace(host, "100.73.4.1", directory(folder, host), {}, assignments=fol
         untrusted = AccessCheck(manager, asset(desk), crt)
         untrusted.context = ssl.create_default_context()
         assert not untrusted()
-        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google+defguard"})
+        suspension.ASSIGNMENTS = folder
+        suspension.BINDINGS = root / "bindings"
+        suspension.BINDINGS.write_text(json.dumps({"bindings": {asset(desk): {
+            "policy": "google", "google_id": grant["google_id"]
+        }}}))
+        suspension.BINDINGS.chmod(0o600)
+        fd = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            assert suspension.apply("suspend",desk.email,fd) == "suspended"
+            assert not check()
+            refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): grant})
+            assert not check()
+            assert suspension.apply("status",desk.email,fd) == "suspended"
+            # No live Directory in this namespace. Drop only the fixture marker.
+            policy.suspension(grant["google_id"]).unlink()
+        finally:
+            os.close(fd)
+        assert check()
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): dict(grant,mode="google+defguard")})
         assert not check()
         refresh.publish(policy.DEFGUARD, policy.now(), {asset(desk): True})
         assert check()
         policy.DEFGUARD.unlink()
         assert not check()
-        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): grant})
         assert check()
         refresh.publish(policy.SNAPSHOT, policy.now(), {})
         assert not check()
-        refresh.publish(policy.SNAPSHOT, policy.now() - policy.LIFETIME, {asset(desk): "google"})
+        refresh.publish(policy.SNAPSHOT, policy.now() - policy.LIFETIME, {asset(desk): grant})
         assert not check()
-        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): "google"})
+        refresh.publish(policy.SNAPSHOT, policy.now(), {asset(desk): grant})
         assert check()
         (folder / "desk.json").unlink()
         assert not check()
@@ -91,5 +116,5 @@ app = Workspace(host, "100.73.4.1", directory(folder, host), {}, assignments=fol
         proc.terminate()
         proc.wait(timeout=10)
     assert not check()
-    print("PASS: TLS, Google alone, optional roles, assignment, withdrawal, expiry, recovery, deletion and broker outage")
+    print("PASS TLS, local suspension across refresh, roles, assignment, expiry, recovery and broker outage")
 PY

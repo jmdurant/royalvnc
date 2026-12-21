@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -36,6 +37,8 @@ class HandoffTests(unittest.TestCase):
         self.assignment.write_text(json.dumps(asdict(LOCAL)))
         self.clock = self.enterContext(patch.object(policy, "now", return_value=11))
         self.enterContext(patch.object(policy, "SNAPSHOT", root / "access.json"))
+        self.enterContext(patch.object(policy, "SUSPENSIONS", root))
+        self.enterContext(patch.object(policy, "OWNER", os.getuid()))
         self.approve()
         self.config = {
             "server": SERVER,
@@ -140,6 +143,16 @@ class HandoffTests(unittest.TestCase):
         reply = Mock()
         (body,) = self.app(dict(env, **changes), reply)
         return int(reply.call_args.args[0].split()[0]), body
+
+    def test_suspension_stops_already_bound_handoff_before_exchange(self):
+        self.grant()
+        policy.suspension("1234").touch()
+        self.approve()
+        self.assertEqual(self.guest(), (403, b""))
+        self.assertEqual(self.guest(PATH_INFO="/guest-access"), (403, b""))
+        for path in ("/signin", "/access", "/wake", "/ready"):
+            self.assertEqual(request(self.app, LOCAL, path)[0], 403)
+        self.conn.request.assert_not_called()
 
     def test_embedded_source_rotation_is_separate_from_desktop_identity(self):
         self.app.embedded = True

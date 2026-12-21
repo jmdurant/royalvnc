@@ -40,7 +40,8 @@ chmod 640 "${readable[@]}"
 
 dest=/opt/dod-workspace
 install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher,maintenance,access}
-install -m 644 access/{__init__,policy}.py "$dest/access/"
+install -d -m 750 -o root -g dod-workspace "$config/suspensions"
+install -m 644 access/{__init__,policy,suspension}.py "$dest/access/"
 install -m 644 maintenance/{__init__,identity}.py "$dest/maintenance/"
 install -m 644 endpoint.py "$dest/"
 if [[ -e $config/deployment.json ]]; then

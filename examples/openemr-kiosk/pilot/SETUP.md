@@ -366,6 +366,12 @@ The wrapper deploys a fixed file list over the pinned SSH connection. The reader
 
 On the manager, check `systemctl is-enabled dod-access.timer`, `systemctl is-active dod-access.timer` and `journalctl -b -u dod-access.service --no-pager -n 10`. Expect `Policy check passed for 1 of 1 assignments`. Checks repeat 15 seconds after each run. A cached reader access token is renewed with 90 seconds remaining. Employee decisions expire after 45 seconds and a failed check removes approval immediately. A revoked reader may retain a valid cached access token until it expires or is rejected. Do not rely on grant revocation alone for immediate offboarding.
 
+## Install local suspension
+
+New broker installations include the [employee suspension tool](../access/README.md#suspend-an-assigned-employee). For a retained HTTPS manager still using the previous policy, stop the idle guest and allow 310 seconds after sign-in or broker startup. Run `python3 -B pilot/install-suspension` from the Mac checkout once. The installer checks the pinned manager, existing assignment, stopped VM, approved Directory and proxy state, broker receipt and original policy hash. It preserves the old policy under `/root/before-suspension-*`, installs the new files under the maintenance lock, restarts the broker and verifies the decision as the broker user. It refuses an already installed suspension directory. Never overwrite populated suspension records or roll back to code that ignores them.
+
+Run `python3 -B pilot/workspace.py check` and `python3 -B pilot/workspace.py routes`. Confirm the assigned VM is still asleep and use the operator's status command on the manager. An intentionally suspended employee will fail the Directory and clinic binding checks even if the reader is healthy. Keep the protected directory in private backups, including when empty.
+
 ## Switch the idle pair to HTTPS
 
 Skip this one-time migration for a commissioned HTTPS pair. Keep employee routes closed. Verify the [candidate](#build-a-separate-https-provider-release), [clinic](#connect-the-retained-clinic), [issuer](#switch-the-browser-issuer), [reader](#install-the-directory-reader) and both login agents. The only permitted profile change is `assignment` from `loopback` to `https`. A different site, VM, account or peer set requires a new assignment.

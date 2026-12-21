@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 manager suspension
+
+Installed the [local suspension policy](pilot/SETUP.md#install-local-suspension) with the assigned VM stopped and no active clinical grants. Verified the previous policy digest, broker receipt and the registered Directory decision under the broker service account. The installed operator lookup returned approved and the private suspension directory was empty. Pre-shift planning succeeded without a start. The signed-out routes and all 19 service checks passed. The tester's assignment, Google account and NetBird permissions were unchanged.
+
+Ran [the Linux TLS test](tests/check-access) on the manager under separate network and mount namespaces with only disposable assignments, certificates and authorization data. The unprivileged Gunicorn broker denied a suspended synthetic employee across a fresh Directory snapshot. The temporary fixture marker was removed after the check. No suspension was exercised against the retained employee.
+
+The 247-test Python suite also checked that an unrelated employee retained access, a moved assignment for the blocked identity was denied, an already bound handoff could not exchange a code, a changed assignment could not restore, an old or denied approval could not restore and a new successful decision could. Tests simulated a different boot identifier and the 310-second wait. A live account suspension, external sign-out and concurrent employee desktops remain separate acceptance tests.
+
 ## December 21 retained session and route recheck
 
 After updating the launcher, the broker declined a session drill for its 310-second sign-in window. Once clear, three new sessions verified the active Chromium profile, configured Selkies restrictions, clean media state, correct session binding and denial of a different session. Each ended with the old session denied, controller revoked, temporary capture directory removed and browser profile gone.

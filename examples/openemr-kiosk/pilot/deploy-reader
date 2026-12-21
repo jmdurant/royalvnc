@@ -17,6 +17,7 @@ app = Workspace(deployment.load())
 FILES = (
     "access/refresh.py",
     "access/policy.py",
+    "access/suspension.py",
     "access/pilot_login.py",
     "access/renewable.py",
     "access/dod-access.service",

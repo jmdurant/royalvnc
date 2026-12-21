@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""One-time installation for the retained, idle, single-employee HTTPS pilot."""
+
+import hashlib
+import json
+import shlex
+import subprocess
+from pathlib import Path
+
+import deployment
+from workspace import Workspace
+
+ROOT = Path(__file__).resolve().parents[1]
+# Accept only the reviewed predecessor. Never let reinstall clear a block.
+PREVIOUS = "d4b0d06dcdc86bbcd1bbfdfccfa5014a0c7c0eb54a5a15e91294aa71c7a3bfcd"
+INSTALL = r"""
+import hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+from access import policy
+from maintenance.identity import asset
+from pilot import deployment, manager, peer_tls
+from proxmox import prewarm
+os.umask(0o077)
+data=json.load(sys.stdin)
+def require(ok):
+    if not ok:
+        raise ValueError("Check original files, idle assignment and approval")
+cfg=deployment.load(deployment.MANAGER,owner=0)
+require(cfg.assignment=="https" and cfg.fingerprint()==data["profile"])
+provider,desk=manager.target(cfg)
+key=asset(desk)
+def idle():
+    require(provider.api.request("GET",desk.path+"/status/current")["status"]=="stopped")
+    require(policy.subject(key) and policy.proxy_source(key))
+    require('DOD_ACCESS=directory' in (manager.CONFIG/'config').read_text().splitlines())
+idle()
+prewarm.broker_receipt({desk.email:desk})
+files={Path("access")/name:data[name].encode() for name in ("policy.py","suspension.py")}
+for path,code in files.items():
+    require(not path.is_symlink() and hashlib.sha256(code).hexdigest()==data["sha"][path.name])
+    compile(code,str(path),"exec")
+target=Path("access/policy.py")
+tool=Path("access/suspension.py")
+folder=manager.CONFIG/"suspensions"
+require(not folder.is_symlink() and not folder.exists() and not tool.exists())
+require(hashlib.sha256(target.read_bytes()).hexdigest()==data["previous"])
+def restart():
+    subprocess.run(["systemctl","restart","dod-workspace"],check=True,timeout=30)
+    for i in range(40):
+        if prewarm.RECEIPT.is_file():
+            prewarm.broker_receipt({desk.email:desk})
+            return
+        time.sleep(.25)
+    raise RuntimeError("Missing broker receipt")
+def put(path,code):
+    with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+        f.write(code)
+        f.flush()
+        os.fchmod(f.fileno(),0o644)
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+with peer_tls.hold(manager.CONFIG/"maintenance"/key,manager.RUNTIME,secrets.token_hex(16)):
+    idle()
+    dest=Path(tempfile.mkdtemp(prefix="before-suspension-",dir="/root"))
+    backup=dest/target.name
+    shutil.copy2(target,backup)
+    folder.mkdir(mode=0o700)
+    os.chown(folder,0,manager.CONFIG.stat().st_gid)
+    folder.chmod(0o750)
+    try:
+        for path in (tool,target):
+            put(path,files[path])
+        restart()
+        # Read through a fresh interpreter under the actual broker's UID.
+        subprocess.run(["runuser","-u","dod-workspace","--","/usr/bin/python3","-B","-c",
+            "from access import policy; from maintenance.identity import asset; "
+            "from broker.assignment import directory; from pathlib import Path; "
+            "(desk,)=directory(Path('/etc/dod-workspace/assignments'),None).values(); "
+            "raise SystemExit(0 if policy.subject(asset(desk)) else 1)"],
+            check=True,timeout=8)
+        require(all(path.read_bytes()==code for path,code in files.items()))
+        idle()
+    except Exception:
+        # Never revert to a policy that ignores an existing suspension.
+        if not any(folder.iterdir()):
+            put(target,backup.read_bytes())
+            tool.unlink(missing_ok=True)
+            folder.rmdir()
+            restart()
+        raise
+print("Verified idle assignment, broker receipt and Directory policy. No suspension created.")
+"""
+
+
+def main():
+    app = Workspace(deployment.load())
+    data = {"profile": app.cfg.fingerprint(), "previous": PREVIOUS, "sha": {}}
+    for name in ("policy.py", "suspension.py"):
+        source = ROOT / "access" / name
+        if not source.is_file() or source.is_symlink():
+            raise ValueError("Check access module source")
+        data[name] = source.read_text()
+        data["sha"][name] = hashlib.sha256(source.read_bytes()).hexdigest()
+    cmd = "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -c " + shlex.quote(
+        INSTALL
+    )
+    result = subprocess.run(
+        [*app.manager_ssh(), app.cfg.node, cmd],
+        input=json.dumps(data).encode(),
+        timeout=100,
+        check=False,
+    )
+    if result.returncode:
+        raise SystemExit(
+            "Could not confirm policy installation. Check broker, assignment and maintenance files."
+        )
+
+
+if __name__ == "__main__":
+    main()
