@@ -15,6 +15,7 @@ import socketserver
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from email.parser import BytesParser
@@ -678,6 +679,36 @@ class Clinic:
         return 403, b"{}"
 
 
+class SearchTiming:
+    """One private receipt for the last successful synthetic search response."""
+
+    def __init__(self, folder):
+        self.path = folder / "search-timing.json"
+        self.run = secrets.token_hex(16)
+        self.total = 0
+        self.publish(0)
+
+    def completed(self):
+        self.total += 1
+        try:
+            self.publish(time.time_ns())
+        except OSError:
+            # A reporting failure must never change a response already sent.
+            # A missing count will leave the trial incomplete.
+            pass
+
+    def publish(self, when):
+        record = {"run": self.run, "total": self.total, "completed_ns": when}
+        with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            try:
+                f.write(json.dumps(record).encode())
+                f.flush()
+                tmp.replace(self.path)
+            finally:
+                tmp.unlink(missing_ok=True)
+
+
 class Handler(BaseHTTPRequestHandler):
     # No access/error log. A request target can contain a Google code or state.
     timeout = 8
@@ -813,9 +844,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "OPTIONS":
                 require(self.one("Access-Control-Request-Method") == "GET")
                 return self.reply(204, api=True)
-            return self.reply(
-                *app.read(path, query, self.one("Authorization")), api=True
-            )
+            status, result = app.read(path, query, self.one("Authorization"))
+            self.reply(status, result, api=True)
+            if path == SEARCH and status == 200:
+                self.server.search_timing.completed()
+            return
         if role == "token":
             require(post and path == TOKEN and "Origin" not in self.headers)
             return self.reply(200, app.redeem(body, self.one("X-DOD-Lease")))
@@ -866,6 +899,7 @@ def serve(app, db):
         SOCKET.unlink()
     with Server(str(SOCKET), Handler) as server:
         server.clinic = app
+        server.search_timing = SearchTiming(LAB)
         server.timeout = 1
         try:
             while db.poll() is None:

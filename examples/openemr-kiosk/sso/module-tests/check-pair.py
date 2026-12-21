@@ -1,8 +1,11 @@
 """One disposable stock clinic, two isolated clients and overlapping desktop leases."""
 
 import hashlib
+import http.client
 import json
 import secrets
+import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -125,6 +128,48 @@ class Employee:
             clinic.SEARCH, {"name": "labtest", "_count": "50"}, self.auth
         )
         assert status == 200 and json.loads(body)["total"] == 0
+
+    def timed_search(self):
+        """Exercise the production HTTP handler over a private per-employee socket."""
+        folder = lab.lab / ("timing-" + self.session[:8])
+        folder.mkdir(mode=0o700)
+        address = str(folder / "c")
+        self.adapter.cfg.authority = lambda role: "clinic.invalid"
+        with clinic.Server(address, clinic.Handler) as server:
+            server.timeout = 10
+            server.search_timing = clinic.SearchTiming(folder)
+            server.clinic = self.adapter
+            handler = threading.Thread(target=server.handle_request, daemon=True)
+            handler.start()
+            client = http.client.HTTPConnection("localhost")
+            try:
+                client.sock = socket.socket(socket.AF_UNIX)
+                client.sock.settimeout(15)
+                client.sock.connect(address)
+                start = time.time_ns()
+                client.request(
+                    "GET",
+                    clinic.SEARCH + "?name=labtest&_count=50",
+                    headers={
+                        "Host": "clinic.invalid",
+                        "X-DOD-Authority": "clinic.invalid",
+                        "X-DOD-Clinic": "api",
+                        "Origin": clinic.GUEST,
+                        "Authorization": self.auth,
+                    },
+                )
+                reply = client.getresponse()
+                assert reply.status == 200 and json.loads(reply.read())["total"] == 0
+            finally:
+                client.close()
+                handler.join(timeout=15)
+            assert not handler.is_alive()
+            timing = json.loads((folder / "search-timing.json").read_bytes())
+            assert (
+                timing["total"] == 1
+                and start <= timing["completed_ns"] <= time.time_ns()
+            )
+            return timing["run"]
 
     def native_status(self):
         return lab.Browser().send(
@@ -289,7 +334,12 @@ def run():
     with patch("http.client.HTTPSConnection", Connection):
         together(a, b, Employee.redeem)
     assert a.auth != b.auth and not broker.pending
-    together(a, b, Employee.search)
+    first, second = together(a, b, Employee.timed_search)
+    assert first != second
+    print(
+        "PASS separate completed search receipts after both successful HTTP responses",
+        flush=True,
+    )
     for e, other in ((a, b), (b, a)):
         refused(lambda e=e, other=other: e.adapter.read(clinic.SEARCH, {}, other.auth))
         assert e.tokens() == (1, 1)

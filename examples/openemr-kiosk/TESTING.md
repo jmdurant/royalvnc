@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 21 search completion and audit checks
+
+The original timing observer could count an audited request without knowing the response. The [revised trial](pilot/SETUP.md#time-a-fresh-employee-login) requires both a new audit entry and one completed reply from the clinic. Its private marker contains no search, subject, credential, URL or response data. A successful write to the local socket cannot verify the employee saw the result. Record the first usable UI action separately.
+
+The [two-clinician replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) passed all ten checks after moving the parallel searches through two private HTTP handlers. Both returned the expected empty response, emitted separate timing receipts and remained isolated during the subsequent revocation drill. Unit cases cover a denied or missing response, changed clinic process, overlapping logins, clock reversal, log policy changes, storage failure and separate series. A storage failure leaves a successful response intact but cannot produce a new timing result.
+
+After the idle clinic service restart, all 19 checks passed and the response counter was zero. The retained clinic had no patients and no unrevoked grants. The metadata setting was enabled and none of 13 API entries contained request or response bodies or matched the selected sensitive parameters. The API log still contains request URLs and addresses. Only fixed synthetic searches are permitted here.
+
+The negative control series recorded one warm and one cold attempt without a login. Both remained incomplete. Neither counted the earlier Safari login or search. The assigned VM started at 22:22:49 UTC and stopped by 22:39:18 on its own, after the guest timer observed 15 minutes of idle time. Neither the cold observation nor the five signed-out route probes restarted it. All 19 checks passed in the stopped state. The local Python suite passed 232 tests. No new employee timing is claimed.
+
 ## December 21 private NetBird connection stability
 
 During the pre-shift drill the manager briefly had no verified proxy identity. It recovered on a later refresh. The cause of that single missing observation is unresolved. Separately, the controller's Caddy 2.11.9 logs showed job requests failing at 60 seconds and idle reads timing out on two other streams. The broker reported recurring HTTP 502 and RST_STREAM events.

@@ -13,6 +13,8 @@ sso/module-tests/replay-pilot --pair "$KIT"
 
 The pair test creates its own socket-only database. Two synthetic clinicians receive distinct staff UUIDs, OAuth registrations, callbacks and broker sessions. The installer remains separate. A single initial authorization initializes stock OAuth keys before parallel requests. Initializing the stock authentication helper once also avoids two concurrent first writes of login defaults. Keep these commissioning steps separate from employee timing.
 
+The first two searches run concurrently through the clinic's HTTP handler on two private Unix sockets. Both must return an empty Bundle and record one completed response each. The adapters must report distinct process markers. A subsequent offboarding check still exercises the underlying authorization and token tables directly. These handlers share the disposable database. The replay does not use two VM viewers or establish employee startup time.
+
 Expect rejected client, mapping and role changes, two overlapping grants, two distinct audit identities, refusal of crossed sessions, and successful search for the second clinician after revoking the first. Local disablement must clear both token types even while the second lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
 
 The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. The Google HTTP response, lease decisions and local transport are test fixtures. The retained single-guest controller and clinic are untouched. Verify two actual desktops and concurrent Google sessions separately.

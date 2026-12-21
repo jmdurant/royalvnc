@@ -2,7 +2,7 @@
 
 Use this runbook for a private, synthetic pilot. The names, addresses, IDs and ports below illustrate the December 21 installation. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
 
-**Current boundary, December 21, 2026.** The retained guest, manager, Mac, controller and gateway use the same HTTPS assignment. Chrome reached NetBird, woke the guest and reached the OpenEMR module. The module refused the existing session without MFA evidence and accepted a fresh Google two-step sign-in. Verify grant delivery, the usable dashboard and a full Mac restart separately. The [earlier successful employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
+**Current boundary, December 21, 2026.** The retained guest, manager, Mac, controller and gateway use one HTTPS assignment. Chrome reached NetBird, woke the guest and reached the OpenEMR module. The module refused an existing session without MFA evidence. [Safari on the trusted bookmark](../TESTING.md#safari-through-the-retained-https-bookmark) passed fresh Google MFA, grant delivery, dashboard, search and logout before the [search-only release](../TESTING.md#retained-search-only-release). Repeat the full employee route on the current release. The two Mac agents have recovered from service restarts. The Mac reboot drill remains deferred.
 
 ## Choose the starting point
 
@@ -499,14 +499,19 @@ Use the dedicated empty pilot. Confirm that the Mac and controller clocks agree,
 
 ```sh
 python3 -B pilot/workspace.py check
-python3 -B pilot/observe.py --trial warm --watch 600
+python3 -B pilot/observe.py --series safari-search-a --trial warm --watch 600
 # For a separate trial starting from a stopped guest
-python3 -B pilot/observe.py --trial cold --watch 600
+python3 -B pilot/observe.py --series safari-search-a --trial cold --watch 600
+python3 -B pilot/observe.py --series safari-search-a --summary
 ```
 
 Wait for the first snapshot, then open the bookmark in a fresh private browser window. Sign in with the assigned account, note the prompts and immediately use the keyboard to search for `labtest` as soon as the dashboard responds. Confirm the empty result. End the session and run `python3 -B pilot/observe.py` to check both token counts. Repeat each scenario five times. Record failures as well as median and slowest successful times.
 
-The trial uses NetBird's assigned login timestamp rounded down to a whole second. It records when the Mac first observes issuance and then the assigned search request. Output excludes query content, addresses and credentials. Polling, clock skew, consent and human input affect the results. These are proxies for usability. Keep a separate time for the first successful keyboard action. The trial refuses the wrong initial VM state, a live grant, persistent consent, ambiguous counts and a re-used login. If a login or authorization fails, keep that outcome and start a fresh trial.
+The trial uses NetBird's assigned login timestamp rounded down to a whole second. It records when the Mac first observes issuance and the assigned search request. Completion also requires the clinic to validate an empty HTTP 200 Bundle under an active grant and finish writing its reply to the private socket. The clinic keeps one private `search-timing.json` containing a random process marker, count and last completion time. A restart invalidates an in-flight trial. The observer rejects stale logins, missing health checks, live initial grants, persistent consent, duplicate requests and extra replies. A request without a completed response cannot pass.
+
+Keep the clinic adapter and observer from the same revision. Use a different series name for every browser, build or configuration change. Omit `--series` to leave no benchmark file. The optional series directories under `benchmarks/` in the private application folder are separated by deployment. Each trial records only warm or cold and elapsed response seconds. Failed, interrupted and unfinished attempts keep a null time and appear as incomplete. The summary separates the two start states, reports median and slowest successful responses and counts warm responses strictly under 30 seconds. Run one observer at a time.
+
+**Interpretation.** The response time includes prompts, human input, clock skew and the one-second precision of the NetBird timestamp. It cannot prove the viewer displayed the result. Independently time the first usable keyboard action and verify the visible result, especially near the target. The operator check also flags a changed metadata setting, nonempty API log bodies and common credential patterns in request fields. These counts do not establish that every service log is clean. A flagged row needs private review. Never copy raw request data into a test report.
 
 ## Repeat the configuration checks
 

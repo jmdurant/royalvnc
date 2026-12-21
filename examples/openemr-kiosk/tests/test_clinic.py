@@ -42,6 +42,7 @@ class ClinicTest(unittest.TestCase):
         self.socket = self.directory / "c"
         self.server = self.enterContext(clinic.Server(str(self.socket), clinic.Handler))
         self.server.clinic = self.app
+        self.server.search_timing = clinic.SearchTiming(self.directory)
         self.args = {
             "client_id": self.cfg.provider_client,
             "redirect_uri": self.cfg.callback(),
@@ -172,6 +173,31 @@ class ClinicTest(unittest.TestCase):
             403,
         )
         self.app.read.assert_not_called()
+
+    def test_record_only_successful_completed_search_on_test_socket(self):
+        path = clinic.SEARCH + "?name=labtest&_count=50"
+        args = {
+            "route": "api",
+            "Origin": clinic.GUEST,
+            "Authorization": "Bearer synthetic",
+        }
+        receipt = self.directory / "search-timing.json"
+        self.assertEqual(json.loads(receipt.read_bytes())["total"], 0)
+        self.app.read.return_value = (403, b"{}")
+        self.assertEqual(self.request(clinic.PRIVILEGED, **args), 403)
+        self.assertEqual(self.request(path, **args), 403)
+        self.assertEqual(json.loads(receipt.read_bytes())["total"], 0)
+        self.app.read.return_value = (200, b'{"resourceType":"Bundle","total":0}')
+        start = time.time_ns()
+        self.assertEqual(self.request(path, **args), 200)
+        timing = json.loads(receipt.read_bytes())
+        self.assertEqual(set(timing), {"run", "total", "completed_ns"})
+        self.assertEqual(timing["total"], 1)
+        self.assertGreaterEqual(timing["completed_ns"], start)
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+        with patch.object(self.server.search_timing, "publish", side_effect=OSError):
+            self.assertEqual(self.request(path, **args), 200)
+        self.assertEqual(json.loads(receipt.read_bytes()), timing)
 
     def test_broker_verifier_matches_original_challenge_once(self):
         app = self.app

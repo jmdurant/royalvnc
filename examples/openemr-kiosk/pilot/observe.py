@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only pilot login progress. Only timestamps and event counts in output."""
+"""Observe the synthetic clinic. Optional local series store outcomes and times."""
 
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import stat
+import statistics
 import subprocess
 import sys
 import time
@@ -59,7 +60,12 @@ SELECT
     (SELECT COUNT(*) FROM api_log WHERE user_id=@staff AND client_id=@client AND method='GET'
         AND request_url LIKE '%/fhir/Patient?%'),
     (SELECT COUNT(*) FROM api_log WHERE user_id=@staff AND client_id=@client AND method='GET'
-        AND request_url LIKE '%/fhir/LicenseVerification/access%');
+        AND request_url LIKE '%/fhir/LicenseVerification/access%'),
+    (SELECT COUNT(*) FROM globals WHERE gl_name='api_log_option' AND gl_value='1'),
+    (SELECT COUNT(*) FROM api_log WHERE COALESCE(OCTET_LENGTH(request_body),0)>0
+        OR COALESCE(OCTET_LENGTH(response),0)>0),
+    (SELECT COUNT(*) FROM api_log WHERE LOWER(CONCAT_WS(' ',request_url,request)) REGEXP
+        '([?&]|%26|%3f|[[:space:]])(code|state|access_token|refresh_token|id_token|client_secret|token|client_id|code_verifier|code_challenge)(=|%3d)|bearer([[:space:]]|%20)');
 ROLLBACK;
 """
 FIELDS = (
@@ -74,6 +80,9 @@ FIELDS = (
     "refresh_unrevoked",
     "search_requests",
     "capability_requests",
+    "metadata_policy",
+    "logged_bodies",
+    "sensitive_parameter_matches",
 )
 
 
@@ -157,10 +166,37 @@ def stamp(when):
     return strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(when))
 
 
+def search_timing():
+    path = clinic.LAB / "search-timing.json"
+    clinic.owned(path)
+    clinic.require(path.stat().st_size <= 256)
+    data = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)
+    clinic.require(
+        isinstance(data, dict)
+        and set(data) == {"run", "total", "completed_ns"}
+        and isinstance(data["run"], str)
+        and re.fullmatch("[0-9a-f]{32}", data["run"])
+        and type(data["total"]) is int
+        and data["total"] >= 0
+        and type(data["completed_ns"]) is int
+        and 0 <= data["completed_ns"] <= time.time_ns()
+        and (data["total"] == 0) == (data["completed_ns"] == 0)
+    )
+    return data
+
+
+def verify_logging(row):
+    clinic.require(
+        row["metadata_policy"] == 1
+        and not row["logged_bodies"]
+        and not row["sensitive_parameter_matches"]
+    )
+
+
 class LoginTrial:
     """Correlate one fresh assigned login and one synthetic search, never a stale token."""
 
-    def __init__(self, baseline):
+    def __init__(self, baseline, timing, started):
         clinic.require(
             not any(
                 baseline[k]
@@ -168,15 +204,35 @@ class LoginTrial:
             )
         )
         self.base = baseline.copy()
+        verify_logging(baseline)
+        self.timing = timing.copy()
+        self.started = started
+        self.previous = started
         self.first = {}
 
-    def sample(self, row, observed):
+    def sample(self, row, timing, observed):
+        verify_logging(row)
+        if timing["run"] != self.timing["run"] or observed < self.previous:
+            raise ValueError("Clinic restarted or clock changed")
+        delta = timing["total"] - self.timing["total"]
+        if delta == 1:
+            when = timing["completed_ns"] / 1e9
+            if (
+                not self.started <= when <= observed
+                or self.first.setdefault("completed", when) != when
+            ):
+                raise ValueError("Unexpected response time")
+        elif delta or "completed" in self.first or timing != self.timing:
+            raise ValueError("Ambiguous search responses")
         for key in ("mfa_accepted", "issued", "search_requests"):
             diff = row[key] - self.base[key]
             if diff not in (0, 1) or (not diff and key in self.first):
                 raise ValueError("Ambiguous trial")
             if diff:
                 self.first.setdefault(key, observed)
+                if key == "issued":
+                    self.first.setdefault("before_issuance", self.previous)
+        self.previous = observed
         if row["mfa_other"] != self.base["mfa_other"] or row["persistent_approvals"]:
             raise ValueError("Unexpected authorization decision")
         login = row["assigned_login"]
@@ -184,10 +240,14 @@ class LoginTrial:
             return None
         if self.first.setdefault("login", login) != login:
             raise ValueError("More than one login")
-        if "search_requests" not in self.first:
+        if "search_requests" not in self.first or "completed" not in self.first:
             return None
         # The installed macOS Python 3.9 expects a numeric UTC offset.
         epoch = datetime.strptime(login, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        if epoch < int(self.started) or (
+            self.base["assigned_login"] and login <= self.base["assigned_login"]
+        ):
+            raise ValueError("Stale login")
         if "issued" not in self.first or "mfa_accepted" not in self.first:
             raise ValueError("Search without fresh MFA and grant")
         if (
@@ -195,36 +255,26 @@ class LoginTrial:
             <= self.first["mfa_accepted"]
             <= self.first["issued"]
             <= self.first["search_requests"]
+            or not max(epoch, self.first["before_issuance"]) <= self.first["completed"]
         ):
             raise ValueError("Check event order and host clocks")
         return {
             "login_to_observed_grant_s": round(self.first["issued"] - epoch, 1),
+            "login_to_search_response_s": round(self.first["completed"] - epoch, 3),
             "login_to_observed_search_s": round(
                 self.first["search_requests"] - epoch, 1
             ),
         }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--watch", type=int, default=0, help="Seconds to observe changes, up to 1800"
-    )
-    parser.add_argument(
-        "--trial",
-        choices=("warm", "cold"),
-        help="Require the selected VM state and report one fresh login through an audited search",
-    )
-    args = parser.parse_args()
-    cfg = deployment.load()
-    clinic.require(0 <= args.watch <= 1800 and cfg.assignment == "https")
+def observe(args, cfg):
     app = workspace.Workspace(cfg)
     trial = None
     if args.trial:
         clinic.require(args.watch > 0)
         health = app.health()
         clinic.require(
-            all(health.values())
+            workspace.status_view.healthy(health)
             and health["vm"] == {"warm": "running", "cold": "stopped"}[args.trial]
         )
     last = {}
@@ -235,6 +285,10 @@ def main():
         if time.monotonic() >= next_login:
             snapshot.update(logins(app))
             next_login = time.monotonic() + 10
+        # Observe a completed response first. Its API log row must already
+        # exist. A request can still be in flight while reading the counts.
+        if args.trial:
+            timing = search_timing()
         snapshot.update(counts(cfg))
         observed = time.time()
         changed = {
@@ -245,13 +299,18 @@ def main():
         if changed:
             print(json.dumps({"observed": stamp(observed), **changed}), flush=True)
             last.update(changed)
+        try:
+            verify_logging(last)
+        except ValueError:
+            sys.exit(
+                "Review the synthetic clinic API logging settings and metadata before testing."
+            )
         if args.trial:
             if trial is None:
-                trial = LoginTrial(last)
-            result = trial.sample(last, observed)
+                trial = LoginTrial(last, timing, observed)
+            result = trial.sample(last, timing, observed)
             if result:
-                print(json.dumps({"trial": args.trial, **result}), flush=True)
-                return
+                return result
         if time.monotonic() >= end:
             if args.trial:
                 sys.exit(
@@ -259,6 +318,100 @@ def main():
                 )
             break
         time.sleep(1)
+
+
+def series_dir(cfg, name):
+    clinic.require(re.fullmatch(r"[a-z][a-z0-9-]{0,47}", name))
+    root = deployment.BASE
+    clinic.owned(root, stat.S_ISDIR)
+    for part in ("benchmarks", cfg.fingerprint(), name):
+        root = root / part
+        root.mkdir(mode=0o700, exist_ok=True)
+        clinic.owned(root, stat.S_ISDIR)
+    return root
+
+
+def save_trial(path, state, result):
+    # Commit a failure before observing. A crash or interruption must not
+    # silently remove the attempt from the denominator.
+    duration = None if result is None else result["login_to_search_response_s"]
+    tmp = path.with_suffix(".tmp")
+    with tmp.open("x") as file:
+        os.fchmod(file.fileno(), 0o600)
+        json.dump({"trial": state, "seconds": duration}, file)
+    tmp.replace(path)
+
+
+def summary(folder):
+    groups = {"warm": [], "cold": []}
+    for path in folder.glob("*.json"):
+        clinic.owned(path)
+        clinic.require(path.stat().st_size <= 256)
+        record = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)
+        clinic.require(isinstance(record, dict) and set(record) == {"trial", "seconds"})
+        value = record["seconds"]
+        clinic.require(
+            value is None or type(value) in (int, float) and 0 <= value < 3600
+        )
+        groups[record["trial"]].append(value)
+    for mode, values in groups.items():
+        times = [v for v in values if v is not None]
+        item = {
+            "attempts": len(values),
+            "incomplete": len(values) - len(times),
+            "completed": len(times),
+        }
+        if times:
+            item.update(
+                median_search_response_s=round(statistics.median(times), 4),
+                slowest_search_response_s=max(times),
+            )
+            if mode == "warm":
+                item["search_responses_under_30s"] = sum(v < 30 for v in times)
+        groups[mode] = item
+    return groups
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--watch", type=int, default=0, help="Seconds to observe changes, up to 1800"
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--trial",
+        choices=("warm", "cold"),
+        help="Require one fresh login and a completed synthetic search",
+    )
+    mode.add_argument(
+        "--summary",
+        action="store_true",
+        help="Summarize the selected local series without contacting the clinic",
+    )
+    parser.add_argument(
+        "--series", help="Private local test series, e.g. safari-build-a"
+    )
+    args = parser.parse_args()
+    if (
+        (args.summary and (not args.series or args.watch))
+        or (args.series and not (args.summary or args.trial))
+        or (args.trial and not args.watch)
+    ):
+        parser.error("Use --series with --summary or with --trial and --watch")
+    cfg = deployment.load()
+    clinic.require(0 <= args.watch <= 1800 and cfg.assignment == "https")
+    if args.series:
+        folder = series_dir(cfg, args.series)
+        if args.summary:
+            print(json.dumps(summary(folder), sort_keys=True))
+            return
+        path = folder / (uuid.uuid4().hex + ".json")
+        save_trial(path, args.trial, None)
+    result = observe(args, cfg)
+    if result:
+        if args.series:
+            save_trial(path, args.trial, result)
+        print(json.dumps({"trial": args.trial, **result}), flush=True)
 
 
 if __name__ == "__main__":
