@@ -200,6 +200,18 @@ class LauncherTests(unittest.TestCase):
         self.clock.return_value = 131
         self.assertEqual(self.handoff(), (403, b""))
         access.claim.assert_not_called()
+        self.assertFalse((idle.LOCK / "first-claim-ms").exists())
+
+    def test_first_claim_measures_once_even_if_binding_is_pending(self):
+        access = self.enable_handoff()
+        (idle.LOCK / "handoff").write_text(json.dumps(["visit", 145]))
+        self.clock.return_value = 101.125
+        access.claim.return_value = 425, b""
+        self.assertEqual(self.handoff(), (425, b""))
+        self.clock.return_value = 106
+        access.claim.return_value = 200, b"approved"
+        self.assertEqual(self.handoff(), (200, b"approved"))
+        self.assertEqual((idle.LOCK / "first-claim-ms").read_text(), "1125")
 
     def test_status_reports_pending_delivery_and_timeout_without_credentials(self):
         self.enable_handoff()

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Update the employee page on an idle, retained HTTPS pair."""
+"""Update the employee page and optional guest launcher on an idle HTTPS pair."""
 
+import argparse
 import hashlib
 import json
 import shlex
@@ -11,36 +12,45 @@ import deployment
 from workspace import Workspace
 
 # Reuse the retained certificate timer's maintenance locks. Stage by rename
-# so the next service process sees a complete HTML document.
+# so the next service process sees complete files.
 COMMON = r"""
 import hashlib, json, os, secrets, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 def need(ok):
     if not ok:
         raise ValueError("Launcher deployment check failed")
-def update(page, unit, data):
-    info = page.lstat()
-    need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o777 == 0o644)
-    old = page.read_bytes()
-    new = data["html"].encode()
-    need(hashlib.sha256(new).hexdigest() == data["sha256"])
+def update(folder, unit, names, data):
+    old,new={},{}
+    for name in names:
+        page=folder/name
+        info=page.lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o777 == 0o644)
+        old[page]=page.read_bytes()
+        new[page]=data["files"][name].encode()
+        need(hashlib.sha256(new[page]).hexdigest()==data["sha256"][name])
+        if name=="launcher.py":
+            compile(new[page],name,"exec")
     if old == new:
         subprocess.run(["systemctl", "is-active", "--quiet", unit], check=True)
         return
     backup=Path("/root")/("dod-launcher-"+data["ticket"])
     backup.mkdir(mode=0o700)
-    (backup/page.name).write_bytes(old)
-    def install(contents):
+    for path,contents in old.items():
+        (backup/path.name).write_bytes(contents)
+    def write(page,contents):
         with tempfile.NamedTemporaryFile(dir=page.parent,delete=False) as stage:
             stage.write(contents)
             stage.flush()
             os.fchmod(stage.fileno(),0o644)
             os.fsync(stage.fileno())
         os.replace(stage.name,page)
+    def install(files):
+        for path,contents in files.items():
+            write(path,contents)
         subprocess.run(["systemctl","restart",unit],timeout=30,check=True)
         time.sleep(1)
         subprocess.run(["systemctl","is-active","--quiet",unit],check=True)
-        need(page.read_bytes()==contents)
+        need(all(path.read_bytes()==contents for path,contents in files.items()))
     try:
         install(new)
     except Exception:
@@ -61,7 +71,10 @@ need(Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()==data["u
 need(Path("/etc/dod-kiosk/asset").read_text().strip()==data["asset"])
 with guest_hold(idle,data["ticket"]):
     if data["apply"]:
-        update(lib/"launch.html","dod-launch",data)
+        names=["launch.html"]
+        if "launcher.py" in data["files"]:
+            names.append("launcher.py")
+        update(lib,"dod-launch",names,data)
 """
 
 MANAGER = r"""
@@ -83,21 +96,30 @@ def visit(apply):
 visit(False)
 with peer_tls.hold(manager.CONFIG/"maintenance"/key,manager.RUNTIME,data["ticket"]):
     visit(True)
-    update(Path("launcher/launch.html"),"dod-workspace",data)
+    update(Path("launcher"),"dod-workspace",["launch.html"],data)
 print("Verified both launcher copies", data["sha256"])
 """
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--guest-code", action="store_true", help="Also update the guest launcher.py"
+    )
+    args = parser.parse_args()
     cfg = deployment.load()
     if cfg.assignment != "https":
         raise SystemExit("Expected the retained HTTPS assignment")
     app = Workspace(cfg)
-    html = (Path(__file__).resolve().parents[1] / "launcher/launch.html").read_bytes()
+    root = Path(__file__).resolve().parents[1] / "launcher"
+    names = ["launch.html", "launcher.py"] if args.guest_code else ["launch.html"]
+    files = {name: (root / name).read_bytes() for name in names}
     data = {
         "profile": cfg.fingerprint(),
-        "html": html.decode(),
-        "sha256": hashlib.sha256(html).hexdigest(),
+        "files": {name: value.decode() for name, value in files.items()},
+        "sha256": {
+            name: hashlib.sha256(value).hexdigest() for name, value in files.items()
+        },
         "common": COMMON,
         "guest": GUEST,
     }

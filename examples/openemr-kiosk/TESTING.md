@@ -1,5 +1,24 @@
 # OpenEMR workspace test record
 
+**2026-12-21 · [Provider startup](pilot/SETUP.md#measure-the-provider-startup).** The retained candidate used app revision `5ef22a94` and its generated Build Customizer profile. Verified the release checksums, matched 109 staged files to the sealed web archive and compared the guest's index, config, Flutter bootstrap, app JS and Wasm and skwasm binary with the candidate. The Mac and guest used different hardware and timing boundaries.
+
+| Mac Chrome 159 renderer | Navigation to local claim response in ms | Median |
+| --- | --- | --- |
+| skwasm | 176, 170, 166, 169, 173 | 170 ms |
+| CanvasKit fallback | 461, 460, 471, 465, 465 | 465 ms |
+
+The test alternated renderer order in fresh profiles, blocked external traffic, and confirmed the synthetic identity after each response. One initial denied launch stopped without a fallback sign-in. These measurements exclude browser startup, Google authentication, remote VM rendering, the real OpenEMR exchange and dashboard usability.
+
+Five consecutive fresh desktops on the running Debian arm64 guest used Chromium 156 and the JavaScript/CanvasKit fallback. Each drill confirmed the assigned controller and process restrictions, refused the wrong and ended sessions, and verified profile and controller removal. The 175 Python tests passed. No guest flags or renderer preferences changed.
+
+| Guest event | Five trials in ms | Median |
+| --- | --- | --- |
+| Kiosk service started to request for the workspace page | 1588, 1542, 1593, 1565, 1573 | 1573 ms |
+| Kiosk service started to request for the app configuration | 2296, 2152, 2215, 2214, 2215 | 2215 ms |
+| Handoff available to the first local Flutter claim | 822, 696, 737, 771, 772 | 771 ms |
+
+The first two rows use guest journal timestamps. The third uses the launcher's monotonic clock. They overlap. The guest had no employee login and the broker had no approved code. These tests do not establish the authentication-to-usable time or explain the earlier 35-second live exchange. Record the complete employee path before deciding whether to change renderers.
+
 **2026-12-21 · [Session cleanup](#retained-https-session-cleanup) and [launcher retry](pilot/SETUP.md#update-the-launcher).** The retained VM passed explicit stop and unattended expiry. The disposable OpenEMR replay passed all 13 checks, including rejection of the old bearer after cleanup. The Python suite passed 174 tests. All 15 Chrome fixtures passed, including refused binding, interrupted shutdown after a failed sign-in, a narrow-screen retry and successful grant delivery. Both installed launcher copies matched the checkout and all 19 infrastructure checks passed after deployment. A fresh live Google-to-dashboard run remains outstanding.
 
 **2026-12-21 · [Private TLS renewal and guest wake](pilot/SETUP.md#renew-private-peer-certificates).** The broker and guest certificates were originally due December 27 and the private CA December 28. With the guest idle the timer refused to issue a 90-day certificate under the seven-day CA. The operator then renewed the existing CA through December 20, 2028 and both peer certificates through March 21, 2027. Verified the actual TLS listeners on 8445 and 8444, the keys locally, the proxy's mounted trust, automatic return after its restart, all five signed-out routes, assigned guest access (204) and wrong server and asset (403). No SSH keys or peer identities changed.

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const puppeteer = require('puppeteer-core');
 
 const root = fs.realpathSync(process.argv[2]);
@@ -11,10 +12,17 @@ const config = JSON.parse(fs.readFileSync(path.join(root, 'assets/assets/config.
 const scopes = JSON.parse(fs.readFileSync(process.argv[3])).provider.scopes.filter(s => s !== 'offline_access');
 const origin = 'http://127.0.0.1:8765';
 const uuid = 'cfa4905d-2b71-4143-b8a7-35eda27e30ce';
-assert.equal(config.OPENEMR_URL, 'https://clinic.invalid/openemr');
-assert.equal(config.OAUTH_CLIENT_ID, 'demo-provider');
+const plan = process.argv[4] ? JSON.parse(execFileSync('python3', ['-B',
+    path.join(__dirname, '../pilot/deployment.py'), 'plan', process.argv[4]], {encoding:'utf8'}))
+    : {provider_url:'https://clinic.invalid/openemr', provider_client:'demo-provider'};
+assert.equal(config.OPENEMR_URL, plan.provider_url);
+assert.equal(config.OAUTH_CLIENT_ID, plan.provider_client);
+const mount = config.WEB_BASE_PATH;
+assert.match(mount, /^\/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*\/)*$/);
+const endpoint = 'http://127.0.0.1:8766' + mount + 'session';
+const count = Number(process.argv[5] || 1);
+assert.ok(Number.isInteger(count) && count >= 1 && count <= 30);
 assert.equal(config.OAUTH_CLIENT_SECRET, '');
-assert.equal(config.WEB_BASE_PATH, '/staff/');
 assert.equal(config.IS_PATIENT_APP, false);
 assert.equal(config.ENABLE_FIREBASE, false);
 assert.ok(fs.existsSync(path.join(root, '.dod-handoff')));
@@ -24,8 +32,8 @@ const types = {html:'text/html', js:'text/javascript', mjs:'text/javascript', wa
 const web = http.createServer((req, res) => {
     try {
         const pathname = new URL(req.url, origin).pathname;
-        if (!pathname.startsWith('/staff/')) throw Error();
-        const file = fs.realpathSync(path.join(root, decodeURIComponent(pathname.slice(7) || 'index.html')));
+        if (!pathname.startsWith(mount)) throw Error();
+        const file = fs.realpathSync(path.join(root, decodeURIComponent(pathname.slice(mount.length) || 'index.html')));
         if (!file.startsWith(root + path.sep) || !fs.statSync(file).isFile()) throw Error();
         res.setHeader('Content-Type', types[path.extname(file).slice(1)] || 'application/octet-stream');
         fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
@@ -41,7 +49,7 @@ const claims = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') return res.writeHead(204, headers).end();
     let body = '';
     for await (const chunk of req) body += chunk;
-    assert.equal(req.url, '/staff/session');
+    assert.equal(req.url, mount + 'session');
     assert.equal(req.method, 'POST');
     assert.equal(req.headers.origin, origin);
     assert.equal(req.headers['x-dod-request'], '1');
@@ -79,10 +87,12 @@ async function exercise(allow, fallback = false) {
             const validate = WebAssembly.validate.bind(WebAssembly);
             WebAssembly.validate = (bytes,...args) => bytes.byteLength >= 180 && validate(bytes,...args);
         });
-        const claim = page.waitForResponse(r => r.url().endsWith('/staff/session') &&
+        const claim = page.waitForResponse(r => r.url() === endpoint &&
             r.request().method() === 'POST', {timeout:30000});
-        await page.goto(origin+'/staff/?workspace=1', {waitUntil:'domcontentloaded'});
+        const start = performance.now();
+        await page.goto(origin + mount + '?workspace=1', {waitUntil:'domcontentloaded'});
         assert.equal((await claim).status(), allow ? 200 : 403);
+        const claimMs = Math.round(performance.now() - start);
         const hasStaff = id => Object.keys(localStorage).some(k =>
             k.includes('provider_id') && localStorage.getItem(k).includes(id));
         if (allow) await page.waitForFunction(hasStaff, {timeout:10000}, uuid);
@@ -92,8 +102,9 @@ async function exercise(allow, fallback = false) {
         assert.ok(await page.evaluate(name => performance.getEntriesByType('resource')
             .some(e => e.name.endsWith(name)), renderer));
         assert.equal(attempts, 1);
-        assert.deepEqual([...blocked].filter(host => !allow || host !== 'clinic.invalid'), []);
-        console.log(renderer, allow ? 'synthetic identity saved' : 'denied without fallback');
+        assert.deepEqual([...blocked].filter(host => !allow || host !== new URL(plan.provider_url).hostname), []);
+        console.log(renderer, allow ? 'synthetic identity saved' : 'denied without fallback',
+            'navigation to claim response', claimMs, 'ms');
     } finally {
         await browser.close();
     }
@@ -106,8 +117,10 @@ async function exercise(allow, fallback = false) {
             await once(server, 'listening');
         }
         await exercise(false);
-        await exercise(true);
-        await exercise(true, true);
+        for (let i = 0; i < count; i++) {
+            await exercise(true, i % 2 === 1);
+            await exercise(true, i % 2 === 0);
+        }
     } finally {
         web.close();
         claims.close();

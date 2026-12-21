@@ -240,7 +240,7 @@ python3 -B pilot/deploy-launcher
 python3 -B pilot/workspace.py check
 ```
 
-The installer uses the assigned guest and existing maintenance locks. It compares both pages with the checkout and restarts each changed service. Keep the per-host `/root/dod-launcher-*/launch.html` backups. If only the guest updated, verify both hosts and retry from the same checkout while idle. Verify both checksums against `shasum -a 256 launcher/launch.html` before reopening the bookmark.
+The installer uses the assigned guest and existing maintenance locks. It compares both pages with the checkout and restarts each changed service. Use `python3 -B pilot/deploy-launcher --guest-code` to also update the guest's `launcher.py` before measuring startup. Keep the per-host `/root/dod-launcher-*/` backups. If only the guest updated, verify both hosts and retry from the same checkout while idle. Verify the page checksums against `shasum -a 256 launcher/launch.html` before reopening the bookmark.
 
 An explicit handoff failure or refused desktop binding removes the viewer and requests termination of that invocation. Check that **Try again** becomes available and no sign-in is submitted without a click. A slow handoff should continue to show progress. The launcher keeps local browser timing marks named `workspace-open`, `workspace-bound` and `workspace-grant-observed`. They contain no identity or credentials. The last mark is the first poll reporting delivery. Record dashboard usability separately.
 
@@ -266,6 +266,21 @@ python3 -B pilot/workspace.py check
 Expect a live Chromium profile, the configured Selkies restrictions on the running process, acceptance of the bound session and refusal of a different session. The first drill stops its own invocation, checks profile and controller removal and verifies that the former session is denied. The second waits 45 seconds without renewing the lease and checks that the watchdog cleaned up on its own. A failed connection before teardown leaves the normal lease watchdog in charge. Test user-visible clipboard and transfer behavior separately with the employee browser.
 
 Use `sso/module-tests/replay-pilot --current "$KIT"` for the complementary disposable OpenEMR test. It exchanges a synthetic grant, reads an empty search, simulates desktop loss, verifies the native token records and retries the identical bearer against unmodified OpenEMR. This test replaces Google and SSH. Keep the full employee login in the acceptance plan.
+
+### Measure the provider startup
+
+Use the [session drill](#check-session-cleanup) with `python3 -B pilot/check-session --timing`. This starts a fresh kiosk on the running guest. The launcher records elapsed milliseconds in its private runtime directory. The timer starts when the launcher makes the handoff available and ends on receipt of the first eligible Flutter request, even when the broker is still waiting for a login. Chromium can start loading before the timer begins. No employee or grant is required. The drill times out if the file never appears. Include failed runs in the record.
+
+For a separate Mac browser comparison, verify the Customizer release and archive before running the same app in fresh Chrome profiles. Set `CANDIDATE` to the selected build, `KIT` to the sealed input kit, `CHROME_BIN` to the Chrome executable and `NODE_PATH` to a directory containing Puppeteer Core. Use free local ports 8765 and 8766.
+
+```sh
+python3 -B pilot/check-provider "$CANDIDATE"
+(cd "$CANDIDATE" && shasum -a 256 -c SHA256SUMS)
+mount="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["webBasePath"])' "$CANDIDATE/desktop_on_demand_provider_web.json")"
+node tests/desktop-login.cjs "$CANDIDATE/web$mount" "$KIT/oauth-client-profiles.json" "$CANDIDATE/deployment.json" 5
+```
+
+The harness blocks external requests and uses a local synthetic token. It measures navigation through the local response, checks one denied launch, then alternates the order of skwasm and CanvasKit across five trials. Neither timer measures authentication through the first usable dashboard action. Keep those employee measurements separate.
 
 ## Install the Directory reader
 

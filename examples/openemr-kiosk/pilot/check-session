@@ -72,6 +72,10 @@ if data["action"]=="start":
     require(grant["handoff"] and not grant["resumed"])
     print(digest(grant["session"]))
 else:
+    if data["action"]=="timing":
+        until=time.monotonic()+18
+        while not (idle.LOCK/"first-claim-ms").is_file() and time.monotonic()<until:
+            time.sleep(.2)
     with idle.launch_lock():
         current,left=launcher.active_session()
         if data["action"]=="expired":
@@ -79,7 +83,11 @@ else:
             print("cleared")
             sys.exit(0)
         require(current and left>0 and digest(current)==data["digest"])
-        if data["action"]=="verify":
+        if data["action"]=="timing":
+            value=int((idle.LOCK/"first-claim-ms").read_text())
+            require(0<=value<=launcher.CLAIM_SECONDS*1000 and launcher.controller(current))
+            print(value)
+        elif data["action"]=="verify":
             deadline=time.monotonic()+5
             while not (idle.RUNTIME/"profile"/"Default").is_dir() and time.monotonic()<deadline:
                 time.sleep(.1)
@@ -117,6 +125,11 @@ sys.stdout.buffer.write(result)
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--timing",
+        action="store_true",
+        help="Measure the first local Flutter claim without authenticating",
+    )
     parser.add_argument(
         "--expire", action="store_true", help="Let the guest watchdog expire the lease"
     )
@@ -171,6 +184,10 @@ def run():
         print(f"PASS live session verified in {time.monotonic() - begin:.2f}s")
         denied(("0" if digest[0] != "0" else "1") + digest[1:])
         print("PASS mismatched session denied")
+        if args.timing:
+            print(
+                f"PASS handoff ready to first Flutter claim {int(guest('timing'))} ms"
+            )
         if args.expire:
             # No status calls or other lease renewal during this interval.
             # Allow for the 30s lease, watchdog scheduling and systemd stop.

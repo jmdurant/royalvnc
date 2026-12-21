@@ -201,6 +201,7 @@ def launch():
             raise RuntimeError("Desktop changed during launch")
         renew(session)
         if HANDOFF and not resumed:
+            (idle.LOCK / "first-claim-ms").unlink(missing_ok=True)
             (idle.LOCK / "handoff").write_text(json.dumps([session, time.monotonic() + CLAIM_SECONDS]))
         grant = {
             "handoff": HANDOFF,
@@ -314,6 +315,7 @@ def handoff_status(session):
 
 
 def issue(args, reply):
+    received = time.monotonic()
     marker = idle.LOCK / "handoff"
     with launch_lock():
         current, left = active_session()
@@ -326,6 +328,13 @@ def issue(args, reply):
             return reply("425 Too Early")
         if not 0 < deadline - time.monotonic() <= CLAIM_SECONDS or not eligible(session):
             return reply("403 Forbidden")
+        # A duration only, never a request body, identifier or grant. Record
+        # once even if the desktop is still waiting for the browser to bind.
+        try:
+            with (idle.LOCK / "first-claim-ms").open("x") as timing:
+                timing.write(str(max(0, round((received - deadline + CLAIM_SECONDS) * 1000))))
+        except OSError:
+            pass
         status, data = ACCESS.claim(session, args["server"], args["client_id"])
         if status == 425:
             return reply("425 Too Early")
