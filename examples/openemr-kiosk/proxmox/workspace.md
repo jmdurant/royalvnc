@@ -49,6 +49,8 @@ sudo systemctl status dod-launch --no-pager
 
 The installer checks the local hostname, DMI UUID, tunnel address and certificate, refuses a different existing assignment, and enables the launcher at boot. Leave `dod-kiosk` disabled. The launcher starts it when the user opens the desktop.
 
+Rerun `install-guest` on an idle, previously assigned Proxmox clone to pin its NetBird address on subsequent boots. An older launcher file is upgraded only when its hostname, assignee, proxy and asset fingerprint match. Both the broker and launcher wait up to 30 seconds for the interface before systemd retries. A different assigned guest address stops launcher startup. See the [cold boot results](../TESTING.md#assigned-vm-cold-boot-and-bookmark).
+
 ## Install the management service
 
 On a Debian 13 management peer, install `python3-gunicorn`, `iproute2` and the current example. As root prepare `/etc/dod-workspace/` with mode 0700. Put the following files there, initially root-owned, mode 0600. Keep trusted copies separate from the installed files.

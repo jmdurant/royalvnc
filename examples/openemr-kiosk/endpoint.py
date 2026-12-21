@@ -1,33 +1,49 @@
 #!/usr/bin/env python3
 """Validate the kiosk configuration and print exactly one local IPv4 address."""
+import argparse
 import ipaddress
 import json
 import os
 import re
 import subprocess
+import time
 from urllib.parse import urlsplit
 
 
-def interface_address(name):
+def interface_address(name, *, wait=0):
     if name == "lo":
         return "127.0.0.1"
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}", name):
         raise SystemExit("Invalid VPN interface name")
-    data = subprocess.check_output(
-        ["ip", "-j", "-d", "-4", "addr", "show", "dev", name]
-    )
-    link, = json.loads(data)
-    kind = link.get("linkinfo", {}).get("info_kind")
-    if not (kind == "wireguard" or (name == "tailscale0" and kind == "tun")):
-        raise SystemExit("Choose lo, tailscale0 or a kernel WireGuard interface")
-    addresses = [ipaddress.IPv4Address(a["local"]) for a in link["addr_info"]
-                 if a["family"] == "inet" and a["scope"] == "global"]
-    if "UP" not in link["flags"] or len(addresses) != 1 or addresses[0].is_unspecified:
-        raise SystemExit("Expected one IPv4 address on an active VPN interface")
-    return str(addresses[0])
+    # At boot, netbird.service can be active before the tunnel has an address.
+    deadline = time.monotonic() + wait
+    while True:
+        result = subprocess.run(
+            ["ip", "-j", "-d", "-4", "addr", "show", "dev", name],
+            capture_output=True, check=False,
+        )
+        links = [] if result.returncode else json.loads(result.stdout)
+        if links:
+            link, = links
+            kind = link.get("linkinfo", {}).get("info_kind")
+            if not (kind == "wireguard" or (name == "tailscale0" and kind == "tun")):
+                raise SystemExit("Choose lo, tailscale0 or a kernel WireGuard interface")
+            addresses = [ipaddress.IPv4Address(a["local"]) for a in link["addr_info"]
+                         if a["family"] == "inet" and a["scope"] == "global"]
+            if len(addresses) > 1 or (addresses and addresses[0].is_unspecified):
+                raise SystemExit("Expected one IPv4 address on an active VPN interface")
+            if "UP" in link["flags"] and addresses:
+                return str(addresses[0])
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SystemExit("VPN interface has no active IPv4 address")
+        time.sleep(min(0.5, remaining))
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wait", action="store_true")
+    args = parser.parse_args()
     url = os.environ["DOD_URL"]
     app = urlsplit(url)
     local = url.startswith("http://127.0.0.1:8765/")
@@ -38,4 +54,4 @@ if __name__ == "__main__":
     interface = os.environ["DOD_INTERFACE"]
     if interface != "lo" and os.environ["DOD_HOST"].lower().rstrip(".") == "localhost":
         raise SystemExit("Set the VPN DNS name and install its certificate first")
-    print(interface_address(interface))
+    print(interface_address(interface, wait=30 if args.wait else 0))

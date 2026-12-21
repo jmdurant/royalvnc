@@ -2,7 +2,8 @@
 
 One Debian VM runs the **provider Flutter Web app** in full-screen Chromium. Start with one VM per tester and use test data only.
 
-Start with the [test record and retest guide](TESTING.md) for the source revisions, measured results, known limitations and employee pilot checklist.
+Start with the [pilot plan and saved test kit](PILOT-PLAN.md) to repeat the December 21 baseline and prepare the next cold start.
+See the [test record and retest guide](TESTING.md) for the source revisions, measured results, known limitations and employee pilot checklist.
 See [workspace maintenance](MAINTENANCE.md) for the proposed image update schedule, CVE checks, replacement procedure and rollback criteria.
 The [optional fleet controller](maintenance/README.md) checks deployed Debian packages, watches upstream advisories and schedules one desktop replacement at a time.
 
@@ -20,7 +21,7 @@ The [optional Google Workspace checks](access/README.md) can withdraw access fro
 
 ## Desktop providers
 
-For the [assigned desktop SSO experiment](sso/README.md), complete OpenEMR authorization in the employee's browser and deliver an access token once to the assigned provider guest. This requires the OpenEMR 8.6 demo patch and the matching Flutter build. It stays off for the ordinary login and media labs. [Test results and limits](TESTING.md#assigned-desktop-sso).
+For the [assigned desktop SSO experiment](sso/README.md), complete OpenEMR authorization in the employee's browser and deliver an access token once to the assigned provider guest. Use the [staff SSO module](sso/oe-module-workspace-sso/README.md) on stock OpenEMR 8.6 and the matching Flutter build. The earlier server patch remains a separate fallback. It stays off for the ordinary login and media labs. [Live Flutter test and limits](TESTING.md#live-google-sign-in-to-flutter-over-netbird).
 
 The [shared broker](ec2/README.md) can wake preassigned Proxmox and AWS Graviton desktops from the same sign-in page. Existing Proxmox commands still work. You can run the broker tests without AWS credentials. An administrator provisions and assigns each VM ahead of time. VMs stay on by default. For dedicated guests with working wake-up, administrators can [enable idle shutdown](launcher/README.md#optional-idle-shutdown).
 
@@ -92,7 +93,9 @@ Do not enter credentials. The Flutter renderer assets are local, but the Google 
 
 ## Stage a provider build from Build Customizer
 
-To check a provider release instead of the pinned benchmark, follow `docs/oauth-web-pkce.md` in the [Flutter revision used for the guest test](TESTING.md#provider-web-path-check-on-2026-12-20). Select the web provider profile `ci/profiles/provider-workspace-web.json`. Confirm that the selected project's local deployment settings supply the intended package, artwork, OpenEMR URL and provider web path. Check the public web client independently.
+For the [assigned desktop handoff](sso/README.md#broker-and-guest), use the saved Build Customizer profile `ci/profiles/desktop_on_demand_provider_web.json`, the desk's public client ID and `stage-provider-web --handoff`. Keep the private client secret on the broker.
+
+For an ordinary interactive provider release, follow `docs/oauth-web-pkce.md` in the [Flutter revision used for the guest test](TESTING.md#provider-web-path-check-on-2026-12-20). Select the web provider profile `ci/profiles/provider-workspace-web.json`. Confirm that the selected project's local deployment settings supply the intended package, artwork, OpenEMR URL and provider web path. Check the public web client independently.
 
 Pass the exact release directory to `stage-provider-web`. A single build uses `<project>/build/web` until the next web build overwrites it. For a batch, check the run's `results.json` and select the successful `<project>/build-batches/run-…/<provider-entry-id>/` directory. Never package the parent batch or choose the newest folder automatically.
 

@@ -59,18 +59,41 @@ def service_specs(peers, groups):
     ]
 
 
-# Run from the mobile peer, exercise DNS-independent TLS with the test SAN.
-CHECK = """
-import http.client,ssl,sys,socket,urllib.parse
-ip,host,path=sys.argv[1:]
+# Run on the mobile peer with the test CA. Never follow a redirect or print state.
+CHECK = r"""
+import http.client,re,ssl,sys,socket,urllib.parse
+ip,host,path,method=sys.argv[1:]
 tls=ssl.create_default_context(cafile='/trust.crt')
 with socket.create_connection((ip,443),timeout=6) as raw:
     with tls.wrap_socket(raw,server_hostname=host) as sock:
-        sock.sendall(('GET '+path+' HTTP/1.1\\r\\nHost: '+host+'\\r\\nAccept: text/html\\r\\nConnection: close\\r\\n\\r\\n').encode())
+        headers = [
+            method+' '+path+' HTTP/1.1', 'Host: '+host, 'Accept: text/html',
+            'Content-Length: 0', 'Connection: close',
+        ]
+        if method == 'POST':
+            headers.extend(['Origin: https://'+host, 'X-DOD-Request: 1',
+                            'X-NetBird-User: test@example.invalid'])
+        sock.sendall(('\r\n'.join(headers)+'\r\n\r\n').encode())
         reply=http.client.HTTPResponse(sock)
         reply.begin()
         location=urllib.parse.urlsplit(reply.getheader("Location",""))
-        print(reply.status, location.scheme, location.netloc, location.path)
+        params=urllib.parse.parse_qs(location.query,keep_blank_values=True)
+        expected = {
+            'client_id': ['netbird-dashboard'],
+            'response_type': ['code'],
+            'redirect_uri': ['https://localhost:18445/api/reverse-proxy/callback'],
+            'scope': ['openid profile email'],
+            'code_challenge_method': ['S256'],
+        }
+        if (reply.status != 302 or location.scheme != 'https'
+                or location.netloc != 'localhost:18445' or location.path != '/oauth2/auth'
+                or location.fragment or set(params) != set(expected) | {'state','code_challenge'}
+                or any(params.get(k) != v for k,v in expected.items())
+                or len(params['state']) != 1 or not params['state'][0]
+                or len(params['code_challenge']) != 1
+                or not re.fullmatch('[A-Za-z0-9_-]{43}', params['code_challenge'][0])):
+            sys.exit("Expected private NetBird OIDC redirect with S256 PKCE")
+        print("sign-in required")
 """
 
 
@@ -199,7 +222,10 @@ def check(docker, names, addresses, groups, folder, label):
         print("Proxy registered. SSO readback passed.")
         time.sleep(3)
         for spec in specs:
-            for t in spec["targets"]:
+            probes = [("GET", t["path"]) for t in spec["targets"]]
+            if spec["domain"] == "desk." + DOMAIN:
+                probes.append(("POST", "/workspace/wake"))
+            for method, path in probes:
                 result = docker(
                     "run",
                     "--rm",
@@ -219,10 +245,10 @@ def check(docker, names, addresses, groups, folder, label):
                     CHECK,
                     addresses["frontend"],
                     spec["domain"],
-                    t["path"],
+                    path,
+                    method,
                     timeout=90,
                 )
-                if not result.startswith("302 https localhost:18445 /oauth2/"):
-                    print("Unexpected status", result[:3])
+                if result != "sign-in required":
                     raise RuntimeError("Expected private NetBird OIDC redirect")
-                print("PASS", spec["name"], t["path"], "requires sign-in")
+                print("PASS", spec["name"], method, path, "requires sign-in")

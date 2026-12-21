@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,6 +20,35 @@ def write(file, desk):
     with file.open("x") as out:
         json.dump(dict(provider=desk.provider, **asdict(desk)), out, indent=2)
         out.write("\n")
+
+
+def install_identity(config, desk):
+    target = config / "launcher"
+    identity = config / "asset"
+    key = asset(desk)
+    if identity.exists() and identity.read_text().strip() != key:
+        raise ValueError("Existing guest identity differs")
+    legacy = f"DOD_LAUNCH_HOST={desk.host}\nDOD_ASSIGNEE={desk.email}\nDOD_PROXY_IP={desk.proxy}\n"
+    content = legacy + f"DOD_EXPECTED_PEER={desk.peer}\n"
+    if target.exists():
+        current = target.read_text()
+        if current != content:
+            # Only upgrade the old Proxmox format for this exact, verified asset.
+            if desk.provider != "proxmox" or current != legacy or not identity.exists():
+                raise ValueError("Refusing to replace a different launcher assignment")
+            with tempfile.NamedTemporaryFile(dir=config, mode="w", delete=False) as f:
+                try:
+                    f.write(content)
+                    f.flush()
+                    os.replace(f.name, target)
+                finally:
+                    Path(f.name).unlink(missing_ok=True)
+    else:
+        with target.open("x") as out:
+            out.write(content)
+    if not identity.exists():
+        with identity.open("x") as out:
+            out.write(key + "\n")
 
 
 def install_guest(args):
@@ -56,23 +86,7 @@ def install_guest(args):
         ],
         check=True,
     )
-    content = f"DOD_LAUNCH_HOST={desk.host}\nDOD_ASSIGNEE={desk.email}\nDOD_PROXY_IP={desk.proxy}\n"
-    if desk.provider == "ec2":
-        content += f"DOD_EXPECTED_PEER={desk.peer}\n"
-    target = config / "launcher"
-    if target.exists():
-        if target.read_text() != content:
-            raise ValueError("Refusing to replace a different launcher assignment")
-    else:
-        with target.open("x") as out:
-            out.write(content)
-    identity = config / "asset"
-    if identity.exists():
-        if identity.read_text().strip() != asset(desk):
-            raise ValueError("Existing guest identity differs")
-    else:
-        with identity.open("x") as out:
-            out.write(asset(desk) + "\n")
+    install_identity(config, desk)
     subprocess.run(
         [Path(__file__).resolve().parents[1] / "launcher/install"], check=True
     )

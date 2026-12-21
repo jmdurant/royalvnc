@@ -252,6 +252,7 @@ GROUPS = {
     "DOD desk 01",
     *(g for src, dst, _ in RULES.values() for g in (src, dst)),
 }
+TEST_DESK = "DOD desk 02"
 
 
 def rule_spec(name, groups):
@@ -376,13 +377,18 @@ def baseline():
     verify()
 
 
-def verify():
+def inspect_pilot():
     ready()
     settings()
     check_networks()
     inventory = api("/api/groups")
     groups = {g["name"]: g["id"] for g in inventory}
-    if len(inventory) != len(groups) or set(groups) != GROUPS | {"All"}:
+    if (
+        len(inventory) != len(groups)
+        or len(set(groups.values())) != len(groups)
+        or any(not isinstance(i, str) or not i for i in groups.values())
+        or set(groups) - {TEST_DESK} != GROUPS | {"All"}
+    ):
         raise ValueError("Missing or ambiguous pilot group")
     policies = api("/api/policies")
     if len(policies) != len(RULES) or {p["name"] for p in policies} != RULES.keys():
@@ -392,14 +398,13 @@ def verify():
     providers = api(PROVIDERS) or []
     if providers and (len(providers) != 1 or providers[0]["type"] != "google"):
         raise ValueError("Unexpected external provider")
+    users = api("/api/users")
     print(
         json.dumps(
             {
                 "policy_readback": "passed",
                 "user_approval": True,
-                "pending_users": sum(
-                    u.get("pending_approval") is True for u in api("/api/users")
-                ),
+                "pending_users": sum(u.get("pending_approval") is True for u in users),
                 "google_configured": bool(providers),
                 "peers": len(api("/api/peers") or []),
                 "setup_keys": len(api("/api/setup-keys") or []),
@@ -412,7 +417,67 @@ def verify():
             }
         )
     )
-    return providers
+    return providers, groups, users
+
+
+def verify():
+    return inspect_pilot()[0]
+
+
+def check_assignment(*, pending_tester=False):
+    """Check NetBird memberships without approving users or starting desktops."""
+    allowed = os.environ.get("DOD_PILOT_PROVIDER", "")
+    denied = os.environ.get("DOD_PILOT_PENDING", "")
+    tester = os.environ.get("DOD_PILOT_TESTER")
+    expected = [(allowed, "DOD desk 01"), (denied, None)]
+    if tester is not None or pending_tester:
+        expected.append((tester or "", None if pending_tester else TEST_DESK))
+    addresses = [email for email, _ in expected]
+    if (
+        not all(re.fullmatch(r"[^@\s]+@[^@\s]+", e) for e in addresses)
+        or len({e.casefold() for e in [*addresses, OWNER]}) != len(expected) + 1
+    ):
+        raise ValueError("Set distinct Google addresses for the pilot identities")
+    providers, groups, users = inspect_pilot()
+    if len(providers) != 1 or not providers[0].get("id"):
+        raise ValueError("Expected a Google connector")
+    if (TEST_DESK in groups) != (tester is not None and not pending_tester):
+        raise ValueError("Desk 02 group does not match the expected pilot stage")
+    if tester is not None:
+        owners = [u for u in users if u.get("email") == OWNER]
+        if (
+            len(users) != len(expected) + 1
+            or len(owners) != 1
+            or owners[0].get("role") != "owner"
+            or owners[0].get("auto_groups") != []
+            or any(not u.get("id") for u in users)
+            or len({u["id"] for u in users}) != len(users)
+        ):
+            raise ValueError("Unexpected pilot roster or recovery owner")
+    for email, desk in expected:
+        waiting = desk is None
+        required = [] if waiting else [groups["DOD users"], groups[desk]]
+        matches = [
+            u for u in users if u.get("email", "").casefold() == email.casefold()
+        ]
+        if len(matches) != 1 or matches[0]["email"] != email:
+            raise ValueError("Expected one exact Google address per pilot identity")
+        user = matches[0]
+        assigned = user.get("auto_groups")
+        if (
+            user.get("idp_id") != providers[0]["id"]
+            or user.get("role") != "user"
+            or user.get("is_service_user") is not False
+            or user.get("pending_approval") is not waiting
+            or user.get("is_blocked") is not waiting
+            or user.get("status") != ("blocked" if waiting else "active")
+            or not isinstance(assigned, list)
+            or sorted(assigned) != sorted(required)
+        ):
+            raise ValueError("Unexpected pilot user, approval status or groups")
+    print(
+        "PASS expected pilot assignments and blocked users. No desktop access attempted."
+    )
 
 
 def google_request(document):
@@ -514,6 +579,8 @@ if __name__ == "__main__":
         "verify": verify,
         "check-device": check_device,
         "check-google": check_google,
+        "check-assignment": check_assignment,
+        "check-pending-tester": lambda: check_assignment(pending_tester=True),
         "google": google,
     }
     if len(sys.argv) != 2 or sys.argv[1] not in commands:

@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -66,6 +67,121 @@ class PilotTests(unittest.TestCase):
         self.enterContext(patch.object(pilot, "api", side_effect=call))
         self.enterContext(patch.object(pilot, "ready"))
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def pilot_accounts(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("DOD_PILOT_TESTER", None)
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "DOD_PILOT_PROVIDER": "provider@example.invalid",
+                    "DOD_PILOT_PENDING": "pending@example.invalid",
+                },
+            )
+        )
+        self.data[pilot.PROVIDERS] = [{"type": "google", "id": "google"}]
+        provider = {
+            "email": os.environ["DOD_PILOT_PROVIDER"],
+            "role": "user",
+            "is_service_user": False,
+            "idp_id": "google",
+            "status": "active",
+            "is_blocked": False,
+            "pending_approval": False,
+            "auto_groups": [self.groups["DOD users"], self.groups["DOD desk 01"]],
+        }
+        pending = dict(
+            provider,
+            email=os.environ["DOD_PILOT_PENDING"],
+            status="blocked",
+            pending_approval=True,
+            is_blocked=True,
+            auto_groups=[],
+        )
+        users = self.data["/api/users"]
+        users.extend([provider, pending])
+        return users, provider, pending
+
+    def test_pilot_accounts_are_distinct_and_least_privileged(self):
+        users, provider, pending = self.pilot_accounts()
+        pilot.check_assignment()
+        for change in (
+            {"role": "admin"},
+            {"is_service_user": True},
+            {"idp_id": "other"},
+            {"auto_groups": []},
+            {"auto_groups": provider["auto_groups"] + [self.groups["DOD broker"]]},
+            {"email": provider["email"].upper()},
+            {"is_blocked": True},
+        ):
+            with patch.dict(provider, change), self.assertRaises(ValueError):
+                pilot.check_assignment()
+        with patch.dict(pending, is_blocked=False), self.assertRaises(ValueError):
+            pilot.check_assignment()
+        users.append(dict(provider))
+        with self.assertRaises(ValueError):
+            pilot.check_assignment()
+        self.assertNotIn("@example.invalid", self.output.getvalue())
+        self.assertFalse(self.writes)
+
+    def test_tester_is_blocked_until_separately_assigned(self):
+        users, provider, pending = self.pilot_accounts()
+        users[0].update(role="owner", auto_groups=[])
+        os.environ["DOD_PILOT_TESTER"] = "tester@example.invalid"
+        tester = dict(pending, email=os.environ["DOD_PILOT_TESTER"])
+        users.append(tester)
+        for i, user in enumerate(users):
+            user["id"] = str(i)
+        pilot.check_assignment(pending_tester=True)
+        with self.assertRaises(ValueError):
+            pilot.check_assignment()
+        with (
+            patch.dict(tester, auto_groups=provider["auto_groups"]),
+            self.assertRaises(ValueError),
+        ):
+            pilot.check_assignment(pending_tester=True)
+        with (
+            patch.dict(os.environ, DOD_PILOT_TESTER=pending["email"].upper()),
+            self.assertRaises(ValueError),
+        ):
+            pilot.check_assignment(pending_tester=True)
+
+        group = {"name": "DOD desk 02", "id": "id-desk-02"}
+        self.data["/api/groups"].append(group)
+        with self.assertRaises(ValueError):
+            pilot.check_assignment()
+        tester.update(
+            is_blocked=False,
+            pending_approval=False,
+            status="active",
+            auto_groups=[self.groups["DOD users"], group["id"]],
+        )
+        pilot.check_assignment()
+        for user, change in (
+            (tester, {"auto_groups": provider["auto_groups"]}),
+            (provider, {"auto_groups": tester["auto_groups"]}),
+            (
+                tester,
+                {"auto_groups": tester["auto_groups"] + [self.groups["DOD desk 01"]]},
+            ),
+            (tester, {"id": provider["id"]}),
+            (tester, {"role": "admin"}),
+            (pending, {"is_blocked": False}),
+            (group, {"id": self.groups["DOD desk 01"]}),
+            (group, {"name": "DOD desk 03"}),
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(user, change),
+                self.assertRaises(ValueError),
+            ):
+                pilot.check_assignment()
+        users.append(dict(tester, id="extra", email="extra@example.invalid"))
+        with self.assertRaises(ValueError):
+            pilot.check_assignment()
+        self.assertNotIn("@example.invalid", self.output.getvalue())
+        self.assertFalse(self.writes)
 
     def device_responses(self, status=400, **token):
         self.data["/oauth2/.well-known/openid-configuration"] = {

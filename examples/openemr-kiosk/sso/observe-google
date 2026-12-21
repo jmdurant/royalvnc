@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""One-use loopback form receiver for the demo's CLI-only Google observation."""
+
+import argparse
+import hmac
+import json
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import time
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlencode
+
+HOST = "localhost:18446"
+CALLBACK = "/workspace-return"
+GOOGLE = "https://accounts.google.com"
+COOKIE = "__Host-dod-observe"
+GOOGLE_ERRORS = {
+    "login_required": "Google requires a sign-in in this browser.",
+    "consent_required": "Google requires consent for this client.",
+    "interaction_required": "Google requires interaction in this browser.",
+    "account_selection_required": "Google requires account selection.",
+    "access_denied": "Google sign-in was denied.",
+}
+
+
+class Receiver(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # Neither browser request paths nor payloads belong in the logs.
+
+    def reply(self, status, text="", location=None, *, html=False):
+        body = text.encode()
+        self.send_response(status)
+        self.send_header(
+            "Content-Type",
+            "text/html; charset=utf-8" if html else "text/plain; charset=utf-8",
+        )
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        )
+        if location and self.server.browser:
+            self.send_header(
+                "Set-Cookie",
+                f"{COOKIE}={self.server.browser}; Secure; HttpOnly; Path=/; SameSite=None; Max-Age=300",
+            )
+        elif self.server.done:
+            self.send_header(
+                "Set-Cookie",
+                f"{COOKIE}=; Secure; HttpOnly; Path=/; SameSite=None; Max-Age=0",
+            )
+        if location:
+            self.send_header("Location", location)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.headers.get("Host") != HOST:
+            return self.reply(404)
+        if self.server.ready:
+            if self.path == self.server.ready:
+                return self.reply(
+                    200,
+                    "<!doctype html><meta charset=utf-8><title>OpenEMR sign-in check</title>"
+                    "<h1>Check Google sign-in</h1>"
+                    "<p>This test verifies your Google sign-in twice. It cannot open a desktop or an OpenEMR session.</p>"
+                    "<p>When ready, allow up to five minutes for sign-in. Leave this window open for both results.</p>"
+                    f'<p><a href="{self.server.begin}">Start Google sign-in</a></p>',
+                    html=True,
+                )
+            if (
+                self.path == self.server.begin
+                and self.headers.get("Sec-Fetch-User") == "?1"
+            ):
+                self.server.ready = None
+                return self.reply(303, location=self.server.start)
+            return self.reply(404)
+        if self.path != self.server.start:
+            return self.reply(404)
+        if self.server.first_result and not self.same_browser():
+            return self.reply(403, "Repeat browser refused.")
+        self.server.start = None
+        self.server.browser = secrets.token_hex(32)
+        self.reply(
+            303, location=GOOGLE + "/o/oauth2/v2/auth?" + urlencode(self.server.params)
+        )
+
+    def same_browser(self):
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        return COOKIE in cookie and hmac.compare_digest(
+            cookie[COOKIE].value.encode(), self.server.browser.encode()
+        )
+
+    def do_POST(self):
+        size = self.headers.get("Content-Length", "")
+        origin = self.headers.get("Origin")
+        # Google's auto-submitted form can arrive with an opaque Origin.
+        # Only permit this for a browser navigation bound to the same start.
+        opaque_post = (
+            origin == "null"
+            and self.headers.get("Sec-Fetch-Mode") == "navigate"
+            and self.headers.get("Sec-Fetch-Dest") == "document"
+            and self.headers.get("Sec-Fetch-Site") == "cross-site"
+        )
+        if (
+            self.path != CALLBACK
+            or self.server.start is not None
+            or self.headers.get("Host") != HOST
+            or not (origin == GOOGLE or opaque_post)
+            or self.headers.get_content_type() != "application/x-www-form-urlencoded"
+            or not re.fullmatch("[0-9]{1,5}", size)
+            or not 0 < int(size) < 20000
+            or "Transfer-Encoding" in self.headers
+        ):
+            return self.reply(403, "Callback headers refused.")
+        try:
+            body = self.rfile.read(int(size))
+            if not self.same_browser():
+                raise ValueError
+            args = parse_qs(
+                body.decode("ascii"),
+                keep_blank_values=True,
+                strict_parsing=True,
+                max_num_fields=12,
+            )
+            (state,) = args["state"]
+            if not hmac.compare_digest(state, self.server.params["state"]):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            return self.reply(403, "Callback browser or state refused.")
+        self.server.done = True
+        if "error" in args:
+            errors = args["error"]
+            error = errors[0] if len(errors) == 1 else ""
+            return self.finish_check(
+                GOOGLE_ERRORS.get(error, "Google declined the request.")
+            )
+        try:
+            (token,) = args["id_token"]
+            if not re.fullmatch(
+                r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token
+            ):
+                raise ValueError
+            # No secret or token in argv, process environment, logs or files.
+            proc = self.server.proc
+            proc.stdin.write(json.dumps({"state": state, "id_token": token}) + "\n")
+            proc.stdin.close()
+            if proc.wait(timeout=25) != 0:
+                raise ValueError
+            item = json.loads(proc.stdout.readline(1000))
+            if item["verified"] is not True or item["observation"] not in (
+                "missing or invalid evidence",
+                "invalid method list",
+                "stale evidence",
+                "no MFA confirmation",
+                "observed recent MFA",
+            ):
+                raise ValueError
+            result = f"Google signature verified. Session age claim present: {item['auth_time_present'] is True}. Authentication method claim present: {item['amr_present'] is True}. Result: {item['observation']}."
+            self.server.success = True
+        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired):
+            result = "Google observation did not verify."
+        self.finish_check(result)
+
+    def finish_check(self, result):
+        if self.server.first_result:
+            result = "Silent repeat — " + result
+        elif self.server.next_start:
+            result = "Interactive check — " + result
+        print(result, flush=True)
+        if self.server.success and self.server.next_start:
+            self.server.first_result = result
+            return self.reply(303, location=self.server.next_start)
+        if self.server.first_result:
+            result = self.server.first_result + "\n" + result
+        self.reply(
+            200, result + "\nNo OpenEMR session was created. You can close this tab."
+        )
+
+
+class LocalServer(HTTPServer):
+    first_result = None
+    next_start = None
+    ready = browser = None
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(5)
+        return sock, addr
+
+    def handle_error(self, request, client_address):
+        print("Local request failed.", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("client", help="Public ID of the separate observation client")
+    parser.add_argument("email", help="Expected primary Google Workspace email")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--silent",
+        action="store_true",
+        help="Require existing Google sign-in and consent",
+    )
+    mode.add_argument(
+        "--repeat-silently",
+        action="store_true",
+        help="After a verified interactive response, check again without a prompt",
+    )
+    args = parser.parse_args()
+    if not re.fullmatch(
+        r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", args.client
+    ) or not re.fullmatch(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9.-]+", args.email):
+        parser.error("Expected an OAuth web client ID and an email address")
+    remote = [
+        "docker",
+        "exec",
+        "-i",
+        "-u",
+        "apache",
+        "-e",
+        "OPENEMR_WORKSPACE_SSO=observe",
+        "practice-local-openemr-1",
+        "php",
+        "interface/modules/custom_modules/oe-module-workspace-sso/bin/observe.php",
+        args.client,
+        args.email,
+    ]
+    with LocalServer(("127.0.0.1", 18446), Receiver) as server:
+        server.start = "/start/" + secrets.token_urlsafe(24)
+        server.timeout = 1
+        if args.repeat_silently:
+            server.next_start = "/start/" + secrets.token_urlsafe(24)
+            server.ready = "/ready/" + secrets.token_urlsafe(24)
+            server.begin = "/begin/" + secrets.token_urlsafe(24)
+            server.done = False
+            print("http://" + HOST + server.ready, flush=True)
+            deadline = time.monotonic() + 900
+            while server.ready and time.monotonic() < deadline:
+                server.handle_request()
+            if server.ready:
+                sys.exit("No sign-in started within 15 minutes.")
+        else:
+            print("http://" + HOST + server.start, flush=True)
+        if not observe(server, args.client, remote, args.silent):
+            return 1
+        if server.next_start:
+            server.start, server.next_start = server.next_start, None
+            if not observe(server, args.client, remote, True):
+                return 1
+        return 0
+
+
+def observe(server, client, remote, silent):
+    proc = subprocess.Popen(
+        [
+            "tailscale",
+            "ssh",
+            "james@james-alienware-aurora-r12",
+            shlex.join(remote),
+        ],
+        text=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+    )
+    try:
+        params = json.loads(proc.stdout.readline(4096))
+        if (
+            params.get("redirect_uri") != "http://" + HOST + CALLBACK
+            or params.get("client_id") != client
+            or params.get("scope") != "openid email"
+            or params.get("response_type") != "id_token"
+            or params.get("response_mode") != "form_post"
+        ):
+            raise ValueError
+        if silent:
+            params["prompt"] = "none"
+        server.params = params
+        server.proc = proc
+        server.done = server.success = False
+        end = time.monotonic() + 290
+        while not server.done and time.monotonic() < end and proc.poll() is None:
+            server.handle_request()
+        if not server.done:
+            print(
+                "No Google response verified before the check ended.", file=sys.stderr
+            )
+        return server.success
+    finally:
+        if proc.poll() is None:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                proc.wait()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyboardInterrupt):
+        sys.exit(
+            "Observation unavailable. Check the demo, registration and local port."
+        )

@@ -1,0 +1,139 @@
+// Run the actual bookmark page in fresh headless Chrome tabs. All HTTP responses
+// (including the Selkies ping responder) are local fixtures. No clinic required.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const puppeteer = require('puppeteer-core');
+
+const pageSource = fs.readFileSync(path.join(__dirname, '../launcher/launch.html'));
+const viewer = `<script>
+  onmessage = event => {
+    if (event.data.type === 'pagePing') parent.postMessage(
+      {type:'pagePong', id:event.data.id, rtt_ms:2}, location.origin);
+  };
+</script>`;
+const origin = 'http://127.0.0.1:8765';
+const headers = {'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; " +
+    "base-uri 'none'; connect-src 'self'; frame-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"};
+
+async function test(browser, name, options, title, message) {
+    const context = await browser.createBrowserContext();
+    const page = await context.newPage();
+    const entry = options.direct ? '/open' : '/workspace';
+    const requests = [], errors = [];
+    let pending;
+    page.on('pageerror', error => errors.push(error.message));
+    await page.setViewport({width:options.phone ? 320 : 900, height:650});
+    await page.setRequestInterception(true);
+    page.on('request', async req => {
+        const url = new URL(req.url());
+        if (url.origin !== origin) return req.abort();
+        const route = url.pathname;
+        const reply = (status, data) => req.respond({status, contentType:'application/json',
+            body:data && JSON.stringify(data)});
+        if (req.method() === 'GET') {
+            if (route === entry) return req.respond({status:200, contentType:'text/html', headers, body:pageSource});
+            if (route === '/') return req.respond({status:200, contentType:'text/html', body:options.silent ? 'idle' : viewer});
+            return req.abort();
+        }
+        requests.push([route, req.headers()['x-dod-session']]);
+        switch (route) {
+            case '/workspace/wake': return reply(204);
+            case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
+            case '/workspace/approved':
+            case '/workspace/bind': return reply(204);
+            case '/open/begin': return reply(200, {session:'local', token:'example',
+                remaining:options.seconds || 600, handoff:!options.direct});
+            case '/workspace/access':
+                if (options.late) {
+                    pending = req;
+                    return;
+                }
+                if (options.offline) return req.abort();
+                return reply(options.access || 204);
+            case '/open/status': return reply(options.status || 200, {remaining:600});
+            case '/open/end': return reply(options.end);
+            default: errors.push(route); return req.abort();
+        }
+    });
+    try {
+        await page.goto(origin + entry + (options.callback ? '#approved' : ''));
+        if (!options.callback) {
+            assert.equal(requests.length, 0);
+            await page.click('#begin');
+        }
+        await page.waitForSelector('iframe', {visible:true});
+        assert.equal(page.url(), origin + entry);
+        if (options.late && !pending) await page.waitForRequest(req => req.url().endsWith('/workspace/access'));
+        if (options.end) await page.click('#end');
+        await page.waitForSelector('#privacy', {visible:true, timeout:40000});
+        if (options.late) {
+            const done = page.waitForResponse(res => res.url().endsWith('/workspace/access'));
+            await pending.respond({status:403});
+            await done;
+        }
+        await page.waitForNetworkIdle({idleTime:250});
+        const ui = await page.evaluate(() => ({
+            title:document.querySelector('h1').textContent,
+            message:document.querySelector('#notice').textContent,
+            stop:!document.querySelector('iframe') && document.querySelector('nav').hidden &&
+                document.querySelector('#login').hidden && !document.querySelector('#begin').disabled,
+            focus:document.activeElement.tagName,
+            fits:document.documentElement.scrollWidth <= innerWidth
+        }));
+        assert.equal(ui.title, title, name);
+        assert.match(ui.message, message);
+        assert.ok(ui.stop && ui.fits, name);
+        assert.equal(ui.focus, 'H1');
+        assert.equal(requests.filter(([r]) => r === '/open/begin').length, 1);
+        if (options.direct) assert.ok(requests.every(([r]) => r.startsWith('/open/')));
+        if (options.access || options.offline || options.late) {
+            assert.ok(requests.some(([r]) => r === '/workspace/access'));
+            assert.ok(!requests.some(([r]) => r === '/open/status'));
+        }
+        if (options.end) assert.deepEqual(requests.at(-1), ['/open/end', 'local']);
+        if (process.env.LAUNCHER_SCREENSHOTS) {
+            await page.screenshot({path:path.join(process.env.LAUNCHER_SCREENSHOTS, name + '.png')});
+        }
+        if (options.reopen) {
+            await page.click('#begin');
+            await page.waitForSelector('iframe', {visible:true});
+            assert.deepEqual(requests.filter(([r]) => r === '/open/begin'),
+                [['/open/begin', ''], ['/open/begin', '']]);
+            assert.equal(await page.$eval('#privacy', el => el.hidden), true);
+        }
+        assert.deepEqual(errors, []);
+        console.log('PASS', name);
+    } finally {
+        await context.close();
+    }
+}
+
+(async () => {
+    const browser = await puppeteer.launch({executablePath:process.env.CHROME_BIN, headless:true});
+    try {
+        const ended = 'Your session has ended', lost = 'Connection interrupted';
+        const cases = [
+            ['goodbye', {end:204, reopen:true}, 'Your desktop is closed', /Thanks/],
+            ['unconfirmed', {end:503}, 'Desktop disconnected', /couldn’t confirm/],
+            ['timeout', {seconds:2}, 'Your session timed out', /time limit/],
+            ['approval-expired', {callback:true, access:403, phone:true}, ended, /verify your access/],
+            ['access-expired', {status:403, direct:true}, ended, /verify your access/],
+            ['guest-ended', {status:410}, ended, /no longer active/],
+            ['already-ended', {end:410}, ended, /no longer active/],
+            ['service-down', {access:503}, lost, /network and VPN/],
+            ['offline', {offline:true}, lost, /network and VPN/],
+            ['late-denial', {end:204, late:true}, 'Your desktop is closed', /Thanks/],
+            ['no-stream', {silent:true}, lost, /network and VPN/],
+        ];
+        const results = await Promise.allSettled(cases.map(args => test(browser, ...args)));
+        for (const [i, result] of results.entries()) {
+            if (result.status === 'rejected') {
+                console.error(cases[i][0], result.reason);
+                process.exitCode = 1;
+            }
+        }
+    } finally {
+        await browser.close();
+    }
+})().catch(error => { console.error(error); process.exitCode = 1; });

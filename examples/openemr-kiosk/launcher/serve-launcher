@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 [[ $DOD_MEDIA == browser && $DOD_INTERFACE != lo ]] || exit 1
-bind=$(./endpoint.py)
+bind=$(./endpoint.py --wait)
 if [[ -n ${DOD_EXPECTED_PEER:-} && "$bind" != "$DOD_EXPECTED_PEER" ]]; then
     echo "Assigned NetBird address changed" >&2
     exit 1

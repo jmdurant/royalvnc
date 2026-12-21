@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# Local CGI requests. Only --live-google and --assigned contact Google.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+module="$here/../oe-module-workspace-sso"
+for tool in php php-cgi composer openssl python3 mariadb mariadbd mariadb-install-db mariadb-admin; do
+    command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
+done
+if [ "$(id -u)" = 0 ]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
+live=0
+if [ "${1:-}" = --live-google ]; then
+    live=1
+    shift
+fi
+flutter=0
+assigned=0
+if [ "${1:-}" = --assigned ]; then
+    live=1
+    assigned=1
+    case "${DOD_LAB_DESK:-01}" in
+        01|02) ;;
+        *) echo 'Expected DOD_LAB_DESK=01 or 02' >&2; exit 2 ;;
+    esac
+fi
+if [ "${1:-}" = --flutter-guest ] || [ "$assigned" = 1 ]; then
+    flutter=1
+    shift
+    [ "$#" -ge 3 ] || { echo 'Expected --flutter-guest ARCHIVE MANIFEST MODULES...' >&2; exit 2; }
+elif [ "$live" = 1 ] && [ "$#" -ne 1 ]; then
+    echo 'Expected --live-google ARCHIVE' >&2
+    exit 2
+fi
+archive=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+test "$(shasum -a 256 "$archive" | cut -d ' ' -f 1)" = f457bb9538271138d571a94a8dde565b2b8475eac64a5fd5fe0cfe5d51e65f61
+shift
+manifest=""
+if [ "$#" -gt 0 ]; then
+    manifest=$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")
+    shift
+fi
+modules=()
+for source in "$@"; do
+    modules+=("$(cd "$source" && pwd -P)")
+done
+
+lab_path=$(mktemp -d /tmp/dod-sso.XXXXXXXX)
+cd "$lab_path"
+export LAB=$(pwd -P)
+socket="$LAB/mysql.sock"
+db() { mariadb --no-defaults --protocol=socket --socket="$socket" workslab "$@"; }
+lab_php() {
+    php -d "mysqli.default_socket=$socket" -d "pdo_mysql.default_socket=$socket" -d "session.save_path=$LAB" "$@"
+}
+cleanup() {
+    if [ "$?" -ne 0 ]; then echo "Lab failed during $phase" >&2; fi
+    if [ -n "${db_pid:-}" ]; then
+        kill -TERM "$db_pid" 2>/dev/null || true
+        wait "$db_pid" || true
+    fi
+    cd /
+    rm -rf -- "$lab_path"
+}
+phase=setup
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+mkdir openemr
+tar -xzf "$archive" -C openemr --strip-components 1
+(cd openemr && composer install --no-dev --no-plugins --no-scripts --no-interaction --prefer-dist --no-progress --quiet)
+base=$(cd "$(dirname "$(command -v mariadbd)")/.." && pwd -P)
+mariadb-install-db --no-defaults --basedir="$base" --datadir="$LAB/data" \
+    --auth-root-authentication-method=socket --skip-test-db >init.log 2>&1
+mariadbd --no-defaults --basedir="$base" --datadir="$LAB/data" --skip-networking \
+    --socket="$socket" --pid-file="$LAB/db.pid" --tmpdir="$LAB" --secure-file-priv="$LAB" --log-error="$LAB/db.log" &
+db_pid=$!
+for i in {1..80}; do
+    if mariadb --no-defaults --protocol=socket --socket="$socket" -e "SELECT 1" >/dev/null 2>&1; then break; fi
+    sleep .25
+done
+phase=install
+test -S "$socket"
+test "$(lab_php -r 'echo ini_get("mysqli.default_socket");')" = "$socket"
+export OPENEMR_ENABLE_INSTALLER_AUTO=1
+(cd openemr && lab_php -d memory_limit=768M contrib/util/installScripts/InstallerAuto.php \
+    "root=$(id -un)" "pass=$(openssl rand -hex 24)" "iuserpass=$(openssl rand -hex 24)" \
+    login=workslab dbname=workslab iuser=labclinician >../install.log 2>&1)
+unset OPENEMR_ENABLE_INSTALLER_AUTO
+test "$(db -N -e 'select username from users where id=1')" = labclinician
+touch isolated-lab
+if [ "$assigned" = 1 ]; then
+    printf '%s\n' "${DOD_LAB_DESK:-01}" >assigned-desktop
+fi
+cp "$here/seed.php" "$here/transport.php" .
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem 2>/dev/null
+db <<'SQL'
+UPDATE globals SET gl_value=1 WHERE gl_name IN ('rest_api','rest_fhir_api','rest_portal_api','google_signin_enabled');
+UPDATE globals SET gl_value=0 WHERE gl_name='oauth_ehr_launch_authorization_flow_skip';
+UPDATE globals SET gl_value=1 WHERE gl_name='api_log_option';
+UPDATE globals SET gl_value='https://clinic.invalid' WHERE gl_name='site_addr_oath';
+UPDATE globals SET gl_value='123456789-main.apps.googleusercontent.com' WHERE gl_name='google_signin_client_id';
+UPDATE users SET google_signin_email='demo@alias.invalid' WHERE id=1;
+INSERT INTO globals(gl_name,gl_value) VALUES ('gv_api_base','https://voice.invalid'),('doximity_api_base','https://dox.invalid');
+SQL
+export DOXIMITY_API_TOKEN=lab-inert GV_API_TOKEN=lab-inert
+echo 'openid api:oemr user/Patient.read' >scopes
+if [ -n "$manifest" ]; then
+    if [ "$flutter" = 0 ]; then touch mounted; fi
+    python3 - "$manifest" <<'PY'
+import json, sys
+from pathlib import Path
+p = json.loads(Path(sys.argv[1]).read_text())['provider']
+assert p['role'] == 'user'
+Path('scopes').write_text(' '.join(x for x in p['scopes'] if x != 'offline_access'))
+PY
+fi
+
+phase=modules
+dest=openemr/interface/modules/custom_modules
+pilot=oe-module-workspace-sso
+cp -R "$module" "$dest/$pilot"
+module_action() {
+    (cd openemr && lab_php bin/console openemr:zfc-module --site=default --modname="$pilot" --modaction="$1") >>modules.log 2>&1
+}
+module_action discover
+module_action install
+module_action enable
+test "$(db -N -e "SELECT COUNT(*) FROM modules WHERE mod_directory='$pilot' AND mod_active=1 AND sql_run=1")" = 1
+echo 'PASS native module discovery, installation and activation'
+
+# Only copy reviewed code and templates from optional module directories.
+for ((index = 0; index < $#; index++)); do
+    source=${modules[index]}
+    name=$(basename "$source")
+    if [ "$name" = telehealth-module ]; then name=oe-module-telehealth; fi
+    [[ "$name" =~ ^oe-module-[a-z0-9-]+$ ]]
+    mkdir "$dest/$name"
+    for part in openemr.bootstrap.php src templates config; do
+        if [ -e "$source/$part" ]; then cp -R "$source/$part" "$dest/$name/"; fi
+    done
+    if [ "$name" = oe-module-patient-mfa ]; then
+        for sql in "$source"/table.sql "$source"/sql/*.sql; do db <"$sql"; done
+    fi
+    db -e "INSERT INTO modules(mod_name,mod_directory,mod_parent,mod_type,mod_active,mod_ui_name,mod_relative_link,mod_description,mod_nick_name,directory,date,sql_version,acl_version) VALUES ('$name','$name','','',1,'lab','','','','',NOW(),'','')"
+done
+if [ "$live" = 0 ]; then
+# Substitute only the Google HTTP transport in the disposable module bootstrap.
+python3 - "$dest/oe-module-workspace-sso/openemr.bootstrap.php" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1])
+s=p.read_text()
+assert s.count('new Bootstrap()') == 1
+p.write_text(s.replace('new Bootstrap()', 'new Bootstrap(require dirname(__DIR__, 5) . "/transport.php")'))
+PY
+fi
+if [ "$live" = 1 ] || [ "$flutter" = 1 ]; then
+    phase=loopback
+    if [ "$flutter" = 1 ]; then
+        touch flutter-guest
+    else
+        echo 'openid api:oemr api:fhir user/Patient.read' >scopes
+    fi
+    db <<'SQL'
+UPDATE globals SET gl_value='https://localhost:18449' WHERE gl_name='site_addr_oath';
+UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id
+JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id
+WHERE a.value='labclinician' AND a.section_value='users';
+SQL
+    lab_php seed.php >seed.log 2>&1
+    db -e "DELETE FROM login_mfa_registrations WHERE user_id=1"
+    openssl req -newkey rsa:2048 -nodes -x509 -days 1 -keyout loop.key -out loop.crt \
+        -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' \
+        -addext 'basicConstraints=critical,CA:FALSE' -addext 'extendedKeyUsage=serverAuth' 2>/dev/null
+    openssl x509 -in loop.crt -noout -fingerprint -sha256
+    if [ "$live" = 1 ]; then
+        python3 -B "$here/live-google.py"
+    else
+        python3 -B "$here/check-flutter.py"
+    fi
+    exit 0
+fi
+
+phase=seed
+lab_php seed.php >seed.log 2>&1
+phase=checks
+python3 -B "$here/check.py"
+phase=observer
+python3 -B "$here/check-observer.py"
+phase=disable
+module_action disable
+test "$(db -N -e "SELECT mod_active FROM modules WHERE mod_directory='$pilot'")" = 0
+echo 'PASS native module deactivation'

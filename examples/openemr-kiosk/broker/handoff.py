@@ -106,11 +106,23 @@ class Handoff:
     def callback(desk):
         return f"https://{desk.host}/workspace/callback"
 
+    def matches(self, key, subject):
+        row = self.bindings.get(key)
+        return row is not None and row["google_id"] == subject
+
+    def matches_provider(self, key, env):
+        row = self.bindings.get(key)
+        return (
+            row is not None
+            and env.get("HTTP_X_DOD_SERVER") == self.server
+            and env.get("HTTP_X_DOD_CLIENT") == row["client_id"]
+        )
+
     def handle(self, desk, subject, env):
         key = asset(desk)
-        row = self.bindings.get(key)
-        if not row or row["google_id"] != subject:
+        if not self.matches(key, subject):
             raise ValueError("Unassigned Google identity")
+        row = self.bindings[key]
         path = env["PATH_INFO"]
         with self.lock:
             now = self.clock()
@@ -147,11 +159,7 @@ class Handoff:
                 session = session_id(env)
                 if not current or "session" not in current:
                     return "425 Too Early", b"", []
-                if (
-                    session != current["session"]
-                    or env.get("HTTP_X_DOD_SERVER") != self.server
-                    or env.get("HTTP_X_DOD_CLIENT") != row["client_id"]
-                ):
+                if session != current["session"] or not self.matches_provider(key, env):
                     raise ValueError("Incorrect desktop")
                 # Consume before network I/O. Even a timeout cannot retry this code.
                 del self.pending[key]

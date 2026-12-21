@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from launcher.access_check import provider_identity
 
 stage = runpy.run_path(str(Path(__file__).resolve().parents[1] / "stage-provider-web"))["stage"]
 
@@ -18,11 +19,11 @@ class ProviderOutput(unittest.TestCase):
         self.package = "example.provider"
         self.server = "https://clinic.invalid/openemr"
         self.client = "provider-web"
-        self.settings = dict(
-            IS_PATIENT_APP=False, PACKAGE_NAME=self.package, OPENEMR_URL=self.server,
-            OAUTH_CLIENT_ID=self.client, OAUTH_CLIENT_SECRET="", ALLOW_URL_MODIFICATION=False,
-            ALLOW_GOOGLE_SIGNIN=True, WEB_BASE_PATH="/team/staff/",
-        )
+        self.settings = {
+            "IS_PATIENT_APP": False, "PACKAGE_NAME": self.package, "OPENEMR_URL": self.server,
+            "OAUTH_CLIENT_ID": self.client, "OAUTH_CLIENT_SECRET": "", "ALLOW_URL_MODIFICATION": False,
+            "ALLOW_GOOGLE_SIGNIN": True, "WEB_BASE_PATH": "/team/staff/",
+        }
         for name in ("oauth-callback.html", "flutter_bootstrap.js", "main.dart.js",
                      "main.dart.wasm", "canvaskit/skwasm.wasm", "canvaskit/chromium/canvaskit.wasm"):
             file = self.source / name
@@ -53,16 +54,36 @@ class ProviderOutput(unittest.TestCase):
         self.assertIn("script-src 'self'", (folder / "index.html").read_text())
         self.assertEqual((self.source / "index.html").read_text(), html)
 
+    def test_launcher_reads_the_staged_registration_at_the_selected_mount(self):
+        self.settings["ENABLE_FIREBASE"] = False
+        (self.source / "assets/assets/config.json").write_text(json.dumps(self.settings))
+        (self.source / "index.html").write_text('<head><base href="/team/staff/"></head>')
+        url = stage(self.source, self.output, self.package, self.server, self.client, handoff=True)
+        self.assertEqual(provider_identity(url, self.output), (self.server, self.client))
+        for path in ("../", "/team/staff/", "?debug=1"):
+            with self.assertRaises(ValueError):
+                provider_identity(url + path, self.output)
+        config = self.output / "team/staff/assets/assets/config.json"
+        for change in (
+            {"ALLOW_URL_MODIFICATION": True},
+            {"WEB_BASE_PATH": "/staff/"},
+            {"OAUTH_CLIENT_SECRET": "forbidden"},
+            {"OAUTH_CLIENT_ID": "wrong\nclient"},
+        ):
+            config.write_text(json.dumps(self.settings | change))
+            with self.assertRaises(ValueError):
+                provider_identity(url, self.output)
+
     def test_root_mount(self):
         self.assertEqual(self.run_stage("/", WEB_BASE_PATH="/"), "http://127.0.0.1:8765/")
         self.assertTrue((self.output / "index.html").is_file())
 
     def test_rejects_another_build_or_unsafe_path(self):
-        for key, value in dict(
-            IS_PATIENT_APP=True, PACKAGE_NAME="other.provider", ALLOW_URL_MODIFICATION=True,
-            OPENEMR_URL="https://other.invalid", OAUTH_CLIENT_ID="native", OAUTH_CLIENT_SECRET="unexpected",
-            ALLOW_GOOGLE_SIGNIN=False, WEB_BASE_PATH="/another/",
-        ).items():
+        for key, value in {
+            "IS_PATIENT_APP": True, "PACKAGE_NAME": "other.provider", "ALLOW_URL_MODIFICATION": True,
+            "OPENEMR_URL": "https://other.invalid", "OAUTH_CLIENT_ID": "native", "OAUTH_CLIENT_SECRET": "unexpected",
+            "ALLOW_GOOGLE_SIGNIN": False, "WEB_BASE_PATH": "/another/",
+        }.items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 self.run_stage(**{key: value})
         for path in ("/../", "/%2e%2e/", "//", "/staff", "/?a/"):

@@ -108,7 +108,13 @@ if [[ $DOD_MEDIA != 0 ]]; then
     export LD_PRELOAD="$interposer"
 fi
 
-chromium --ozone-platform=x11 --kiosk --window-size=1280,720 --window-position=0,0 \
+# The assigned ARM test desktop uses Xvfb with no graphics device. Avoid
+# probing hardware acceleration on every disposable browser profile.
+display_options=()
+if [[ ${DOD_HANDOFF:-0} == 1 && ! -d /dev/dri ]]; then
+    display_options+=(--disable-gpu)
+fi
+chromium "${display_options[@]}" --ozone-platform=x11 --kiosk --window-size=1280,720 --window-position=0,0 \
     --no-first-run --no-default-browser-check --disable-background-networking \
     --disable-sync --disable-extensions --disable-dev-shm-usage \
     --user-data-dir="$HOME/profile" "$DOD_URL" &

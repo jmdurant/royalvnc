@@ -2,13 +2,38 @@
 
 import http.client
 import ipaddress
+import json
 import re
 import ssl
 from pathlib import Path
 
 
+def provider_identity(url, root=Path("/srv/dod-web")):
+    """Read only the public registration from the staged Customizer release."""
+    base = "http://127.0.0.1:8765"
+    mount = url.removeprefix(base)
+    if not url.startswith(base) or not re.fullmatch(r"/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*", mount):
+        raise ValueError("Expected a local provider mount")
+    folder = root / mount[1:]
+    config = json.loads((folder / "assets/assets/config.json").read_bytes())
+    server, client = config["OPENEMR_URL"], config["OAUTH_CLIENT_ID"]
+    if (
+        (folder / ".dod-handoff").read_text() != "provider-v1\n"
+        or config.get("WEB_BASE_PATH") != mount
+        or config.get("IS_PATIENT_APP") is not False
+        or config.get("ALLOW_URL_MODIFICATION") is not False
+        or config.get("ALLOW_GOOGLE_SIGNIN") is not True
+        or config.get("ENABLE_FIREBASE") is not False
+        or config.get("OAUTH_CLIENT_SECRET") != ""
+        or not all(isinstance(v, str) and re.fullmatch(r"[!-~]{1,1024}", v) for v in (server, client))
+        or not server.startswith("https://")
+    ):
+        raise ValueError("Invalid desktop sign-in configuration")
+    return server, client
+
+
 class AccessCheck:
-    def __init__(self, manager, key, ca):
+    def __init__(self, manager, key, ca, provider=None):
         address = ipaddress.IPv4Address(manager)
         if address not in ipaddress.IPv4Network("100.64.0.0/10"):
             raise ValueError("Expected the management peer's VPN address")
@@ -16,9 +41,12 @@ class AccessCheck:
             raise ValueError("Invalid desktop assignment")
         self.manager = str(address)
         self.key = key
+        self.provider = provider
         self.context = ssl.create_default_context(cafile=str(ca))
 
     def claim(self, session, server, client_id):
+        if self.provider and self.provider != (server, client_id):
+            return 403, b""
         connection = http.client.HTTPSConnection(
             self.manager, 8445, context=self.context, timeout=7
         )
@@ -39,24 +67,30 @@ class AccessCheck:
             connection.close()
 
     def __call__(self):
+        headers = {"X-DOD-Asset": self.key}
+        if self.provider:
+            headers["X-DOD-Server"], headers["X-DOD-Client"] = self.provider
         connection = http.client.HTTPSConnection(
             self.manager, 8445, context=self.context, timeout=2
         )
         try:
-            connection.request(
-                "POST", "/guest-access", body=b"", headers={"X-DOD-Asset": self.key}
-            )
-            return connection.getresponse().status == 204
+            connection.request("POST", "/guest-access", body=b"", headers=headers)
+            response = connection.getresponse()
+            if response.status != 204:
+                return False
+            # An older broker might ignore these headers. Require confirmation.
+            return not self.provider or response.getheader("X-DOD-Signin") == "1"
         except (OSError, http.client.HTTPException):
             return False
         finally:
             connection.close()
 
 
-def configured(credentials):
+def configured(credentials, *, provider_url=None):
     folder = Path(credentials)
     return AccessCheck(
         (folder / "manager").read_text().strip(),
         (folder / "asset").read_text().strip(),
         folder / "manager-ca.pem",
+        provider_identity(provider_url) if provider_url is not None else None,
     )

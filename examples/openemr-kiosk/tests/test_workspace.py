@@ -193,9 +193,9 @@ class WorkspaceTests(unittest.TestCase):
         state["status"] = "running"
         self.assertEqual(request(self.app, LOCAL, "/ready")[0], 204)
         address["ip-address"] = CLOUD.peer
-        with self.assertRaises(RuntimeError):
-            self.app.ready(LOCAL, False)
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(request(self.app, LOCAL, "/ready")[0], 503)
         config["smbios1"] = "uuid=00000000-0000-0000-0000-000000000001"
-        with self.assertRaises(RuntimeError):
-            self.app.ready(LOCAL, True)
+        with self.assertLogs(level="ERROR"):
+            self.assertEqual(request(self.app, LOCAL)[0], 503)
         self.assertEqual(api.submit.call_count, 1)

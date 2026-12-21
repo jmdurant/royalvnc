@@ -112,6 +112,29 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(request(self.app, LOCAL, route)[0], 403)
         self.provider.ready.assert_not_called()
 
+    def test_enforcement_change_requires_a_fresh_read_before_wake_or_renewal(self):
+        # A recent Google sign-in can succeed while this separate rule fails.
+        self.google["isEnforcedIn2Sv"] = False
+        self.assertTrue(self.google["isEnrolledIn2Sv"])
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        self.assertEqual(self.guest(), 403)
+        for path in ("/wake", "/ready", "/access"):
+            self.assertEqual(request(self.app, LOCAL, path)[0], 403)
+        self.google["isEnforcedIn2Sv"] = True
+        self.assertEqual(request(self.app, LOCAL, "/wake")[0], 403)
+        self.provider.ready.assert_not_called()
+        refresh.publish(policy.SNAPSHOT, self.clock(), self.evaluate())
+        self.provider.ready.return_value = False
+        self.assertEqual(request(self.app, LOCAL, "/wake")[0], 202)
+        self.provider.ready.assert_called_once_with(LOCAL, True)
+        self.assertEqual(self.guest(), 204)
+        self.google["isEnforcedIn2Sv"] = False
+        refresh.publish(policy.SNAPSHOT, self.clock(), self.evaluate())
+        self.assertEqual(self.guest(), 403)
+        self.assertEqual(request(self.app, LOCAL, "/access")[0], 403)
+        self.assertEqual(request(self.app, LOCAL, "/wake")[0], 403)
+        self.provider.ready.assert_called_once_with(LOCAL, True)
+
     def test_google_identity_and_mfa_must_be_explicit(self):
         for key, bad in [
             ("suspended", True),
@@ -264,6 +287,29 @@ class AccessTests(unittest.TestCase):
             )
             client.request.side_effect = ssl.SSLError()
             self.assertFalse(check())
+
+    def test_sso_guest_needs_confirmation_from_an_sso_broker(self):
+        server, client = "https://clinic.invalid", "provider"
+        refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+        self.assertEqual(self.guest(HTTP_X_DOD_SERVER=server, HTTP_X_DOD_CLIENT=client), 403)
+        with (
+            patch("launcher.access_check.ssl.create_default_context"),
+            patch("http.client.HTTPSConnection") as connection,
+        ):
+            check = AccessCheck(PROXY, self.key, "ca.pem", (server, client))
+            self.assertEqual(check.claim("visit", server, "another"), (403, b""))
+            connection.assert_not_called()
+            reply = connection.return_value.getresponse.return_value
+            reply.status = 204
+            reply.getheader.return_value = None
+            self.assertFalse(check())
+            reply.getheader.return_value = "1"
+            self.assertTrue(check())
+            reply.getheader.assert_called_with("X-DOD-Signin")
+            connection.return_value.request.assert_called_with(
+                "POST", "/guest-access", body=b"",
+                headers={"X-DOD-Asset": self.key, "X-DOD-Server": server, "X-DOD-Client": client},
+            )
 
     def test_failed_refresh_removes_previous_approval_and_redacts_error(self):
         refresh.publish(policy.SNAPSHOT, 100, self.evaluate())

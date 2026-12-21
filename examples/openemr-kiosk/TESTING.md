@@ -1,6 +1,24 @@
 # OpenEMR workspace test record
 
-**2026-12-20 · Synthetic lab only.** The [managed session checks](#managed-session-checks-on-2026-12-20) exercised an advertised VPN route, protected capture permissions, normal hang-up and forced disconnect. Three earlier [protected visits through Selkies and Tailscale](#vpn-workspace-calls-on-2026-12-20) used temporary guest routing. Separate tests covered assigned desktop launch, resume, profile cleanup and four concurrent guests. No employee or real patient signed in.
+**2026-12-21 · [Desk 02 guest and synthetic clinician](#desk-02-guest-and-synthetic-clinician).** The dedicated VM and broker verified the tester against Google Directory. The guest correctly lost access when checks stopped. The [Desk 01 dashboard and audited search](#assigned-desktop-with-a-recurring-directory-check) remain the evidence for the full browser workflow. Neither a second dashboard login nor cross-desktop isolation was demonstrated in the Desk 02 run.
+
+**2026-12-21 · [Desk 02 approved in NetBird](netbird/README.md#check-a-second-tester).** After explicit approval, the pilot controller created an empty Desk 02 group and approved the existing pending tester. Live API readback confirmed the tester had the regular user role and exactly `DOD users` and `DOD desk 02`. The Desk 01 provider, blocked control account, recovery owner and network policies were unchanged. One pending user remained. The controller had no peers, setup keys, services, proxy clusters, active proxy tokens or routed networks at the time of approval.
+
+**2026-12-21 · [Second tester enrollment](netbird/README.md#check-a-second-tester).** Google Admin showed the dedicated user active without admin privileges, with two-step verification on and enforced. Chrome reused a signed-in Google session. The pilot connector received basic profile consent for the tester. NetBird displayed **Waiting for Approval**. After NetBird logout, the live read-only check found one Desk 01 provider, two blocked regular users without groups and the recovery owner. No peers, setup keys, services, proxy clusters or active proxy tokens were present. The local suite passed 119 tests, including separate Desk 02 membership checks with test data. A fresh Google challenge, separate desktop and second clinical login were outside this check.
+
+**2026-12-21 · [Saved baseline and next pilot](PILOT-PLAN.md).** Verified a private copy of the guest template, web release, stock clinic source, module inputs and test harness outside the build directory. The first replay omitted two empty template directories. On-demand care failed to register a scope and OpenEMR refused authorization. Restoring the hidden placeholders in on-demand care and provider sync fixed the replay. The empty clinic passed both 133-scope broker exchanges, clinician search, administrator denial, audit, observer and module deactivation using the local Google transport. No scope or access policy changed.
+
+**Viewer checks.** All 118 kiosk tests and 11 headless Chrome cases passed locally. The browser loaded the current launcher with intercepted HTTP responses and a test frame. Checks covered the bookmark approval return, a 403 during renewal, a direct guest denial, confirmed and unconfirmed closure, 410, the runtime limit, a lost stream, service and network failures, a late denial after closing and a clean reopen. The 320-pixel viewport check used desktop Chrome. Live sign-in, a physical phone, the real Selkies stream and guest shutdown with this new page remain for the [next run](PILOT-PLAN.md#check-what-the-employee-sees).
+
+**2026-12-21 · [Live employee bookmark](#assigned-desktop-with-a-recurring-directory-check).** NetBird accepted the Google login. The live Directory check authorized one assigned clone and the restricted Proxmox token started it. The launcher was ready after 21 seconds. After a timeout fix the warm VM completed Google MFA, native consent, one broker exchange and a confirmed Flutter provider dashboard login and one audited empty search. Expiring the approval closed the session. The successful dashboard and the cold boot were two separate runs.
+
+**2026-12-21 · [Google Directory provider check](#google-directory-provider-check).** After the administrator's change, Google reported both enrollment and enforcement on. The NetBird Desk 01 assignment check also passed. These two initial checks ran separately. The later assigned run used both checks together.
+
+**2026-12-21 · [Assigned VM cold boot and bookmark](#assigned-vm-cold-boot-and-bookmark).** The signed-out bookmark required NetBird sign-in. Two operator-started boots after the fix reached the assigned VPN address in 19.4 and 17.3 seconds with no launcher restarts. The broker denied the guest without a Directory decision.
+
+**2026-12-21 · [Live Google sign-in to Flutter over NetBird](#live-google-sign-in-to-flutter-over-netbird).** The provider app completed an audited search in an empty clinic. That test used the isolated guest driver. The assigned desktop run below tracks the real broker and viewer separately.
+
+**2026-12-20 · Synthetic desktop and media labs.** The [managed session checks](#managed-session-checks-on-2026-12-20) exercised an advertised VPN route, protected capture permissions, normal hang-up and forced disconnect. Three earlier [protected visits through Selkies and Tailscale](#vpn-workspace-calls-on-2026-12-20) used temporary guest routing. Separate tests covered assigned desktop launch, resume, profile cleanup and four concurrent guests. These desktop and media tests used synthetic identities. The [Google claim check](#alienware-google-claim-observation) used a real Workspace browser session without signing in to an OpenEMR staff account.
 
 ## Source revisions
 
@@ -20,6 +38,8 @@ These commits live in separate repositories. Check each revision locally with `g
 | WireGuard and TigerVNC | Keyboard and pointer worked over a same-VM tunnel. NetBird's dashboard viewer rejected the configured VNC security subtype. The browser path uses the NetBird proxy and Selkies. | [VNC](README.md#what-worked-in-the-lab) · [Browser](browser.md#repeat-in-an-isolated-lab) |
 | Proxmox and NetBird | Two separate Arm64 clones and a restore worked. One local SSO identity woke an assigned VM. Three overlapping requests made one start task. An early blank page needed refresh. Two later cold launches showed login in about 68 and 61 seconds. | [Clone](proxmox/README.md#what-ran) · [Wake and reconnect](proxmox/workspace.md#test-and-operate) |
 | Session isolation | Four separate viewer sessions retained distinct typed test names. Ending one left the others intact. Wrong identities returned 403 and stale requests 410. Profiles and grants cleared. This used fixture identities and stopped before login. | [Four desktops](tests/media/README.md#independent-flutter-login-check) · [Launcher checks](launcher/README.md#live-checks) |
+| Google MFA on Alienware | The linked provider's first check and silent repeat both lacked MFA before two-step verification. After the change, both confirmed recent MFA. A silent check over five minutes later classified it as stale. The observer created no staff session or desktop grant. | [Live checks](#alienware-google-claim-observation) · [Repeat procedure](sso/oe-module-workspace-sso/README.md#check-claim-delivery-without-staff-access) |
+| Live Google sign-in to disposable OpenEMR | A fresh Google MFA event passed the silent callback. After consent, the broker redeemed one code and the clinician searched an empty FHIR patient list. Anonymous access failed. | [Results and repeat procedure](#live-google-code-exchange) |
 | Power and broker | A shortened 60-second idle test shut down an unused guest after the session and admin login ended. Launch was blocked during shutdown. Idle power-off defaults to disabled. EC2 checks used SDK stubs. | [Idle shutdown](launcher/README.md#optional-idle-shutdown) · [EC2](ec2/README.md#start-without-aws) |
 | Flutter startup | [65 early](proxmox/flutter-a32344e7.csv) and [35 later](proxmox/flutter-99f55616.csv) completed launches, plus one nested-VM timeout. In a [12-launch repeat](proxmox/repeat-99f55616.csv) on M4 Chrome 159, median navigation to first frame was 197 ms on skwasm and 512.5 ms on JS. Direct Debian Xvfb selected JS and measured 1,035 ms in the earlier comparison. | [Build, timing and host effects](proxmox/startup.md#records-and-repeat-procedure) |
 | Synthetic media | In [20 short windows](tests/media/arm64-20261220.csv) across two and four VMs, zero transform errors, 480/480 incoming tones and 1,920/1,940 playback windows. With four moving 720p sources the kiosk service averaged 0.358 cores per guest and peaked at 396 MiB sampled. These omit viewer CPU and use loopback traffic. | [Media setup](tests/media/README.md#reproduce-the-standalone-probe) · [Measurement scope](tests/media/README.md#concurrent-sessions-on-arm64) |
@@ -136,7 +156,7 @@ A proxy rerun after provider setup timed out during Docker startup. The original
 
 The Mac reached the issuer through a loopback SSH forward with TLS validated against the pilot certificate. Chrome used an approved exception for that self-signed localhost certificate. A Workspace user completed Google's callback and reached **Waiting for Approval**. The server recorded a regular user pending approval, with no automatic groups or enrolled peers. We signed out of NetBird and closed the tunnel. The account had two-step verification enabled. Google reused an existing session, so we saw no fresh MFA prompt.
 
-These services used synthetic targets without a live desktop backend. A fresh MFA challenge, post-approval access, assignment checks through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
+These services used synthetic targets without a live desktop backend. The [later provider check](#linked-provider-and-desk-01) tested Google sign-in and account approval separately. Assignment enforcement through this proxy, mobile enrollment and an authenticated end-to-end visit remain unverified.
 
 ## Provider web path check on 2026-12-20
 
@@ -164,10 +184,283 @@ Run the kiosk checks here, and follow the [OpenEMR test steps](sso/README.md#pre
 ```sh
 uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests \
   python -B -m unittest discover -s tests
+node tests/launcher-sessions.cjs
 node tests/desktop-login.cjs /tmp/dod-web/staff "$project/assets/config/oauth-client-profiles.json"
 ```
 
-**Still open.** No changes were installed on the live demo, NetBird, Google Workspace or the saved VM image. The pilot Google primary email differs from the OpenEMR staff link. Verify that the identities belong to the same synthetic employee or provision a matching test pair. Confirm Google consent in the same browser, real OpenEMR MFA and consent, a provider API read, audit attribution, offboarding, token revocation, media and actual mobile connections.
+**At the component test stage** the live demo, NetBird, Google Workspace and saved VM image were unchanged. The later [observation](#alienware-google-claim-observation) used the demo. The pilot Google primary email differs from the OpenEMR staff link. Verify that the identities belong to the same synthetic employee or provision a matching test pair. Confirm Google consent in the same browser, real OpenEMR MFA and consent, a provider API read, audit attribution, offboarding, token revocation, media and actual mobile connections.
+
+## Stock OpenEMR module lab
+
+**2026-12-20, synthetic local integration.** Both fresh installations of stock OpenEMR `v8_6_0` passed with PHP 8.5.11 and MariaDB 11.4.13 on macOS. The native module manager discovered, installed, enabled and disabled the [workspace module](sso/oe-module-workspace-sso/README.md). No core patch was applied.
+
+| Setup | Result |
+| --- | --- |
+| OpenEMR at the web root | The existing broker accepted the three-scope grant. The callback fragment measured 1,057 bytes. |
+| OpenEMR under `/openemr` with the Flutter provider manifest | OpenEMR granted all 133 requested scopes after excluding `offline_access`. The fragment measured 8,101 bytes. With the installer role, the guest token read the matching synthetic Practitioner. An anonymous read failed. OpenEMR logged the expected staff ID and OAuth client ID. |
+| Same 133 scopes, Clinicians group only | After changing the fixture role and signing in again, the new token could search the empty patient database. The administrative Practitioner read returned 403. OpenEMR attributed the allowed read to the same staff ID and client. |
+| Both | The configured MFA check and native consent screen preceded the code exchange. The guest received a 3,600-second access token without ID or refresh tokens. A second guest redemption and reuse of the code failed. Cancelling consent produced no grant. Neither the pending browser session nor the code cache retained a reusable module login. |
+| Refusals and regression | Wrong signing key, subject, email, domain, audience, nonce, state, expiration, CSRF, missing or changed enrollment, wrong TOTP, locked or inactive staff, disabled client, altered scope or redirect, and premature consent failed. A normal client reached the password screen. With the pilot switch off the workspace route returned 404. All 93 kiosk tests and 44 separate fallback patch checks passed. |
+
+### Conditional Google MFA
+
+The [per-client MFA policy](sso/oe-module-workspace-sso/README.md#google-mfa-policy) passed on both fresh installs. In the three-scope run and the 133-scope Clinicians run, a signed synthetic Google token with `amr` containing `mfa` and a recent `auth_time` led directly to consent. The 133-scope administrator run omitted the two optional claims and completed the local OpenEMR TOTP challenge before exchange.
+
+- The default mode did not request optional claims. Observation requested both, recorded the decision and still required TOTP. A configuration change during consent invalidated the attempt.
+- An absent, malformed, future or stale MFA signal required TOTP. A wrong identity, invalid signature, wrong state, wrong nonce, replay or disabled staff account stopped the request. The accepted Google path left the existing local failure count intact.
+- The harness advanced OpenEMR's clock in isolated CGI requests. Expiry at the five-minute cutoff, either before displaying consent or when approving, returned the user to the local challenge. An earlier ID token expiry had the same effect. The expired form could not issue a grant. Cancellation at the cutoff returned `access_denied`.
+
+**2026-12-20, Google configuration.** The Alienware demo's full `google_signin_client_id` matched both Flutter Build Customizer defaults and the **Developmental On Demand Auth** web client in Google Cloud project `openemr-463113`. We enabled **Session age claims** and **Authentication strength claims** in that project. Google confirmed the save and a fresh console tab showed both switches on. The internal audience, NetBird project and OpenEMR authentication policy were unchanged.
+
+### Alienware Google claim observation
+
+**2026-12-20, real Google Workspace session.** Installed and enabled the module with OpenEMR's native module manager on the local Alienware demo (8.6.0, PHP 8.5.13). The eight runtime files matched the Mac source checksums. Discovery also registered two hidden staging directories as disabled entries. We removed those new registrations and matching ACL section rows in a transaction and kept the directories intact. The final count was 41 modules and 41 sections, up from 40 of each. The module lives in the demo's custom module volume. Verify it again after a stack rebuild.
+
+The [CLI observation](sso/oe-module-workspace-sso/README.md#check-claim-delivery-without-staff-access) used a separate Google web client, **DesktopOnDemand OpenEMR observation**, in the confirmed project. Its sole redirect was `http://localhost:18446/workspace-return`. The shared web client's redirects and secrets were unchanged. The first callback exposed Chrome's opaque origin for the Google form POST. We bound the response to a unique start, state, browser cookie and nonce, requiring cross-site document navigation for an opaque origin.
+
+| Check | Observed result |
+| --- | --- |
+| Silent before consent | Google required interaction. |
+| Interactive sign-in | Approved email sharing for Developmental On Demand. OpenEMR's CLI verified the Google signature and received both `amr` and `auth_time`. The methods did not include `mfa`. |
+| Silent repeat in the same profile | Google reused the session without another prompt. Both claims were present again. The policy returned `no MFA confirmation`. |
+| Access boundary | The CLI issued no OpenEMR login or desktop grant. Web pilot mode was off, OAuth discovery returned 200 and the native login page returned 200 directly on the backend. The observer script was blocked over HTTP. The container remained healthy. |
+| Regression | 96 kiosk tests passed. The three-scope and 133-scope labs passed, including signed synthetic observer tests for recent and stale MFA, wrong account, audience and nonce. |
+
+**Fresh browser follow-up.** After a separate Google account sign-in in Incognito, the first silent request returned a Google error before token verification. The original receiver grouped interaction, consent, sign-in and denial errors, so the exact reason is unknown. The window closed before an interactive retry. A read-only check confirmed that the active demo provider's Google sign-in and email fields match one another. The NetBird pilot address did not match any staff username, email, direct email or Google sign-in field. Staff matching occurs outside the observer.
+
+The receiver now distinguishes known Google errors and supports an automatic, browser-bound silent repeat after the first verified response. It waits for a click on the start page before it starts the verifier. All 99 kiosk tests passed, including the start page and rejection of a different browser, a replayed state and an old cookie.
+
+**Linked provider, negative control.** The operator confirmed that Google two-step verification was off for the provider account. Starting at the observer URL in a new Incognito window, the provider completed the interactive Google sign-in. Alienware verified a signed ID token for the expected email. The automatic silent repeat succeeded in the same browser. Both tokens contained `amr` and `auth_time` and both checks reported `no MFA confirmation`. This confirms that the presence of both claims by itself does not qualify a session as MFA. The observer did not sign the provider into OpenEMR or issue desktop access.
+
+**Linked provider, after enabling two-step verification.** One attempt timed out and the old tab showed a refused callback. It produced no MFA decision. We opened a new observer request in the same Incognito session. Alienware verified the Google signatures, expected provider address and both claims on the initial request and the automatic `prompt=none` repeat. Both returned `observed recent MFA`. The second request needed no further interaction. This demonstrates that the module can recognize recent Google MFA from a reused browser session. The observer did not measure the number or type of prompts during the original Google login.
+
+**Live expiry check.** More than five minutes after the two positive results, a new `prompt=none` request in the same Incognito session returned a valid Google signature and both claims. The observer reported `stale evidence`. Silent reuse of the Google session did not restart the five-minute window. This checked the decision after expiry. The exact boundary and the local authenticator prompt were exercised separately in the synthetic module lab.
+
+The observer alone checks Google claims. Use a verified synthetic pair and the [full observation procedure](sso/oe-module-workspace-sso/README.md#verify-with-a-live-google-client) to test staff access.
+
+### Linked provider and desk 01
+
+**2026-12-20, isolated pilot.** The Google address linked to the active demo provider signed in to NetBird in the same browser profile. After consent for name, profile picture and email, the user reached **Waiting for Approval**. We approved only this regular user, assigned exactly `DOD users` and `DOD desk 01` and saw device onboarding. The [read-only assignment check](netbird/README.md) passed. The other account remained blocked and pending with no groups. There were zero enrolled peers, setup keys, proxy services or proxy clusters.
+
+| Component | What ran |
+| --- | --- |
+| OpenEMR 8.6.0 | Registered a **disabled** private authorization-code client using the native registration endpoint. Its only redirect is the lab address `https://desk.workspace-test.invalid/workspace/callback`. The installed validator accepted all 133 provider scopes after dropping `offline_access`. Discovery advertised `user/MedicationDispense.rs` for the requested `user/MedicationDispense.read`. The server retained the registration secret outside Git. |
+| Build Customizer | Built Flutter revision `5ef22a94` with Flutter 3.50.3, the [saved desk profile](sso/README.md#broker-and-guest), strict TLS and the public client ID. Locked the server to `https://openemr.localhost`, enabled Google and disabled Firebase. Staged both renderers under `/staff/` with the handoff marker. |
+| Debian 13 Arm64 test guest | Chromium loaded the Wasm release, skwasm and configuration at `http://127.0.0.1:8765/staff/?workspace=1`. With no active launch grant the launcher returned 204 for preflight and 403 for the single session POST. The request stopped before the broker. No staff session or clinical request was made. The installed guest and saved image were unchanged. |
+
+**Guest API connectivity.** The shared frontend returned 404 to the guest origin's preflight and 204 to the existing portal origin. Its configuration stayed unchanged. We tested the [temporary guest Caddyfile](sso/module-tests/guest-api.Caddyfile) with Caddy 2.6.2 in a disposable guest. The path used a private SSH forward. It did not use NetBird.
+
+To repeat, forward guest loopback port 18447 to the demo frontend's loopback port 443 over authenticated SSH. Supply the verified upstream CA as `practice-ca.crt` and an isolated `openemr.localhost` certificate and key as `local.crt` and `local.key`. Trust the guest CA only in a temporary Chromium profile. Run `caddy run --config guest-api.Caddyfile --adapter caddyfile` from that directory. Forward guest loopback 443 to 18448. From a temporary page on `http://127.0.0.1:8765`, run this check without credentials.
+
+```js
+for (const path of ['/apis/default/fhir/metadata', '/apis/default/api/version']) {
+  const response = await fetch('https://openemr.localhost' + path, {
+    credentials: 'omit', headers: {'Content-Type': 'application/json'}
+  })
+  console.log(response.status)
+}
+```
+
+Chromium received 200 and 401 respectively. Missing or incorrect origins, POST preflight and requests for token and patient paths returned 403 at the guest proxy. The fixture strips authorization and cookies. Never deploy it for authenticated access. Stop the forwards and proxy and remove the temporary profile and certificates after the check.
+
+### Google-only desktop policy
+
+**2026-12-21, stock OpenEMR 8.6.0 lab.** Both the three-scope and 133-scope runs completed a Google-only exchange with zero enrolled local authenticators. The lab used locally signed Google fixtures, OpenEMR's own consent and token handling, and the broker's PKCE exchange. Each grant was redeemable once and returned a 3,600-second access token with no refresh token. The clinician's 133-scope token could search the empty patient database. OpenEMR denied the administrative read and recorded the expected API caller. All 100 kiosk unit tests passed.
+
+- Missing, invalid or stale Google MFA, wrong identity, bad signature and lockout failed. Even an enrolled user had no local challenge available under `google_only`. The other policies continued to require enrollment.
+- A valid Google session stopped working for this request when the policy or window changed. The test advanced the isolated clock to the MFA deadline and the earlier token expiry, both before and after displaying consent. Each approval attempt failed. Cancellation still returned `access_denied`.
+- After a 403 invalidated the pending session, the original test incorrectly expected a second module rejection on a native endpoint. The revised test checks callback replay separately and confirms OpenEMR returns an empty 204 with no redirect for an expired consent resubmission.
+
+**Alienware demo.** Updated the five changed module files after matching the previous deployment. All eight runtime files matched the tested version. A CLI check using the linked provider with no local authenticator passed the Google-only staff checks and failed the `accept_recent` enrollment check as expected. The CLI did not authenticate with Google or create a grant. The container was healthy, the web pilot remained off and the dedicated client remained disabled. The existing account and its MFA settings were unchanged.
+
+**Remaining work for the assigned desktop.** Configure the Google callback for the actual demo hostname and a separate Directory reader. Deploy the broker, assigned guest and NetBird services, and establish an authenticated guest API route. Replace the reserved lab redirect with an approved registration for the actual desktop hostname and rebuild with its client ID. Enable the [Google-only policy](sso/README.md#module-pilot) for the mapped desk, then verify Flutter dashboard access, cross-user denial and revocation.
+
+### Live Google code exchange
+
+**2026-12-21, isolated callback.** Google rejected the local demo's `openemr.localhost` redirect. We registered a separate web client, **DesktopOnDemand OpenEMR pilot**, with only `https://localhost:18449/oauth2/default/workspace-return` in the same project as the ordinary login. The shared and observer registrations stayed unchanged. Both synthetic module profiles passed with the separate desktop audience. The request, token exchange and ID token verification used the dedicated ID. A token for the ordinary login and a client change during consent were refused.
+
+In the first live run Google accepted the code exchange and verified the selected email. The browser session lacked an MFA confirmation. OpenEMR rejected the silent return and issued no grant. This is different from a confirmed MFA event older than five minutes.
+
+**Fresh sign-in passed on 2026-12-21.** In a Chrome Guest session the operator signed in with the expected Workspace account. Google confirmed recent MFA. Stock OpenEMR 8.6.0 with the module accepted a second, silent Google request under the five-minute policy. The disposable clinician had zero local authenticators. The operator approved the native OpenEMR permission screen without entering an OpenEMR password or authenticator code.
+
+- The live test requested only `openid`, `api:oemr`, `api:fhir` and `user/Patient.read`. The larger 133-scope exchange used synthetic Google credentials in the separate module lab.
+- The broker redeemed the authorization code over loopback HTTPS with PKCE. OpenEMR issued no refresh token. A second guest handoff returned 425.
+- The authenticated FHIR search returned 200 with zero patients. OpenEMR refused the anonymous request and recorded the expected synthetic clinician and OAuth client in the audit log.
+- The test exited successfully. The temporary database, certificate and listener were removed. The dedicated Google credential remained private on the Mac. The Alienware module update passed all eight file checks and its web pilot remained off.
+
+To repeat, use the [module lab prerequisites](#repeat-the-module-lab) and a private web client JSON file with mode 0600 outside Git. Only the explicit flag below sends requests to Google. Use a dedicated browser profile and an approved Workspace test account.
+
+```sh
+export DOD_LAB_GOOGLE_WEB="/private/path/to/google-web.json"
+export DOD_LAB_EMAIL="provider@example.invalid"
+sso/module-tests/run-lab --live-google "$archive"
+```
+
+Open the one-time URL locally. Verify the temporary localhost certificate against the printed fingerprint. Keep the URL, browser trace and credentials private. Complete a fresh Google sign-in with MFA. The first code exchange verifies the expected Google email and binds its signed subject and hosted domain to one disposable clinician. The module then starts its own silent Google exchange. Review the native OpenEMR permissions. Approval lets the broker redeem one code and try an empty FHIR search. Cancel to stop. The temporary lab exits after a decision or timeout.
+
+The lab drives OpenEMR via local PHP CGI. It holds the OpenEMR session cookie and consumes the reserved desktop redirect in the harness. The browser sees a temporary loopback cookie. The demo account, directory, NetBird, real desktop redirect, Flutter guest and mobile cookie behavior are outside this test. Real deployments require a separately verified staff assignment. Never use the lab's dynamic identity binding in a deployment.
+
+### Live Google sign-in to Flutter over NetBird
+
+**2026-12-21, isolated clinic.** The operator signed in with Google MFA in a Chrome Guest window. Stock OpenEMR 8.6.0 with the staff SSO module accepted a second silent Google request. The native OpenEMR permission page still appeared. No second password or local authenticator was needed. A prior, stale Google session was refused. The test user mapped to a synthetic clinician in the disposable database.
+
+| Check | Observed |
+| --- | --- |
+| Directory of NetBird users | The approved provider belonged to DOD users and DOD desk 01. The pending user remained blocked and unassigned. The pilot API timed out once under load and passed on retry. |
+| Transport | Two temporary NetBird 0.85.2 peers ran in separate network namespaces in one Arm64 Debian 13 VM. The controller on Alienware enrolled them in DOD guests and DOD broker. Guest TCP 8445 succeeded before and after an attempted connection to a listening but blocked 8444. WireGuard counters advanced during the grant exchange. |
+| Browser and broker | The full 133-scope provider grant used PKCE, with no offline access or refresh token. The second claim returned 425. The lab verified an anonymous denial separately. |
+| Flutter | Chromium 156 loaded the Build Customizer Wasm release at `/staff/?workspace=1`. The [provider dashboard](sso/module-tests/provider-home.png) opened. The app received 403 on the administrative capability check and HTTP 200 for the [empty patient search](sso/module-tests/provider-search.png). The audit log recorded exactly one search for the test term by the expected clinician and client. |
+| Cleanup | Removed both peers, both one-use setup keys, network namespaces, temporary listeners and clinic. Verified the assignment again with zero peers and keys, removed the guest files and stopped the VM. |
+
+**Consent regression.** The live form sent 335 fields (17,629 bytes) because a scope can expand into multiple permission controls. The lab originally allowed only 256. The full-profile handler now caps this form at 1,000 fields and 64 KiB. The other endpoints retain their smaller limits. A duplicate POST on the successful run left the browser showing a network error even though the audit and guest checks passed. The revised handler redirects immediately to a cookie-bound progress page. A repeat using the locally signed identity exercised the HTTPS form, wrong origin, excessive field count, duplicate POST, missing cookie, one exchange, guest search and final result. The revised page still needs a fresh live browser check. All 102 kiosk tests passed.
+
+**Scope of evidence.** The Google session began in the OpenEMR test flow. NetBird carried the HTTPS token handoff. A lab adapter connected the guest's real `AccessCheck.claim` to the broker's `Handoff` using a temporary session and asset. A separate private SSH forward carried only the lab API calls. The lab restricted guest API access to the exact origin, bearer, test search and capability read. No Google secret or browser cookie went to the VM. The clinic received no patient data or clinical writes.
+
+The [assigned desktop test](#assigned-desktop-with-a-recurring-directory-check) later used the live Directory check, broker, proxy, desktop lease and VM wake. The shared demo API and mobile viewer remain unverified together. The isolated test uses no permanent desk entitlement. Keep the shared demo disabled until [acceptance and rollback](sso/README.md#acceptance-and-rollback) pass. See [how to repeat the handoff](sso/module-tests/README.md).
+
+### Assigned VM cold boot and bookmark
+
+**2026-12-21, isolated lab.** The Mac hosted Proxmox VE manager 9.3.1 in a disposable Debian 13 Arm64 Lima VM with nested KVM. We restored the saved image, made a full clone with two vCPUs and 2 GiB RAM, and installed the locked Build Customizer provider release at `/staff/`. The broker ran on the lab hypervisor. Use a separate management peer for a deployment. The guest, broker, frontend and test client enrolled with the Alienware pilot as four NetBird peers. The client ran in a Linux network namespace. There was no physical phone.
+
+| Live check | Observed result |
+| --- | --- |
+| Private HTTPS bookmark, desktop `/workspace`, `/open`, screen root and `POST /workspace/wake` | All five returned 302 to the NetBird issuer with the reverse proxy callback, state and S256 PKCE. A client-supplied identity header did not authorize wake. The clone stayed stopped. |
+| Select Google on the NetBird sign-in page for the bookmark and wake routes | Both returned a Google authorization redirect. We stopped before sending it to Google. |
+| Operator start with an expiring Proxmox token scoped to VM 2101 | The read-only readiness poll left the clone off. The start call and subsequent guest agent polls verified the clone UUID and enrolled address. On the first boot the tunnel appeared after 19.3 s. The launcher had failed once while waiting for the device and systemd retried after 5 s. |
+| After waiting for the interface and pinning the guest address | The same readiness check reported 19.4 s and 17.3 s on consecutive cold starts. The launcher restarted zero times on both boots. These timings end at tunnel detection, before sign-in or first frame. |
+| Guest-to-broker HTTPS over NetBird with no current Directory approval | `POST /guest-access` returned 403 before and after reboot. With the final guest registration check deployed, the launcher read the staged provider settings, access stayed denied and neither the screen nor the Flutter server was listening. |
+
+The broker ran in directory mode with handoff disabled. The guest required handoff. No Directory credential or approval was installed. These checks establish refusal without authorization and operator-started wake independently. The 111 local tests covered matching and changed subjects, permission withdrawal while queued, server and client drift, and one-use redemption with test inputs. The [earlier Google and Flutter check](#live-google-sign-in-to-flutter-over-netbird) used a separate, disposable clinic.
+
+**Repeat safely**
+
+1. Check the [pilot assignment](netbird/README.md) and use an isolated [assigned clone](proxmox/workspace.md). Verify the upstream certificates and the actual source address of the reverse proxy on both backends. In this lab that address differed from the frontend peer's own tunnel address. Keep management, launcher and guest ports private.
+2. Install [directory mode](access/README.md) before routing traffic. With the clone stopped, check each signed-out route, including the wake POST, and confirm the VM stays off. For the empty-pilot fixture use `check_peers.py --proxy` only before adding users. Preserve the empty-pilot check.
+3. Separately time an operator start of the assigned test clone with the restricted management token. Compare the guest agent's `wt0` address to the assignment. On the guest use `systemctl show dod-launch -p ActiveState -p NRestarts`, `journalctl -b -u dod-launch` and `ss -lnt`. With no current decision expect access denied and the kiosk inactive. Never create an approval file by hand.
+4. For the outstanding positive test, use an approved Directory reader and a single [matching clinic, broker and guest configuration](sso/README.md#broker-and-guest). Start with the VM off. Complete fresh Google MFA through the employee bookmark, open the desktop, grant consent, verify the correct synthetic clinician and an audited empty search, then check revocation. Measure the click to the first usable frame separately.
+5. Remove the run's temporary services, proxy registration, peers, setup keys, Proxmox token and test VM. Close the forwards. We verified zero remaining pilot peers, setup keys, services, proxy clusters and active proxy tokens, with the approved and pending user assignments unchanged.
+
+### Desk 02 guest and synthetic clinician
+
+**2026-12-21, isolated Mac pilot.** Reused the verified December 21 Arm64 guest image, locked provider web release, stock OpenEMR archive and 15 module inputs. The original Desk 01 runtime had already been removed. The new Proxmox manager has a full clone at VM 2102 and a power token scoped to that VM. The private Alienware controller reported the broker, guest and frontend connected in their respective groups. No reverse proxy service was registered in this run.
+
+The temporary clinic had zero patients, one linked active clinician in the Clinicians group and the exact Desk 02 callback for `workspace-test`. The manager and guest verified its TLS leaf. The one-hour, online-only Directory grant selected the tester by primary address. The manager then read the numeric ID independently and checked both 2SV flags, the active account and the guest assignment. No administrator token went to the guest or clinic.
+
+| Real request | Observed result |
+| --- | --- |
+| Guest using its staged provider registration before starting the reader | HTTP 403 even with the clinical binding loaded |
+| Reader started and checked Google | One assignment approved, guest HTTP 204 with sign-in support |
+| Reader stopped | Still allowed at 33 seconds since the last decision. HTTP 403 at 46 seconds |
+| Reader restarted | Fresh Google read, HTTP 204. An incorrect client or clinic each returned HTTP 403 |
+| Manager-side request using the installed broker handoff and current decision | The clinic returned HTTP 303 to Google with the expected callback. The check stopped before browser sign-in |
+| End of check | Reader stopped, guest denied, kiosk inactive, temporary administrator client retired. Retained the manager, guest and template |
+
+Lima initially forwarded the local Proxmox API on port 85 to the Mac on all interfaces. The guest agent was stopped and disabled, the host listeners were checked, and the next boot configuration was validated with `plain: true`. The proxy log showed only loopback callers. This does not rule out connections to the earlier forwarded socket. Recheck host listeners on restart before starting either API service.
+
+The current module also passed the 11 isolated provider checks with the test Google transport. The Python suite passed 123 tests. Those checks are separate from the live Directory result. Next, verify the proxy source on each backend and test both directions of cross-desktop denial with the intended accounts.
+
+### Google Directory provider check
+
+**2026-12-21, two live checks.** Each check used a separate temporary OAuth web client in the OpenEMR pilot project, a single loopback callback, S256 PKCE and online access. Google returned exactly `admin.directory.user.readonly` and no refresh token. Each check called [users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get) once for the same assigned provider. Both times the primary email matched, the account had a numeric ID, and both suspension and archival were false.
+
+| [Directory field](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users) | Initial check, 08:05 EST | Recheck, 08:55 EST |
+| --- | --- | --- |
+| `isEnrolledIn2Sv` | `true` | `true` |
+| `isEnforcedIn2Sv` | `false` | `true` |
+
+The [earlier MFA test](#live-google-sign-in-to-flutter-over-netbird) measured a specific browser sign-in. The [broker policy](access/refresh.py) also requires ongoing enforcement. The administrator enabled enforcement between reads. The second response passed `google_permits` using the expected primary email and the ID in that response. This exercised the account fields only. The independent ID comparison against a provisioned assignment still needs a live test.
+
+The [NetBird assignment check](netbird/README.md) separately confirmed the active provider's exact groups and that the other user remained blocked and pending. The pilot had zero peers and proxy services. Both temporary clients and their local credentials were removed. No approval was published and no shared clinic settings changed. The subsequent combined test uses a [recurring Directory reader](access/README.md#install-the-google-check), the verified provider binding, the assigned VM and private proxy routes, and a matching test clinic.
+
+### Assigned desktop with a recurring Directory check
+
+**2026-12-21, isolated pilot.** The [temporary reader](access/README.md#temporary-reader-for-the-assigned-vm-test) used a separate online OAuth grant with only Directory user read access. The administrator lookup selected one provider by primary email. Subsequent checks read by numeric ID. Both 2SV flags were true. The production timer and the isolated manager credential were used without domain-wide delegation. The manager hosted the broker and Proxmox in the same disposable VM.
+
+| Check | Observed result |
+| --- | --- |
+| Provision the assigned clone | Restored the saved image, verified the clone and tunnel address, installed the Flutter 3.50.3 provider build on `/staff/` and installed the stock OpenEMR 8.6.0 module in an empty local clinic. |
+| Read access from the guest | Denied before the first active policy, then allowed by the live broker with the expected clinic URL and provider client. No desktop process was active. |
+| Sign in from Safari with the VM off | NetBird logged OIDC success for both services and a 200 for the desktop page. Safari reported a launch error. The proxy logged TLS certificate rejection at each click and recorded no wake POST. The Proxmox API saw no start request. |
+| Interrupt connectivity | During a connectivity loss the Directory service timed out, then reported an unavailable policy. The next successful read restored approval. The private connection to the NetBird controller had to reconnect separately. This did not test revocation of a running desktop. |
+
+**Repeat** with the [assigned browser procedure](sso/module-tests/README.md#assigned-vm-and-live-broker). Confirm that the browser accepts TLS for subrequests and both localhost services before testing a wake. A successful page load is insufficient. In the lab, compare the proxy event route and response, manager decision, Proxmox task and guest status in sequence. Never record query strings, codes, access headers, session cookies or identities. The two-step verification policy and a fresh signed MFA claim are separate requirements.
+
+**Chrome cold start.** With a temporary profile limited to the three verified certificate keys, NetBird approved both routes. The restricted token scoped to the single clone submitted the real Proxmox start. Times below are from NetBird and the broker, in EST on December 21.
+
+| Time | Event |
+| --- | --- |
+| 09:31:37 | The desk page returned 200 after Google and NetBird sign-in. |
+| 09:31:40 | The authenticated wake POST returned 202 and Proxmox recorded a successful start. |
+| 09:32:00 | The broker verified guest readiness and returned 204. |
+| 09:32:01 | The guest confirmed access and handoff support. The broker issued the authorization request. The isolated clinic verified the incoming request, then received a silent Google error. No OpenEMR token was issued. |
+
+The 21 seconds measure wake to launcher readiness. Do not report this as time to the Flutter dashboard. The first attempt discarded Google's error category. The next revision checks the returned state, records only an allowlisted category and allows a single explicit account confirmation for an interaction-required response. The test still requires the assigned Google ID, signed MFA evidence and native OpenEMR consent.
+
+**Warm VM retry.** At 09:36:59 the clinic received a real broker request. Google returned `interaction_required`. The operator confirmed the assigned account. The lab compared the independently signed Google subject against the pinned Directory ID, then the module accepted recent MFA on its own silent exchange. Native consent returned to the broker at 09:37:17. The session was bound at 09:37:20. No local authenticator was enrolled in the empty clinic. This account confirmation path is in the lab adapter only.
+
+The viewer connected and the operator reported a white screen. Chromium first requested the app 17 seconds after kiosk startup and fetched its configuration at 40 seconds. The guest marker had already expired at 25 seconds. The broker received no guest redemption request. The operator ended the session and the kiosk stopped. Two changes for the next run were disabling GPU startup on the assigned display without a graphics device and allowing 45 seconds for the guest request. The broker still enforces its original 50 seconds and the viewer must renew the 30-second lease. These changes are being tested together, so a faster run would not isolate the cause of the delay.
+
+**Directory expiry test.** With the assigned VM running and kiosk inactive, we stopped the timer. At age 4 seconds the decision was accepted. At 46 seconds the broker denied the guest with HTTP 403. After restarting the timer and completing a new live Google read, the same guest received 204. We did not edit the approval file or change a Google account. This checks stale policy refusal and recovery on a real guest. The active session test below checks the viewer and guest after the same policy expiry.
+
+**Local checks.** The 118 kiosk tests passed, including a late Flutter claim with a renewed lease, denial after the viewer disconnects, single delivery, and the viewer's waiting and timeout states. The unmodified OpenEMR archive also passed the small-scope module regression suite with its test Google transport. This is separate from live Google sign-in.
+
+**Confirmed assigned Flutter login, 09:56 EST.** This time the assigned clone was running with the kiosk stopped and the previous disposable profile removed. All six checked app assets matched the locked Mac build. NetBird accepted the provider. The operator confirmed the same Google identity after the silent request returned `interaction_required`. The signed subject matched the Directory pin. Stock OpenEMR with the module accepted the recent Google MFA and the operator approved native consent.
+
+| Time (EST) | Event |
+| --- | --- |
+| 09:56:30 | The warm VM passed the broker wake check. |
+| 09:56:47 | The real broker completed the browser callback. |
+| 09:56:49 | The viewer bound the new guest session. |
+| 09:56:54 | Chromium requested the app from the guest web server. |
+| 09:57:16 | Flutter requested the provider configuration. |
+| 09:57:22 | The guest received the app's preflight. |
+| 09:57:23 | The broker logged one successful guest redemption. The clinic issued no refresh token. |
+| 09:57:24 | The local POST returned 200 to Flutter, 35 seconds after binding. |
+| By 09:57:45 | The operator confirmed the dashboard and the clinic logged the expected 403 for the administrator-only capability. |
+
+This run required more than the original 25 seconds. The new waiting banner distinguishes a connected viewer from an app still waiting for its grant. The guest reports delivery separately from the time the user sees the dashboard. Measure more cold and warm starts before changing production timeouts. Keep the explicit account confirmation in the isolated adapter until separately reviewed for the module. No shared OpenEMR installation or ordinary login was modified.
+
+**Audited search and active disconnect.** Flutter requested `fhir/Patient` and OpenEMR returned an empty Bundle with HTTP 200. The database contained zero patients, one matching GET in the synthetic clinician's API audit, zero logged non-GET requests for that client and staff user, zero persistent consent rows and zero local authenticators. The broker recorded one successful guest redemption.
+
+| Time (EST) | What happened with the dashboard open |
+| --- | --- |
+| 09:59:08 | Stopped the reader timer. The most recent decision was 0.7 seconds old. |
+| 09:59:53 | The broker rejected the decision at age 45 seconds. |
+| 09:59:54 | The viewer's access check returned 403. |
+| 09:59:55 | The guest's independent access check returned 403. |
+| 09:59:56 | The kiosk stopped. Its profile and listeners on 8443 and 8765 disappeared. |
+
+The VM was still powered on until operator cleanup. The test proves that loss of fresh approval closes the managed desktop. It does not prove immediate revocation of an already-issued OpenEMR bearer token. The isolated database, VM, temporary Google Directory registration, its credential, private forwards, proxy and peers were removed. The NetBird pilot assignment check passed after cleanup with zero peers, setup keys, services, clusters or active proxy tokens. The shared clinic and existing Google clients stayed in place.
+
+**Next run.** Use a trusted hostname and repeat the complete bookmark-to-search test from a stopped clone in one session. Record time to first usable dashboard separately from token delivery, test Safari and a physical phone, and verify the access token lifecycle on disconnect. The successful run used a test Chrome profile with certificate exceptions limited to the three lab public keys. The explicit account confirmation for Google's `interaction_required` is still part of the test adapter.
+
+### Repeat the module lab
+
+From `examples/openemr-kiosk`, use a non-root account with PHP CLI and CGI and OpenEMR extensions, Composer, OpenSSL, Python 3, Bash and MariaDB server and client tools on PATH. Composer needs its dependency cache or network access. The harness checks the source archive digest, installs into a private temporary directory, starts a socket-only database and cleans up on exit. It expects a local MariaDB installation with its server tools under the same prefix.
+
+```sh
+archive="$(mktemp -d)/openemr-v8_6_0.tar.gz"
+curl -fsSL https://codeload.github.com/openemr/openemr/tar.gz/refs/tags/v8_6_0 -o "$archive"
+# On Apple Silicon with Homebrew MariaDB 11.4
+export PATH="/opt/homebrew/opt/mariadb@11.4/bin:$PATH"
+sso/module-tests/run-lab "$archive"
+```
+
+For the full provider check, set `projects` to a directory holding the reviewed source trees. The run used Flutter app `5ef22a94` (the seven modules below), pnotes-fhir `b08d4ce`, outreach `3cbcd30`, doximity `ac707eb`, telehealth `bd589db` with its payroll and prepayment modules, [googlevoice](https://github.com/jmdurant/oe-module-googlevoice/tree/219379f53075c738e7323aab14a911e5da3c92c0) and [ops](https://github.com/jmdurant/oe-module-ops/tree/e7356abef58b51dc31c558c016e1d43a2240f918). Use trusted, clean source without credentials. The optional modules execute PHP in the lab.
+
+```bash
+app="${projects:?}/app-flutter-openemr-wasm"
+sso/module-tests/run-lab "$archive" "$app/assets/config/oauth-client-profiles.json" \
+  "$app"/oe-module-{ondemand-care,online-booking,patient-mfa,patient-registration} \
+  "$app"/oe-module-{portal-messaging-v2,provider-scheduling-v2,provider-sync} \
+  "$projects"/oe-module-{pnotes-fhir,outreach,doximity} \
+  "$projects"/telehealth-module{,/oe-module-payroll,/oe-module-prepayment} \
+  "$projects"/oe-module-{googlevoice,ops}
+```
+
+**Limits.** The lab uses one installer-created user with a dummy NPI and a synthetic staff link. It enrolls a temporary authenticator for local challenges and removes it before the Google-only broker exchange. The role change exercises authorization for that user. Testing separation between two real browser sessions remains open. Optional modules supply scope registration through their bootstraps, fixture metadata and the patient MFA schema. Their business functions and install procedures were outside this test. The lab injects a local Google HTTP transport into its private copy of the bootstrap. The Google library verifies locally signed test tokens. The broker's HTTPS transport forwards its actual token request to PHP CGI. CGI supplies simulated HTTPS request metadata. No live identity provider, proxy, physical viewer or VM participated.
+
+**Next live check.** On a separate demo with two least-privileged synthetic staff accounts, repeat [acceptance and rollback](sso/README.md#acceptance-and-rollback). Verify the real Google account and alias mapping, browser session reuse after NetBird, required prompts, cookie and proxy limits, a permitted provider read, a denied request, audit attribution and revocation. The lab's Practitioner endpoint requires user administration access. Pick a read allowed by the pilot role and keep the role unchanged.
 
 ## Next tests for an employee pilot
 

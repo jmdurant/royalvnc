@@ -50,6 +50,10 @@ def google_reader(credentials, subject):
         info, scopes=[USER_SCOPE], subject=subject
     )
     delegated.refresh(Request())
+    return directory_reader(delegated.token)
+
+
+def directory_reader(token):
     context = ssl.create_default_context()
 
     def read(uid):
@@ -59,7 +63,7 @@ def google_reader(credentials, subject):
             443,
             context,
             f"/admin/directory/v1/users/{uid}?viewType=admin_view&projection=full&fields={fields}",
-            delegated.token,
+            token,
         )
 
     return read

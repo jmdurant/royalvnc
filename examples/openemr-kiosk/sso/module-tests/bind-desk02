@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Operator-side setup for the one-user Desk 02 lab. No credentials in arguments."""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from access import pilot_login
+
+
+def manager(folder, data):
+    pin = folder / "manager_hosts"
+    if (
+        not pin.is_file()
+        or pin.is_symlink()
+        or '"' in str(pin)
+        or pin.stat().st_uid != os.getuid()
+        or pin.stat().st_mode & 0o022
+        or folder.stat().st_uid != os.getuid()
+        or folder.stat().st_mode & 0o077
+    ):
+        raise ValueError("Supply the verified SSH host key for the manager")
+    result = subprocess.run(
+        [
+            "ssh",
+            "-F",
+            str(Path.home() / ".lima/dod-desk02/ssh.config"),
+            "-o",
+            f'UserKnownHostsFile="{pin}"',
+            "-o",
+            "HostKeyAlias=dod-desk02",
+            "-o",
+            "NoHostAuthenticationForLocalhost=no",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ControlMaster=no",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "BatchMode=yes",
+            "lima-dod-desk02",
+            "cd /opt/dod-workspace && sudo -n python3 -B -m access.pilot_bind",
+        ],
+        input=json.dumps(data).encode(),
+        stdout=subprocess.PIPE,
+        timeout=25,
+        check=True,
+    )
+    return result.stdout.decode().strip()
+
+
+def main():
+    os.umask(0o077)
+    _, mode, directory, private = sys.argv
+    lab = Path(directory).resolve(strict=True)
+    folder = Path(private).resolve(strict=True)
+    if (
+        mode not in ("--check", "--authorize")
+        or lab.parent != Path("/tmp").resolve()
+        or not re.fullmatch("dod-sso[.][A-Za-z0-9]{8}", lab.name)
+        or lab.stat().st_uid != os.getuid()
+        or lab.stat().st_mode & 0o077
+        or not (lab / "isolated-lab").is_file()
+        or not (lab / "mysql.sock").is_socket()
+        or (lab / "assigned-desktop").read_text().strip() != "02"
+        or (lab / "provider-id").exists()
+    ):
+        raise ValueError("Expected a fresh assigned Desk 02 clinic")
+    fixture = json.loads((lab / "fixture.json").read_bytes())
+    data = {
+        "email": fixture["staffEmail"],
+        "callback": fixture["callback"],
+        "certificate": hashlib.sha256((lab / "loop.crt").read_bytes()).hexdigest(),
+    }
+    if data["email"] != os.environ["DOD_LAB_EMAIL"]:
+        raise ValueError("Tester mismatch")
+    key = manager(folder, data)
+    if not re.fullmatch("[a-f0-9]{64}", key):
+        raise ValueError("Manager preflight failed")
+    print(
+        "PASS Desk 02 guest, manager, clinic certificate, callback and address match.",
+        flush=True,
+    )
+    if mode == "--check":
+        return
+    web = pilot_login.client(folder / "directory.json")
+    grant = pilot_login.read(web, data["email"], key)
+    print(
+        "PASS primary email, active account, MFA enrollment and enforcement.",
+        flush=True,
+    )
+    with (lab / "provider-id").open("x") as pin:
+        pin.write(grant["google_id"] + "\n")
+    try:
+        manager(
+            folder,
+            dict(data, grant=grant, uuid=fixture["uuid"], secret=fixture["secret"]),
+        )
+    except Exception:
+        (lab / "provider-id").unlink(missing_ok=True)
+        raise
+    print(
+        "PASS isolated reader confirmed the ID. Start the manager services for this run only."
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001 - keep OAuth data out of diagnostics
+        sys.exit(
+            "Desk 02 setup stopped ("
+            + type(exc).__name__
+            + "). Check the private lab and grant."
+        )

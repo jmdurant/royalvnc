@@ -41,6 +41,8 @@ The baseline removes the factory all-to-all policy. It requires manual user appr
 
 The device check requests one short-lived code through the public CLI client, verifies the confirmation form and polls the token endpoint once. Expect `authorization_pending` with no tokens or peers. Leave the code unapproved. It expires within five minutes. The check never displays a code.
 
+The proxy fixture also sends a signed-out same-origin `POST /workspace/wake` with an untrusted identity header. All five probes require the pilot's authorization endpoint, expected callback, identity scopes, state and S256 PKCE. The probe stops at the redirect and keeps its parameters out of the log. The separate [assigned clone test](../TESTING.md#assigned-vm-cold-boot-and-bookmark) checks actual power state.
+
 The TCP check starts four NetBird clients with single-use enrollment keys. It verifies each destination listener locally, then tests the allowed port before and after the blocked connection attempt. The proxy check creates a temporary NetBird reverse proxy bound to the frontend's tunnel address and two services under a reserved test domain. It checks the assigned SSO groups, TLS settings and sign-in redirects from the mobile peer for the workspace root and the desktop's /workspace, /open and / paths. Service authorization uses DOD users and DOD desk 01. See [browser routing](../proxmox/workspace.md#set-up-the-two-netbird-services).
 
 On completion, verify zero peers, setup keys, unrevoked proxy tokens, proxy clusters and services. NetBird retains revoked token records. If interrupted, inspect the pilot dashboard and Docker for leftover test objects before retrying. The harness refuses to enroll peers in an occupied pilot. An HTTP redirect proves the sign-in gate responds. It does not exercise a user session, a live desktop backend, WebSocket traffic or a physical phone.
@@ -58,6 +60,35 @@ For a browser on another machine, forward only the test port from the browser ma
 On first sign-in, expect **Waiting for Approval**. Before approval, run `python3 -B pilot.py verify` and check that the pending count increased while the peer count stayed at zero. Confirm the new user has no assigned groups. Keep the user pending until the access test is authorized. Sign out of NetBird. An existing Google browser session may let the callback complete without a new two-step challenge.
 
 Test a designated allowed user and a denied user. Verify the Google MFA challenge in a fresh session, pending-user approval, explicit user and peer group assignment, cross-user denial and revocation. Keep the separate [Directory account checks](../access/README.md#install-the-google-check) for enforcing access to an assigned desktop. Successfully signing in does not grant a desktop.
+
+After approving the desk 01 provider, check both accounts from the pilot host. Supply the exact Google primary addresses locally. Keep actual addresses out of Git.
+
+```sh
+DOD_PILOT_PROVIDER=provider@example.invalid \
+DOD_PILOT_PENDING=pending@example.invalid \
+python3 -B pilot.py check-assignment
+```
+
+This read-only check runs policy verification, then checks two distinct regular users on the configured Google connector. The active provider must have exactly `DOD users` and `DOD desk 01`. The second user must be pending, blocked and unassigned. The check neither enrolls peers nor opens a desktop. Test service access separately after deployment.
+
+## Check a second tester
+
+**Current pilot, December 21.** Both desk memberships are approved. For a repeat check, set all three variables below to the actual primary addresses in a private shell and run `python3 -B pilot.py check-assignment`. Use `check-pending-tester` only during initial enrollment, before creating the second group.
+
+Keep the first provider on Desk 01 and retain the original blocked account as a negative test. Have the new tester sign in once through the private Google connector. At **Waiting for Approval**, log out of NetBird. Use the current `pilot.py` in the private pilot directory with three distinct primary addresses supplied locally.
+
+```sh
+export DOD_PILOT_PROVIDER=provider@example.invalid
+export DOD_PILOT_PENDING=pending@example.invalid
+export DOD_PILOT_TESTER=tester@example.invalid
+python3 -B pilot.py check-pending-tester
+```
+
+This read-only check requires exactly the recovery owner, the provider assigned to `DOD users` and `DOD desk 01`, and two blocked Google users without groups. It expects Desk 02 to be absent. Check Google Admin for an active, non-admin tester with two-step verification on and enforced. A returning Google session can skip the challenge, so record fresh MFA separately.
+
+After explicit approval to provision a separate tester, use a dedicated empty `DOD desk 02` group. Give the tester only the user role, `DOD users` and `DOD desk 02`. Leave the original provider and denied account unchanged. With the same three variables set, run `python3 -B pilot.py check-assignment`. Both checks reject crossed or additional memberships, duplicate identities and an unexpected roster. Neither command changes access.
+
+The group check covers NetBird user assignments only. Before publishing a route, bind a distinct guest, hostname, Directory ID and synthetic clinician. The temporary Directory reader handles one assignment per isolated manager. Use a separate manager for a single tester or the multi-assignment reader for a concurrent test. Check that each account is refused at the other's desktop, including wake, stream and renewal. Never grant Desk 01 to the tester to reuse its route.
 
 ## Before mobile enrollment
 

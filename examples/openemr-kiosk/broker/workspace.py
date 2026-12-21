@@ -55,10 +55,25 @@ class Workspace:
             Path(__file__).resolve().parents[1] / "launcher/launch.html"
         ).read_bytes()
 
-    def ready(self, desk, wake):
-        # Each assignment is unique. Only the local assignment selects a provider.
-        with self.locks[desk.email]:
-            return self.providers[desk.provider].ready(desk, wake)
+    def refusal(self, desk, *, preparing=False):
+        if self.assignments is not None:
+            try:
+                current = directory(self.assignments, self.entry).get(desk.email)
+            except (OSError, ValueError, TypeError):
+                return "503 Service Unavailable"
+            if current != desk:
+                return "403 Forbidden"
+        key = asset(desk)
+        if self.handoff:
+            # The clinical account must match even before boot and on renewal.
+            if not self.handoff.matches(key, policy.subject(key)):
+                return "403 Forbidden"
+        elif self.protected and not policy.allowed(key):
+            return "403 Forbidden"
+        # A drain still permits existing calls.
+        if preparing and self.holds is not None and (self.holds / key).exists():
+            return "409 Conflict"
+        return None
 
     def __call__(self, env, start_response):
         def reply(status, body=b"", extra=(), mime="text/html"):
@@ -107,18 +122,15 @@ class Workspace:
                 or (not entry and env.get("HTTP_HOST") != desk.host)
             ):
                 return reply("403 Forbidden", b"No desktop assigned to this account.")
-        if self.assignments is not None:
-            # Never route to a removed or replaced assignment while waiting for
-            # a broker reload. A maintenance drain still permits existing calls.
-            try:
-                current = directory(self.assignments, self.entry).get(desk.email)
-            except (OSError, ValueError, TypeError):
-                return reply("503 Service Unavailable")
-            if current != desk:
-                return reply("403 Forbidden")
-        if self.protected and not policy.allowed(asset(desk)):
-            return reply("403 Forbidden")
+        if denied := self.refusal(desk):
+            return reply(denied)
         if path == "/guest-access":
+            if self.handoff:
+                if not self.handoff.matches_provider(asset(desk), env):
+                    return reply("403 Forbidden")
+                return reply("204 No Content", extra=[("X-DOD-Signin", "1")])
+            if "HTTP_X_DOD_SERVER" in env or "HTTP_X_DOD_CLIENT" in env:
+                return reply("403 Forbidden")
             return reply("204 No Content")
         if path in ("/signin", "/callback", "/complete", "/approved", "/bind", "/guest-handoff"):
             if not self.handoff:
@@ -174,9 +186,14 @@ class Workspace:
         if path not in ("/wake", "/ready"):
             return reply("404 Not Found")
         try:
-            if self.holds is not None and (self.holds / asset(desk)).exists():
-                return reply("409 Conflict", b"Desktop maintenance")
-            if self.ready(desk, path == "/wake"):
+            # A queued request can outlive the decision that admitted it.
+            with self.locks[desk.email]:
+                if denied := self.refusal(desk, preparing=True):
+                    return reply(denied)
+                ready = self.providers[desk.provider].ready(desk, path == "/wake")
+                if denied := self.refusal(desk, preparing=True):
+                    return reply(denied)
+            if ready:
                 return reply("204 No Content")
             return reply("202 Accepted", extra=[("Retry-After", "3")])
         except (

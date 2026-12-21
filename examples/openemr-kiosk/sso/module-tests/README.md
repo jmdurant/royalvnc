@@ -1,0 +1,72 @@
+# Repeat the Flutter provider handoff
+
+To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
+
+Use a disposable, single-user Lima guest and an empty clinic. The result applies to the [lab topology and source revisions](../../TESTING.md#live-google-sign-in-to-flutter-over-netbird). The two-peer test has no Directory reader, permanent assignment, viewer or lease. For the full employee path use the [assigned VM variant](#assigned-vm-and-live-broker). Never route it to a real OpenEMR database or install the lab adapter as a service.
+
+## Build and stage the app
+
+Use the [module lab prerequisites and reviewed module list](../../TESTING.md#repeat-the-module-lab). In a clean, isolated Flutter source tree, use the saved Build Customizer profile `ci/profiles/desktop_on_demand_provider_web.json`. Select strict TLS, set the deployment's `openemr_settings.site_addr_oath` to `https://localhost:18449` and supply `OAUTH_WEB_CLIENT_ID=workspace-test`. Leave the client secret empty. Use the generated web build command and check the output path. The test expects the provider mount `/staff/`, Firebase off and Google enabled.
+
+On the Mac, from `examples/openemr-kiosk`, with `release` pointing to that specific web release, run
+
+```bash
+umask 077
+private=$(mktemp -d)
+./stage-provider-web "$release" "$private/web" --handoff \
+  --package com.developmentalondemand.openemr.provider \
+  --server https://localhost:18449 --client workspace-test
+export DOD_LAB_GUEST=$(limactl shell dod-kiosk-check -- mktemp -d /tmp/dod-assigned.XXXXXXXX)
+limactl copy -r "$private/web" "dod-kiosk-check:$DOD_LAB_GUEST/web"
+```
+
+Use Debian 13 with Chromium, Python 3.13, certutil, xvfb-run, Xauth, scrot, xdotool, socat, iproute2, setpriv, iptables, WireGuard and network namespaces. The harness uses Lima's SSH config, enters the isolated guest namespace with sudo, then drops privileges before running the desktop. The browser profile and certificate trust are temporary. The fixed 1280 × 860 X display and English provider layout determine the test click positions. Check both PNG files when the layout changes.
+
+## Prepare the private network
+
+1. Run the [NetBird assignment check](../../netbird/README.md#check-a-second-tester) on the isolated pilot. For the current pilot, set all three identity variables and use `check-assignment`. Confirm the recovery owner, separate Desk 01 and Desk 02 users and the blocked control account. Start with no peers, enrollment keys, services, proxy clusters, active proxy tokens or routed networks. Preserve the controller's existing policies and the empty-pilot safeguard in `check_peers.py`.
+2. Create two private Linux network namespaces named `dod-g` and `dod-b`. Bring both loopbacks up. Connect only these two namespaces with a veth pair, using `192.0.2.1/30` and `192.0.2.2/30` respectively. Supply no default route. Use private per-peer config and state under volatile storage. Keep the guest's system NetBird directories unchanged.
+3. Forward the pilot controller's loopback 18445 to the same Mac loopback port over authenticated SSH. Verify its issuer and certificate. With the Mac variable above, keep this second SSH connection running for the test. Use a new private directory for each run.
+
+```bash
+ssh -F "$HOME/.lima/dod-kiosk-check/ssh.config" -o ControlPath=none \
+  -o ExitOnForwardFailure=yes -N \
+  -R "$DOD_LAB_GUEST/control.sock:127.0.0.1:18445" \
+  -R "$DOD_LAB_GUEST/clinic.sock:127.0.0.1:18449" \
+  -R "$DOD_LAB_GUEST/broker.sock:127.0.0.1:18451" lima-dod-kiosk-check
+```
+
+4. In both namespaces forward `127.0.0.1:18445` to `control.sock` with socat. In `dod-g` also forward `127.0.0.1:18449` to `clinic.sock`. All relays pass the original TLS stream. Run them as the staging file owner with a bounded lifetime. Verify the controller with its pinned lab certificate inside each namespace.
+5. Enroll two uniquely named ephemeral peers with separate, one-use setup keys, one in **DOD guests** and one in **DOD broker**. Transfer the keys over a private pipe to root-only files. Use the verified [NetBird 0.85.2 release](https://github.com/netbirdio/netbird/releases/tag/v0.85.2). Set `SSL_CERT_FILE` to the verified controller certificate. Use foreground mode with independent config and state, no DNS or route management and no inbound SSH or VNC service. Check that each peer has just its assigned group and All. Read their VPN addresses back from management and verify against `wt0`.
+6. Confirm the guest can reach a test echo listener on the broker's VPN address on TCP 8445, cannot reach its listening 8444, and can still reach 8445. Confirm a WireGuard handshake. Stop both echo listeners. In `dod-b`, forward TCP 8445 on the broker VPN address only to `broker.sock`, restricting the source to the guest VPN address with a /32. Export the broker VPN IPv4 as `DOD_LAB_BROKER` on the Mac. Do not publish the clinic or broker ports.
+
+## Exercise the login
+
+Run the [full provider lab command](../../TESTING.md#repeat-the-module-lab), inserting `--flutter-guest` immediately before the archive. This uses a locally signed identity. Check the wrong-origin refusal, duplicate submission, replay denial, administrative 403, patient search 200 and exact audit count. The mobile sign-in and Directory permissions remain outside the test.
+
+For a real Google check, also set the two [live Google variables](../../TESTING.md#live-google-code-exchange) and use `--live-google --flutter-guest` in that order. Check the printed certificate fingerprint independently. Open the private start URL in a fresh browser profile, complete MFA and review the native OpenEMR grant. This is the full provider permission set, including write scopes on an empty database. The guest API listener only accepts the exact capability check and test search. Wait for the result. Confirm the terminal reports one audited search, then compare the WireGuard counters and inspect `home.png` and `empty-clinic.png` in the guest staging directory. Retain only sanitized evidence from the empty clinic.
+
+Stop the test processes and relays, close the SSH forwards and remove only this run's two peers and setup keys. Repeat the assignment check and verify zero peers and keys. Remove the namespaces, staging directories, downloaded binary and volatile credentials. Stop the VM if it was started solely for the test. The clinic removes its database and temporary keys on exit. Close the dedicated Guest window to end its Google session.
+
+## Assigned VM and live broker
+
+Use this variant for the **employee bookmark** test. It needs the [assigned clone and protected routes](../../TESTING.md#assigned-vm-cold-boot-and-bookmark) and an [approved Directory reader](../../access/README.md#temporary-reader-for-the-assigned-vm-test). Skip the two-peer guest driver above. The browser, broker, guest launcher and app perform their own requests.
+
+1. Set the two live Google variables and pass `--assigned ARCHIVE MANIFEST MODULES...` to `run-lab`. The clinic only listens on Mac loopback. It installs the stock module loader, creates an empty clinic and registers the exact test redirect `https://desk.dod.localhost:18443/workspace/callback` by default. For Desk 02 use the procedure below. No transport fixture is installed. This mode lasts up to an hour.
+2. Map `workspace.dod.localhost:18443` and `desk.dod.localhost:18443` to the private NetBird proxy via a loopback TCP forward on the test client. Preserve Host including the port. Keep the NetBird issuer on `https://localhost:18445`. Forward the isolated clinic's TLS endpoint at `https://localhost:18449` privately to the management peer and the one assigned guest. Verify the fingerprints, trust only the clinic leaf in the manager's test process and the guest's disposable Chromium profile, and keep the broker and guest VMs off the public network.
+3. Privately write the approved numeric Directory ID to `provider-id` in the printed lab directory. Use the same ID with the lab's `fixture.json` clinician UUID and secret in the [broker binding](../README.md#broker-and-guest). Use `workspace-test` and the same scope manifest as the Flutter build. Never copy the fixture or Directory token to the guest. This variant expects the signed hosted domain to match the provider's primary email domain. It will refuse an alias or different domain.
+4. Verify denial with the reader off and approval with it on. Stop the clone. Sign in at the workspace bookmark in a fresh Guest browser with Google MFA, choose **Open desktop** and review the native provider consent. Confirm the assigned VM started under the limited Proxmox identity. If Google reports that interaction is required, the assigned test adapter offers one account confirmation and retries the module in the same browser. A denied consent never triggers this retry. The module must verify a fresh signed Google ID token against the pinned subject and email. The broker must redeem the actual guest-bound code.
+5. In the provider app search once for `labtest`. Require the empty result, administrative denial and the clinician audit message. Stop the reader and confirm the lease ends. Close the Guest window. After success, create an empty `finish` file inside the lab directory to stop the clinic. Otherwise interrupt the lab or wait for timeout. Tear down the test resources and verify the pilot inventory.
+
+## Reuse the Desk 02 lab
+
+Start with the existing private manager on the pilot Mac. Check `limactl list` and, when running, `limactl shell --workdir=/tmp dod-desk02 -- sudo -n qm list`. Keep template 9200 stopped and retain VM 2102. The machine is enrolled and contains private keys. Do not copy it to another tester.
+
+**Choose the smallest check.** Run `sso/module-tests/replay-pilot --check` to verify the private kit. Use `--current` to run today's module with those inputs and a test Google transport, or `--module` for the original baseline. Neither requires a Directory grant. The live procedure below is only needed for a new assigned clinic session.
+
+1. Reconnect the private SSH forwards for the pilot controller on 18445 and clinic on 18449, including the manager-to-guest loopback forwards. Check the host has no unintended Lima listeners. After reboot, verify plain mode, start the manager API services privately, reconnect the existing NetBird configurations and check the exact enrolled addresses before starting the services. The original wake token expires after one day. Renew only the VM-scoped token when necessary. The original frontend network namespace, forwards and systemd overrides were temporary. Confirm `wt0` and the broker and guest certificates again.
+2. Set `DOD_LAB_EMAIL` to the approved primary tester address and `DOD_LAB_GOOGLE_WEB` to the absolute private clinic client path. With the module prerequisites on PATH, run `sso/module-tests/replay-pilot --desk02`. This uses the current module and sets `DOD_LAB_DESK=02`. It creates a separate empty database, links only the synthetic clinician and selects `https://desk02.dod.localhost:18443/workspace/callback`. Keep the printed lab path private. A new clinic always has a new TLS leaf and client secret.
+3. On the manager, install the verified leaf as `/run/dod-clinic.crt`, set `SSL_CERT_FILE` for the broker only, and install that leaf in the guest's disposable Chromium profile. Use the [temporary reader](../../access/README.md#temporary-reader-for-the-assigned-vm-test) service overrides. Copy `access/pilot_bind.py` alongside `pilot.py` on the manager. The root SSH alias `desk02` must pin the guest key. Use a root-owned mode 0700 directory `/run/dod-pilot` with a mode 0600 `handoff.json` containing only `{"server":"https://localhost:18449","bindings":{}}`. Point the broker handoff credential at this path. Verify denial with the reader off.
+4. On the Mac set `LAB` to the printed clinic path and `DESK` to the private mode 0700 Desk 02 directory. Its `manager_hosts` must contain the independently verified SSH key with the alias `dod-desk02`. Run `python3 -B sso/module-tests/bind-desk02 --check "$LAB" "$DESK"` to compare the guest, manager and clinic without contacting Google. A live grant or existing binding stops a second setup.
+5. Only with approval for the [read-only Directory scope](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get), place the separate single-callback client in `$DESK/directory.json` with mode 0600. Repeat the last command with `--authorize` and open the printed loopback URL. The script pins the approved ID and uses SSH stdin to provision the manager. Restart `dod-workspace`, then start `dod-access.timer` and `dod-access.service` for this boot. Check the timer and direct guest result. The single-assignment reader cannot test two simultaneous assignments.
+6. For a browser run, route only the approved desk group through the private NetBird proxy. Check which source address reaches each backend before trusting it. If the assignment changes, recompute the guest and manager fingerprint and redo the binding. Verify refusal for the other user before opening a session. Stop the reader, confirm guest denial, remove the temporary grant and client, and retain the lab hardware and harness for the next run. Never snapshot an authenticated desktop.

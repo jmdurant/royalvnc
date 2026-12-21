@@ -8,7 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from test_workspace import ENTRY, LOCAL, PROXY, request
@@ -229,6 +229,19 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(self.guest(**change), (403, b""))
         self.conn.request.assert_not_called()
 
+    def test_guest_checks_provider_before_session_and_without_spending_a_code(self):
+        self.grant()
+        for change in (
+            {"HTTP_X_DOD_SERVER": None},
+            {"HTTP_X_DOD_CLIENT": None},
+            {"HTTP_X_DOD_SERVER": "https://other.invalid"},
+            {"HTTP_X_DOD_CLIENT": "another"},
+        ):
+            self.assertEqual(self.guest(PATH_INFO="/guest-access", **change), (403, b""))
+        self.assertEqual(self.guest(PATH_INFO="/guest-access"), (204, b""))
+        self.conn.request.assert_not_called()
+        self.assertEqual(self.guest()[0], 200)
+
     def test_no_token_when_revoked_during_exchange(self):
         self.grant()
 
@@ -263,3 +276,38 @@ class HandoffTests(unittest.TestCase):
         self.config["server"] = "http://clinic.invalid"
         with self.assertRaises(ValueError):
             Handoff(self.config, {})
+
+    def test_desktop_requires_the_same_subject_as_openemr(self):
+        provider = self.app.providers[LOCAL.provider] = Mock()
+        entry = {"HTTP_HOST": ENTRY, "REMOTE_ADDR": PROXY, "REQUEST_METHOD": "GET"}
+        for record in ("google", {"mode": "google"}, {"mode": "google", "google_id": "9876"}):
+            refresh.publish(policy.SNAPSHOT, self.clock(), {KEY: record})
+            self.assertEqual(request(self.app, LOCAL, "/", **entry)[0], 403)
+            for path in ("/access", "/ready", "/wake", "/signin"):
+                self.assertEqual(request(self.app, LOCAL, path)[0], 403)
+            self.assertEqual(self.guest(PATH_INFO="/guest-access"), (403, b""))
+        self.approve()
+        with patch.dict(self.policy.bindings, clear=True):
+            self.assertEqual(request(self.app, LOCAL)[0], 403)
+        provider.ready.assert_not_called()
+        provider.ready.side_effect = [False, True]
+        self.assertEqual(request(self.app, LOCAL, "/", **entry)[0], 302)
+        self.assertEqual(request(self.app, LOCAL)[0], 202)
+        provider.ready.assert_called_once_with(LOCAL, True)
+        self.assertEqual(request(self.app, LOCAL, "/ready")[0], 204)
+        provider.ready.assert_called_with(LOCAL, False)
+        self.assertEqual(self.guest(PATH_INFO="/guest-access"), (204, b""))
+        self.grant()
+        self.assertEqual(self.guest()[0], 200)
+
+    def test_recheck_after_waiting_for_the_desk_and_after_provider_io(self):
+        provider = self.app.providers[LOCAL.provider] = Mock()
+        waiting = MagicMock()
+        waiting.__enter__.side_effect = policy.SNAPSHOT.unlink
+        with patch.dict(self.app.locks, {LOCAL.email: waiting}):
+            self.assertEqual(request(self.app, LOCAL)[0], 403)
+        provider.ready.assert_not_called()
+        self.approve()
+        provider.ready.side_effect = lambda *_: self.approve("5678") or True
+        self.assertEqual(request(self.app, LOCAL, "/ready")[0], 403)
+        provider.ready.assert_called_once_with(LOCAL, False)

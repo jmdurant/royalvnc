@@ -170,6 +170,39 @@ class LauncherTests(unittest.TestCase):
         (idle.LOCK / "handoff").write_text(json.dumps(["visit", 125]))
         return access
 
+    def test_slow_flutter_start_requires_an_unexpired_viewer_and_grant(self):
+        access = self.enable_handoff()
+        marker = idle.LOCK / "handoff"
+        marker.write_text(json.dumps(["visit", 145]))
+        self.clock.return_value = 125
+        self.assertEqual(self.status()[0], 200)
+        self.clock.return_value = 140
+        self.assertEqual(self.handoff(), (200, b"approved"))
+        self.assertEqual(self.handoff(), (425, b""))
+        access.claim.assert_called_once()
+        marker.write_text(json.dumps(["visit", 145]))
+        self.clock.return_value = 145
+        self.assertEqual(self.handoff(), (403, b""))
+        access.claim.assert_called_once()
+
+    def test_slow_flutter_start_cannot_extend_a_disconnected_viewer(self):
+        access = self.enable_handoff()
+        (idle.LOCK / "handoff").write_text(json.dumps(["visit", 145]))
+        self.clock.return_value = 131
+        self.assertEqual(self.handoff(), (403, b""))
+        access.claim.assert_not_called()
+
+    def test_status_reports_pending_delivery_and_timeout_without_credentials(self):
+        self.enable_handoff()
+        self.assertEqual(json.loads(self.status()[2])["handoff"], "waiting")
+        self.clock.return_value = 125
+        self.assertEqual(json.loads(self.status()[2])["handoff"], "failed")
+        self.clock.return_value = 126
+        (idle.LOCK / "handoff").write_text(json.dumps(["visit", 137]))
+        self.assertEqual(self.handoff(), (200, b"approved"))
+        self.assertEqual(json.loads(self.status()[2])["handoff"], "delivered")
+        self.assertEqual(self.app.handoff_status("other"), "failed")
+
     def test_authenticated_desktop_rejects_a_second_viewer(self):
         self.enable_handoff()
         for path in ("/ready", "/begin"):
@@ -191,6 +224,17 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.handoff(), (200, b"approved"))
         self.assertEqual(self.handoff(), (425, b""))
         access.claim.assert_called_once_with("visit", "https://clinic.invalid", "web")
+
+    def test_flutter_preflight_and_wrong_requests_preserve_single_grant(self):
+        access = self.enable_handoff()
+        self.assertEqual(self.handoff(REQUEST_METHOD="OPTIONS"), (204, b""))
+        for change in ({"HTTP_X_NETBIRD_USER": LOCAL.email}, {"QUERY_STRING": "workspace=1"},
+                       {"CONTENT_LENGTH": "2049"}, {"CONTENT_TYPE": "text/plain"},
+                       {"PATH_INFO": "/staff/session/"}, {"HTTP_HOST": "localhost:8766"}):
+            self.assertEqual(self.handoff(**change), (403, b""))
+        access.claim.assert_not_called()
+        self.assertEqual(self.handoff(), (200, b"approved"))
+        self.assertEqual(self.handoff(), (425, b""))
 
     def test_ended_lease_and_stop_during_exchange(self):
         access = self.enable_handoff()

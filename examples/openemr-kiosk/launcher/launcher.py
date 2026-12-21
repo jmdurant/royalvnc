@@ -16,15 +16,26 @@ from idle import MAINTENANCE, STATE, launch_lock
 
 from endpoint import interface_address
 
+if __package__:
+    from . import desktop_request
+else:
+    import desktop_request
+
 UNIT = "dod-kiosk.service"
 TOKENS = Path("/run/dod-kiosk-access/tokens.json")
 REVOKED = Path("/etc/dod-revoked")
 LEASE_SECONDS = 30
+# The broker independently expires the code 50 seconds after consent.
+CLAIM_SECONDS = 45
 PAGE = Path(__file__).with_name("launch.html").read_bytes()
 HOST = os.environ["DOD_LAUNCH_HOST"]
 ASSIGNEE = os.environ["DOD_ASSIGNEE"]
 PROXY = str(ipaddress.IPv4Address(os.environ["DOD_PROXY_IP"]))
-if not re.fullmatch(r"[a-z0-9.-]+", HOST) or not re.fullmatch(r"[^,\s@]+@[^,\s@]+", ASSIGNEE):
+if (
+    (HOST not in ("desk.dod.localhost:18443", "desk02.dod.localhost:18443")
+     and not re.fullmatch(r"[a-z0-9.-]+", HOST))
+    or not re.fullmatch(r"[^,\s@]+@[^,\s@]+", ASSIGNEE)
+):
     raise ValueError("Specify one launcher hostname and one assigned email")
 if not ipaddress.IPv4Address(PROXY) in ipaddress.IPv4Network("100.64.0.0/10"):
     raise ValueError("Expected the proxy's NetBird tunnel IPv4 address")
@@ -38,14 +49,15 @@ def access_policy():
         raise ValueError("Unknown desktop access policy")
     from access_check import configured
 
-    return configured(os.environ["CREDENTIALS_DIRECTORY"])
+    return configured(
+        os.environ["CREDENTIALS_DIRECTORY"],
+        provider_url=os.environ["DOD_URL"] if HANDOFF else None,
+    )
 
 
-ACCESS = access_policy()
 HANDOFF = os.environ.get("DOD_HANDOFF") == "1"
-if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"
-                or not re.fullmatch(r"http://127[.]0[.]0[.]1:8765/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*",
-                                    os.environ.get("DOD_URL", ""))):
+ACCESS = access_policy()
+if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"):
     raise ValueError("Desktop sign-in requires directory access and a local provider build")
 
 
@@ -172,7 +184,7 @@ def launch():
             raise RuntimeError("Desktop changed during launch")
         renew(session)
         if HANDOFF and not resumed:
-            (idle.LOCK / "handoff").write_text(json.dumps([session, time.monotonic() + 25]))
+            (idle.LOCK / "handoff").write_text(json.dumps([session, time.monotonic() + CLAIM_SECONDS]))
         grant = {
             "handoff": HANDOFF,
             "token": token, "session": session, "remaining": remaining,
@@ -238,6 +250,8 @@ def application(env, start_response):
                     systemctl("stop")
                     return reply("410 Gone")
                 status = {"remaining": remaining, "lastRelease": last_release()}
+                if HANDOFF:
+                    status["handoff"] = handoff_status(session)
                 renew(session)
             return reply("200 OK", json.dumps(status).encode(), "application/json")
     except Occupied:
@@ -259,55 +273,47 @@ def eligible(session):
 
 def desktop(env, start_response):
     """Separate listener. Never dispatch this handler from the proxy application."""
-    origin = "http://127.0.0.1:8765"
+    url = os.environ["DOD_URL"] if HANDOFF and ACCESS is not None else None
+    return desktop_request.handle(env, start_response, url, issue)
 
-    def reply(status, data=b""):
-        start_response(status, [
-            ("Content-Type", "application/json"), ("Content-Length", str(len(data))),
-            ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
-            ("Access-Control-Allow-Origin", origin), ("Access-Control-Allow-Methods", "POST"),
-            ("Access-Control-Allow-Headers", "X-DOD-Request, Content-Type"),
-        ])
-        return [data]
 
-    if (not HANDOFF or ACCESS is None or env.get("REMOTE_ADDR") != "127.0.0.1"
-            or env.get("HTTP_HOST") != "127.0.0.1:8766" or env.get("HTTP_ORIGIN") != origin
-            or env["PATH_INFO"] != os.environ["DOD_URL"][len(origin):] + "session"
-            or env.get("QUERY_STRING") or "HTTP_X_NETBIRD_USER" in env):
-        return reply("403 Forbidden")
-    if env["REQUEST_METHOD"] == "OPTIONS":
-        return reply("204 No Content")
-    if (env["REQUEST_METHOD"] != "POST" or env.get("HTTP_X_DOD_REQUEST") != "1"
-            or env.get("CONTENT_TYPE") != "application/json"):
-        return reply("403 Forbidden")
+def handoff_status(session):
+    # Called under the launch lock. Never send the marker or credentials to the viewer.
     try:
-        size = int(env.get("CONTENT_LENGTH", 0))
-        if not 0 < size <= 2048:
-            return reply("403 Forbidden")
-        args = json.loads(env["wsgi.input"].read(size))
-        if (not isinstance(args, dict) or args.keys() != {"client_id", "server"}
-                or not all(isinstance(v, str) and v.isascii() and v.isprintable() for v in args.values())):
-            return reply("403 Forbidden")
-        marker = idle.LOCK / "handoff"
-        with launch_lock():
-            current, left = active_session()
-            if not current or not left or not controller(current):
-                return reply("403 Forbidden")
-            if not marker.exists():
-                return reply("425 Too Early")
-            session, deadline = json.loads(marker.read_bytes())
-            if session != current:
-                return reply("425 Too Early")
-            if not 0 < deadline - time.monotonic() <= 25 or not eligible(session):
-                return reply("403 Forbidden")
-            status, data = ACCESS.claim(session, args["server"], args["client_id"])
-            if status == 425:
-                return reply("425 Too Early")
-            marker.unlink()
-            if status == 200 and time.monotonic() < deadline and eligible(session):
-                return reply("200 OK", data)
-    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
+        current, deadline = json.loads((idle.LOCK / "handoff").read_bytes())
+        if session == current and 0 < deadline - time.monotonic() <= CLAIM_SECONDS:
+            return "waiting"
+    except FileNotFoundError:
+        try:
+            if (idle.LOCK / "delivered").read_text() == session:
+                return "delivered"
+        except OSError:
+            pass
+    except (OSError, TypeError, ValueError):
         pass
+    return "failed"
+
+
+def issue(args, reply):
+    marker = idle.LOCK / "handoff"
+    with launch_lock():
+        current, left = active_session()
+        if not current or not left or not controller(current):
+            return reply("403 Forbidden")
+        if not marker.exists():
+            return reply("425 Too Early")
+        session, deadline = json.loads(marker.read_bytes())
+        if session != current:
+            return reply("425 Too Early")
+        if not 0 < deadline - time.monotonic() <= CLAIM_SECONDS or not eligible(session):
+            return reply("403 Forbidden")
+        status, data = ACCESS.claim(session, args["server"], args["client_id"])
+        if status == 425:
+            return reply("425 Too Early")
+        marker.unlink()
+        if status == 200 and time.monotonic() < deadline and eligible(session):
+            (idle.LOCK / "delivered").write_text(session)
+            return reply("200 OK", data)
     return reply("403 Forbidden")
 
 

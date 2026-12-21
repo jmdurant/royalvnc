@@ -6,54 +6,85 @@
 <style>
 * { box-sizing:border-box }
 body { margin:0; background:#eef4f7; color:#123549; font:16px system-ui; height:100dvh; display:flex; flex-direction:column }
-main { margin:auto; background:white; border:1px solid #cedee6; padding:2rem; width:min(92%,26rem); border-radius:1rem }
-h1 { font-size:1.5rem; margin:0 }
+main { margin:auto; background:white; border:1px solid #cedee6; padding:clamp(1.4rem,6vw,2.25rem); width:min(92%,29rem); border-radius:1rem; box-shadow:0 12px 36px #1235490d }
+h1 { font-size:1.55rem; line-height:1.2; letter-spacing:-.025em; margin:0; outline:none }
+#brand { display:flex; align-items:center; gap:.65rem; margin-bottom:1.5rem; color:#056558; font-size:.95rem; font-weight:650 }
+svg { padding:.5rem; background:#e7f6f1; border-radius:.7rem }
+#privacy { margin:1.5rem 0 0; padding-top:1rem; border-top:1px solid #dbe6eb; font-size:.875rem }
 p { line-height:1.55; color:#435f70 }
 button { background:#056558; color:white; font:inherit; font-weight:600; border:0; padding:.75rem 1rem; border-radius:.5rem; cursor:pointer }
+#begin { margin-top:.35rem }
+#begin:hover { background:#034f45 }
+button:focus-visible { outline:3px solid #3897cc; outline-offset:3px }
 button:disabled { opacity:.6 }
 nav { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap; padding:.5rem 1rem; background:#102f3e; color:white }
 nav button { background:white; color:#123549; padding:.5rem .8rem }
 time { font-variant-numeric:tabular-nums; margin:0 .6rem }
 time.soon { color:#ffdb87; font-weight:bold }
 @media (max-width:480px) { nav { font-size:14px; padding:.4rem } nav span { display:none } }
+#login { padding:.65rem 1rem; text-align:center; background:#e7f6f1; color:#124a42 }
+#login.failed { background:#fff1d6; color:#6c3600 }
 iframe { border:0; width:100%; flex:1; background:#102f3e }
 [hidden] { display:none }
 </style>
 <main>
-  <h1>OpenEMR workspace</h1>
+  <div id="brand" hidden>
+    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2.5"/>
+      <path d="M12 17v4m-4 0h8M12 7v6m-3-3h6"/>
+    </svg>
+    OpenEMR workspace
+  </div>
+  <h1 tabindex="-1" aria-describedby="notice">OpenEMR workspace</h1>
   <p id="notice" role="status">Use test data only. Keep this tab open. After 30 seconds without a connection check, the desktop closes and unsaved work is lost.</p>
   <button id="begin">Open desktop</button>
+  <p id="privacy" hidden>On a shared device, sign out of Google and NetBird separately before you leave.</p>
 </main>
 <nav hidden><span>OpenEMR lab</span><time role="timer"></time><button id="media">Stop camera &amp; mic</button><button id="end">End session</button></nav>
+<div id="login" role="status" hidden></div>
 <script>
 const get = selector => document.querySelector(selector);
 let session, timer, deadline, leaseDeadline, token, lastRelease, ping = 0;
 const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
 const request = async (action, prefix='/open', signal) => {
-    const response = await fetch(prefix + '/' + action, {
-        method:'POST', redirect:'error', cache:'no-store',
-        signal,
-        headers:{'X-DOD-Request':'1', 'X-DOD-Session':session || ''}
-    });
+    let response;
+    try {
+        response = await fetch(prefix + '/' + action, {
+            method:'POST', redirect:'error', cache:'no-store',
+            signal,
+            headers:{'X-DOD-Request':'1', 'X-DOD-Session':session || ''}
+        });
+    } catch (error) {
+        // Fetch cannot distinguish TLS, a blocked redirect and a network failure.
+        if (error instanceof TypeError) throw new DOMException(action, 'NetworkError');
+        throw error;
+    }
     if (response.status === 423) throw new DOMException('Occupied', 'Occupied');
     if (response.status === 409) throw new DOMException('Maintenance', 'Maintenance');
+    // An unapproved handoff normally needs the interactive sign-in step.
+    if (action !== 'approved' && (response.status === 401 || response.status === 403)) {
+        throw new DOMException('Access denied', 'NotAllowedError');
+    }
     return response;
 };
 async function prepare() {
     const signal = AbortSignal.timeout(180000);
     const notice = get('#notice');
-    notice.textContent = 'Starting your assigned computer. This may take a few minutes…';
+    const started = performance.now();
+    const elapsed = () => Math.floor((performance.now() - started) / 1000);
+    notice.textContent = 'Requesting your assigned computer…';
     let action = 'wake';
     while (!signal.aborted) {
         const response = await request(action, '/workspace', signal);
         if (response.status === 204) break;
         if (response.status !== 202) throw Error();
+        notice.textContent = 'Starting your computer… ' + elapsed() + 's elapsed. Keep this tab open.';
         action = 'ready';
         await new Promise(resolve => setTimeout(resolve, 3000));
     }
     // A running VM can precede NetBird and launcher readiness.
-    notice.textContent = 'Connecting to your desktop…';
     while (!signal.aborted) {
+        notice.textContent = 'Your computer is running. Connecting to the desktop… ' + elapsed() + 's elapsed.';
         const response = await request('ready', '/open', signal);
         if (response.status === 204) return response.headers.get('X-DOD-Signin') === '1';
         if (![502, 503, 504].includes(response.status)) throw Error();
@@ -61,14 +92,36 @@ async function prepare() {
     }
     throw new DOMException('Timed out', 'TimeoutError');
 }
-function reset(message) {
+function reset(message, title, action = 'Open desktop') {
     clearInterval(timer);
-    session = token = null;
+    session = token = lastRelease = null;
     get('iframe')?.remove();
+    get('#media').onclick = null;
     get('nav').hidden = true;
+    get('#login').hidden = true;
     get('main').hidden = false;
+    get('#brand').hidden = get('#privacy').hidden = !title;
+    get('h1').textContent = title || 'OpenEMR workspace';
     get('#notice').textContent = message;
+    get('#begin').textContent = action;
     get('#begin').disabled = false;
+    if (title) get('h1').focus();
+}
+function ended() {
+    reset('This desktop session is no longer active. You can close this tab or open a new session.',
+        'Your session has ended');
+}
+function disconnected() {
+    reset('We lost contact with your desktop. Check your network and VPN, then try again. Unsaved work may be lost.',
+        'Connection interrupted', 'Try reconnecting');
+}
+function loginStatus(state) {
+    const banner = get('#login');
+    banner.hidden = !state || state === 'delivered';
+    banner.classList.toggle('failed', state === 'failed');
+    banner.textContent = state === 'failed'
+        ? 'OpenEMR sign-in did not finish. Choose End session, then open the desktop again.'
+        : 'Desktop connected. Waiting for the OpenEMR app to sign in…';
 }
 function display(media) {
     // Recreate the document so pending permissions and live tracks are
@@ -109,7 +162,9 @@ function pingViewer(view) {
 }
 function countdown() {
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    if (!left || Date.now() >= leaseDeadline) return reset('Connection expired. Open the desktop to reconnect.');
+    if (!left) return reset('You reached the desktop time limit. You can close this tab or open a new session.',
+        'Your session timed out');
+    if (Date.now() >= leaseDeadline) return disconnected();
     const clock = get('time');
     clock.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' remaining';
     clock.classList.toggle('soon', left <= 120);
@@ -122,26 +177,36 @@ function updateDeadline(remaining) {
 async function check(view) {
     try {
         const signal = AbortSignal.timeout(5000);
-        if (workspace && (await request('access', '/workspace', signal)).status !== 204) throw Error();
-        if (!view.isConnected) return;
+        if (workspace) {
+            const access = await request('access', '/workspace', signal);
+            if (!view.isConnected) return;
+            if (access.status !== 204) return disconnected();
+        }
         const response = await request('status', '/open', signal);
         if (!view.isConnected) return;
-        if (response.status === 410) return reset('Session ended. Open a new desktop to continue.');
-        if (!response.ok) throw Error();
+        if (response.status === 410) return ended();
+        if (!response.ok) return disconnected();
         const status = await response.json();
         if (!view.isConnected) return;
         updateDeadline(status.remaining);
+        loginStatus(status.handoff);
         if (status.lastRelease && status.lastRelease !== lastRelease) {
             lastRelease = status.lastRelease;
             if (view.dataset.media === 'true') display(false);
         }
-    } catch {
-        if (view.isConnected) reset('Access check failed. Refresh to sign in again.');
+    } catch (error) {
+        if (!view.isConnected) return;
+        if (error.name === 'NotAllowedError') {
+            return reset('We couldn’t verify your access, so we disconnected the desktop for your privacy. You can close this tab.',
+                'Your session has ended');
+        }
+        disconnected();
     }
 }
 get('#begin').onclick = async () => {
+    if (session) return;
+    reset('Opening your desktop…');
     get('#begin').disabled = true;
-    get('#notice').textContent = 'Opening your desktop…';
     try {
         if (workspace && await prepare()) {
             if ((await request('approved', '/workspace')).status !== 204) {
@@ -154,6 +219,7 @@ get('#begin').onclick = async () => {
                 return;
             }
         }
+        get('#notice').textContent = 'Opening the OpenEMR desktop…';
         const response = await request('begin');
         if (!response.ok) throw Error();
         const grant = await response.json();
@@ -168,12 +234,17 @@ get('#begin').onclick = async () => {
         timer = setInterval(countdown, 1000);
         get('main').hidden = true;
         get('nav').hidden = false;
+        loginStatus(grant.handoff ? 'waiting' : null);
         display(!grant.resumed);
     } catch (error) {
-        reset(error.name === 'Occupied'
+        reset(error.name === 'NotAllowedError'
+            ? 'We couldn’t verify your access. Reopen your workspace bookmark to check your sign-in. If this continues, contact your administrator.'
+            : error.name === 'Occupied'
             ? 'This desktop is already open. End the other session or wait 30 seconds after disconnecting.'
             : error.name === 'Maintenance'
             ? 'This desktop is being updated. Try again after the maintenance window.'
+            : error.name === 'NetworkError'
+            ? 'Could not reach the workspace. Check your VPN and any certificate warning, then reopen the bookmark.'
             : error.name === 'TimeoutError'
             ? 'Your computer is taking longer than expected. Try again or contact your administrator.'
             : 'Unable to open the desktop. Refresh to check your sign-in.');
@@ -183,15 +254,21 @@ get('#end').onclick = async () => {
     const previous = session;
     get('iframe')?.remove();
     clearInterval(timer);
+    get('#login').hidden = true;
+    get('#end').textContent = 'Ending session…';
     get('#media').disabled = true;
     get('#end').disabled = true;
     try {
         const response = await request('end', '/open', AbortSignal.timeout(15000));
-        if (!response.ok && response.status !== 410) throw Error();
-        if (previous === session) reset('Desktop closed. You are still signed into NetBird.');
+        if (previous !== session) return;
+        if (response.status === 410) return ended();
+        if (response.status !== 204) throw Error();
+        reset('Thanks for using OpenEMR. You can close this tab.', 'Your desktop is closed');
     } catch {
-        if (session === previous) reset('Could not confirm shutdown. Refresh and reconnect to end the session.');
+        if (session === previous) reset('We couldn’t confirm that the desktop closed. Wait 30 seconds, then check your workspace again.',
+            'Desktop disconnected', 'Try reconnecting');
     } finally {
+        get('#end').textContent = 'End session';
         get('#end').disabled = false;
         get('#media').disabled = false;
     }
@@ -199,9 +276,18 @@ get('#end').onclick = async () => {
 window.addEventListener('pagehide', () => reset('Open the desktop to reconnect.'));
 if (workspace && location.hash === '#approved') {
     history.replaceState(null, '', location.pathname);
-    request('approved', '/workspace').then(response => {
-        if (response.status === 204) get('#begin').click();
-    }).catch(() => reset('Reopen your workspace to sign in.'));
+    const begin = get('#begin');
+    const continuation = new AbortController();
+    window.addEventListener('pagehide', () => continuation.abort(), {once:true});
+    begin.disabled = true;
+    const signal = AbortSignal.any([continuation.signal, AbortSignal.timeout(10000)]);
+    request('approved', '/workspace', signal).then(response => {
+        if (continuation.signal.aborted) return;
+        begin.disabled = false;
+        if (response.status === 204) begin.click();
+    }).catch(() => {
+        if (!continuation.signal.aborted) reset('Reopen your workspace to sign in.');
+    });
 }
 </script>
 </html>

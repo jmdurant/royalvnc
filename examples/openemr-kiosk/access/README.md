@@ -29,6 +29,8 @@ This is a proposed physical-device test. Native VNC and manual grants are outsid
 
 ## Install the Google check
 
+Before commissioning a desktop, check both [two-step verification fields](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users) for the exact primary account. A user can complete an MFA challenge while Workspace still allows them to turn two-step verification off. The broker requires both enrollment and enforcement. See the [pilot result](../TESTING.md#google-directory-provider-check). An administrator can scope [enforcement](https://knowledge.workspace.google.com/admin/security/deploy-2-step-verification) to a pilot configuration group after checking enrollment and recovery options.
+
 Start with a drained, isolated [assigned workspace](../proxmox/workspace.md). Withhold browser routes until both sides are verified. Use the same source revision on the manager and guests. Run commands from `examples/openemr-kiosk`.
 
 1. Configure [Google Workspace via NetBird's embedded identity provider](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace) with its own web OAuth client. Require browser SSO on **every** route, a restricted pilot group and the exact assignee. Assign groups explicitly if needed. Standard Google OIDC omits groups. Enforce MFA at Google. Keep OpenEMR and Defguard credentials separate. Follow [Google's OAuth client guidance](https://developers.google.com/identity/protocols/oauth2/policies).
@@ -74,6 +76,15 @@ sudo systemctl status dod-launch --no-pager
 ```
 
 Verify the installed service drop-ins require the directory mode file on **both** peers. Without these drop-ins, the default lab setup checks assignments and browser SSO only. Do not override `DOD_ACCESS` in other environment files. Check the number of approvals in the service journal. A successful refresh can approve zero desktops.
+
+## Temporary reader for the assigned VM test
+
+Use this only on a disposable manager with one assigned synthetic desktop. The [pilot reader](pilot.py) uses an administrator's short-lived **online** grant. The requested scope can read users across the domain. The reader only calls [users.get](https://developers.google.com/workspace/admin/directory/reference/rest/v1/users/get) for the one pinned ID. Never give the browser, guest, proxy or clinic the administrator token.
+
+1. With the broker in directory mode and no other reader installed, verify denial. Use an approved, separate Google web client with the sole redirect `http://127.0.0.1:18452/directory-return`. Use authorization code with S256 PKCE, random state, `access_type=online` and `include_granted_scopes=false`. Require exactly `https://www.googleapis.com/auth/admin.directory.user.readonly`, a Bearer token valid for at most one hour and no refresh token.
+2. Read the approved primary email once. Check the exact primary address, numeric ID, active status and both 2SV flags. Pin that ID for this run. Provision `/run/dod-pilot/pilot.json` over private stdin with a root-only directory and mode 0600. Its only fields are `asset` (the independently verified fingerprint of this clone), `email`, `google_id`, `scope`, `access_token` and `expires` (integer Unix time, conservatively calculated from before the exchange). Never log the response, put tokens in command lines or write an approval manually.
+3. Install the normal broker and its access drop-in first. With a dedicated unprivileged `dod-access` user, install `access/{refresh,pilot}.py` alongside `policy.py`, plus the standard service and timer. Install [pilot.conf](pilot.conf) in `/run/systemd/system/dod-access.service.d/`. Reload systemd and **start** the timer and service for this boot only. Verify repeated successful checks and the guest's direct response. The reader rejects grants with 45 seconds or less left. A failed check removes the decision and a stopped reader loses approval within 45 seconds.
+4. Stop the timer and service, observe denial, and destroy the temporary manager and credential. Remove only the test OAuth client and its local download. Keep all production and shared OAuth registrations unchanged.
 
 ## Optional Defguard role check
 

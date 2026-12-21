@@ -9,6 +9,13 @@ VPN = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def hostname(value):
+    # Keep the port in the exact Host and Origin checks for the loopback lab.
+    if value in (
+        "workspace.dod.localhost:18443",
+        "desk.dod.localhost:18443",
+        "desk02.dod.localhost:18443",
+    ):
+        return value
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if (
         not isinstance(value, str)
