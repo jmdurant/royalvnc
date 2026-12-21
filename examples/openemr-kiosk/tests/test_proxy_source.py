@@ -1,0 +1,100 @@
+"""Replay the retained NetBird source check on a disposable 0.85.2 schema."""
+
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+
+from netbird import proxy_source
+
+
+class ProxySourceTests(unittest.TestCase):
+    def setUp(self):
+        self.db = self.enterContext(closing(sqlite3.connect(":memory:")))
+        self.settings = (
+            "practice.example.invalid",
+            "entry.practice.example.invalid",
+            "room.practice.example.invalid",
+            "Assigned employees",
+            "practice",
+            "registration",
+        )
+        domain, entry, room, group, prefix, token = self.settings
+        self.db.executescript("""
+            CREATE TABLE management_instances(id,last_seen);
+            CREATE TABLE peer_connections(peer_id,account_id,instance_id);
+            CREATE TABLE proxies(cluster_address,account_id,status,disconnected_at,last_seen);
+            CREATE TABLE proxy_access_tokens(account_id,id,revoked,expires_at,name);
+            CREATE TABLE peers(id,account_id,name,ip,ephemeral,proxy_meta_embedded,proxy_meta_cluster);
+            CREATE TABLE groups(id,account_id,name);
+            CREATE TABLE services(id,account_id,domain,auth,proxy_cluster,enabled,terminated,pass_host_header,meta_status,mode);
+            CREATE TABLE targets(account_id,service_id,target_id,target_type,path,port,enabled,protocol,access_action,
+                skip_tls_verify,direct_upstream,custom_headers,path_rewrite,middlewares);
+            INSERT INTO management_instances VALUES(1,datetime('now'));
+            INSERT INTO peer_connections VALUES(1,1,1);
+            INSERT INTO groups VALUES(1,1,'DOD users');
+        """)
+        self.db.execute(
+            "INSERT INTO proxies VALUES(?,1,'connected',NULL,datetime('now'))",
+            (domain,),
+        )
+        self.db.execute(
+            "INSERT INTO proxy_access_tokens VALUES(1,?,0,NULL,?)",
+            (token, prefix + "-proxy"),
+        )
+        self.db.execute(
+            "INSERT INTO peers VALUES(1,1,'embedded',?,1,1,?)",
+            (json.dumps("100.72.1.3"), domain),
+        )
+        self.db.executemany(
+            "INSERT INTO peers VALUES(?,1,?,NULL,0,0,NULL)",
+            [(2, prefix + "-broker"), (3, prefix + "-guests")],
+        )
+        self.db.execute("INSERT INTO groups VALUES(2,1,?)", (group,))
+        for i, host in enumerate((entry, room), 1):
+            auth = {"bearer_auth": {"enabled": True, "distribution_groups": [i]}}
+            self.db.execute(
+                "INSERT INTO services VALUES(?,1,?,?,?,1,0,1,'active','http')",
+                (i, host, json.dumps(auth), domain),
+            )
+        self.db.executemany(
+            """INSERT INTO targets VALUES(1,?,?,'peer',?,?,1,'https','inherit',0,0,NULL,'',NULL)""",
+            [
+                (1, 2, "/", 8445),
+                (2, 2, "/workspace", 8445),
+                (2, 3, "/open", 8444),
+                (2, 3, "/", 8443),
+            ],
+        )
+        self.db.commit()
+
+    def test_changed_embedded_source_without_reassignment(self):
+        self.assertEqual(proxy_source.resolve(self.db, self.settings), "100.72.1.3")
+        self.db.execute("UPDATE peers SET ip=? WHERE id=1", (json.dumps("100.78.2.5"),))
+        self.assertEqual(proxy_source.resolve(self.db, self.settings), "100.78.2.5")
+
+    def test_stale_or_ambiguous_identity_and_route_changes_fail_closed(self):
+        for change in (
+            "UPDATE management_instances SET last_seen=datetime('now','-5 minutes')",
+            "UPDATE proxies SET last_seen=datetime('now','-5 minutes')",
+            "UPDATE proxies SET status='disconnected'",
+            "UPDATE proxy_access_tokens SET revoked=1",
+            "UPDATE proxy_access_tokens SET id='other'",
+            "UPDATE peers SET proxy_meta_embedded=0",
+            "UPDATE peer_connections SET account_id=2",
+            "INSERT INTO peer_connections SELECT * FROM peer_connections",
+            "UPDATE services SET pass_host_header=0 WHERE id=1",
+            "UPDATE services SET auth=(SELECT auth FROM services WHERE id=1) WHERE id=2",
+            "UPDATE targets SET protocol='http'",
+            "UPDATE targets SET skip_tls_verify=1",
+            "UPDATE targets SET direct_upstream=1",
+            "UPDATE targets SET custom_headers='{}'",
+            "UPDATE targets SET target_id=2 WHERE port=8443",
+            "INSERT INTO targets SELECT * FROM targets WHERE port=8444",
+            "DELETE FROM targets WHERE path='/workspace'",
+        ):
+            with self.subTest(change=change):
+                self.db.execute(change)
+                with self.assertRaises(ValueError):
+                    proxy_source.resolve(self.db, self.settings)
+                self.db.rollback()

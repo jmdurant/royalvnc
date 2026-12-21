@@ -17,11 +17,13 @@ from email.parser import BytesParser
 from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from broker.handoff import Handoff
 from maintenance.identity import asset
+from pilot import clinic
 
 root = Path.cwd() / "openemr"
 lab = Path(os.environ["LAB"])
@@ -740,8 +742,52 @@ def check_google_only():
     )
 
 
+class ClinicBrowser(Browser):
+    """Exercise the retained adapter with the disposable lab's CGI transport."""
+
+    def __init__(self, mode):
+        super().__init__(mode)
+        origin = "https://clinic.invalid" + prefix
+        cfg = SimpleNamespace(
+            provider_client=client,
+            callback=lambda: callback,
+            origin=lambda role: origin,
+            plan=lambda: {"google": {"clinic": origin + clinic.RETURN}},
+        )
+        with patch.object(clinic, "LAB", lab):
+            self.adapter = clinic.Clinic(
+                cfg, {"client_id": desk_audience}, 1, fixture, binding["google_id"]
+            )
+        self.adapter.cgi = self.cgi
+        # Directory/SSH are outside the disposable lab. CGI still checks the
+        # Google identity, MFA, consent, broker challenge, client and token.
+        self.adapter.verify = lambda: None
+        self.extra = None
+
+    def cgi(self, path, *, query=None, body=None, cookies=None, bearer=None):
+        data = u.parse_qs(body, keep_blank_values=True) if body is not None else None
+        if path == clinic.TOKEN:
+            return Browser(self.mode).send("token", data=data)
+        if path.startswith(clinic.API):
+            return Browser().send(
+                path.removeprefix(clinic.API),
+                query=query,
+                extra={"HTTP_AUTHORIZATION": bearer},
+            )
+        return super().send(path.removeprefix(clinic.OAUTH), query, data, self.extra)
+
+    def send(self, path, query=None, data=None, extra=None):
+        self.extra = extra
+        raw = u.urlencode(query or {})
+        if clinic.OAUTH + path == clinic.START:
+            args = clinic.start_query(self.adapter.cfg, self.adapter.scope, raw)
+            return 303, self.adapter.authorize(args), b""
+        body = None if data is None else u.urlencode(data, doseq=True).encode()
+        return self.adapter.advance(clinic.OAUTH + path, raw, body)
+
+
 def check_broker(clinician=False, recent=False, mode="accept_recent"):
-    b = Browser(mode)
+    b = ClinicBrowser(mode) if mode == "google_only" else Browser(mode)
     desk = Desk()
     key = asset(desk)
     server = "https://clinic.invalid" + prefix
@@ -819,7 +865,11 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
         def exchange(method, path, body, headers):
             assert method == "POST" and path == prefix + "/oauth2/default/token"
             grant.update(dict(u.parse_qsl(body)))
-            status, _, data = Browser(b.mode).send("token", data=grant)
+            if isinstance(b, ClinicBrowser):
+                data = b.adapter.redeem(body.encode("ascii"))
+                status = 200
+            else:
+                status, _, data = Browser(b.mode).send("token", data=grant)
             assert status == 200 and "refresh_token" not in json.loads(data)
             response = conn.getresponse.return_value
             response.status = status
@@ -848,8 +898,10 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
                 Browser().send("fhir/Practitioner/" + binding["uuid"], extra=auth)[0]
                 == 403
             )
-            status, _, data = Browser().send(
-                "fhir/Patient", query={"_count": 1}, extra=auth
+            bearer = auth["HTTP_AUTHORIZATION"]
+            assert b.adapter.read(clinic.PRIVILEGED, {}, bearer)[0] == 403
+            status, data = b.adapter.read(
+                clinic.SEARCH, {"name": "labtest", "_count": "50"}, bearer
             )
             assert (
                 status == 200
@@ -864,7 +916,7 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
                 == "1"
             )
             print(
-                "PASS clinician can search empty lab, no administrative read with same scopes"
+                "PASS retained clinic adapter delivered a clinician grant, empty search and denied administrative read"
             )
         elif "user/Practitioner.read" in scopes:
             route = "fhir/Practitioner/" + binding["uuid"]

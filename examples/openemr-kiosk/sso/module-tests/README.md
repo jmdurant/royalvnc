@@ -68,6 +68,8 @@ Start with the existing private manager on the pilot Mac. Check `limactl list` a
 
 **Choose the smallest check.** Run `sso/module-tests/replay-pilot --check` to verify the private kit. Use `--current` to run today's module with those inputs and a test Google transport, or `--module` for the original baseline. Neither requires a Directory grant. The live procedure below is only needed for a new assigned clinic session.
 
+The current Google-only replay runs the retained [clinic adapter](../../pilot/clinic.py) between the broker and the disposable OpenEMR instance. It uses the original S256 challenge from the broker, the module's Google confirmation and the returned verifier during code redemption. The provider replay also checks the synthetic search and denial of the administrative read. Google responses, network transport and Directory approval are fixtures in this run. The retained database, user browser and VM are untouched. Use the [employee acceptance procedure](../../pilot/SETUP.md#employee-route-acceptance) for the actual HTTPS path.
+
 ### Historical disposable manager only
 
 1. For an isolated reproduction with the online-only reader, reconnect the private SSH forwards for the pilot controller on 18445 and clinic on 18449, including the manager-to-guest loopback forwards. Check the host has no unintended Lima listeners. Verify plain mode, private API listeners and enrolled peer addresses. The original disposable wake token lasted one day. Confirm `wt0` and the broker and guest certificates again.
