@@ -87,7 +87,7 @@ final class Bootstrap
                 return $this->deny();
             }
         }
-        if (!$start && $pending === null && !in_array($path, [DesktopGoogle::CALLBACK, self::MFA], true)) {
+        if (!$start && $pending === null && !in_array($path, [DesktopGoogle::CALLBACK, DesktopGoogle::CONFIRM, self::MFA], true)) {
             return null;
         }
         $client = $start ? $request->query->getString('client_id') : $session->get('client_id');
@@ -113,9 +113,32 @@ final class Bootstrap
             return $this->deny();
         }
         $this->google->check($pending, self::now());
-        if ($path === DesktopGoogle::CALLBACK && $pending['step'] === 'google' && $request->isMethod('GET')
-            && !$request->query->has('error')) {
+        if ($path === DesktopGoogle::CONFIRM && $pending['step'] === 'confirm') {
+            if (!$request->isMethod('POST') || $request->request->count() !== 1
+                || !CsrfUtils::verifyCsrfToken($request->request->getString('csrf_token_form'), $session, self::KEY)) {
+                return $this->deny();
+            }
             $session->remove(self::KEY);
+            // Keep the original OpenEMR request, broker PKCE challenge and deadline.
+            // Replace all three Google proof values for this single interactive attempt.
+            [$url, $next] = $this->google->begin(self::now(), true);
+            $next['expires'] = $pending['expires'];
+            $this->advance($next + ['step' => 'google', 'request' => $pending['request']]);
+            return self::redirect($url);
+        }
+        if ($path === DesktopGoogle::CALLBACK && $pending['step'] === 'google' && $request->isMethod('GET')) {
+            $session->remove(self::KEY);
+            if ($request->query->has('error')) {
+                if ($request->query->has('code') || !$this->google->canConfirm(
+                    $pending, $request->query->getString('state'), $request->query->getString('error')
+                )) {
+                    return $this->deny();
+                }
+                unset($pending['nonce'], $pending['state'], $pending['verifier']);
+                $pending['step'] = 'confirm';
+                $this->advance($pending);
+                return $this->confirmation();
+            }
             [$until, $decision] = $this->google->finish(
                 $pending, $request->query->getString('state'), $request->query->getString('code'), ServiceContainer::getClock()
             );
@@ -251,6 +274,30 @@ final class Bootstrap
         }
         CsrfUtils::setupCsrfKey($this->session);
         $this->session->set(self::KEY, $pending);
+    }
+
+    private function confirmation(): Response
+    {
+        $csrf = htmlspecialchars(CsrfUtils::collectCsrfToken($this->session, self::KEY), ENT_QUOTES, 'UTF-8');
+        $action = htmlspecialchars($this->issuer . DesktopGoogle::CONFIRM, ENT_QUOTES, 'UTF-8');
+        return new Response(<<<HTML
+            <!doctype html><html lang="en"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>Confirm your Google account · OpenEMR</title>
+            <style>
+            body{margin:0;background:#f4f7fa;color:#17334a;font:1rem/1.5 system-ui,sans-serif}
+            main{max-width:26rem;margin:12vh auto;padding:1.75rem;background:white;border-radius:1rem}
+            h1{font-size:1.5rem;line-height:1.25}button{background:#0b5e82;color:white;border:0;border-radius:.5rem;
+            padding:.85rem 1rem;font:inherit;font-weight:600;cursor:pointer}button:focus-visible{outline:3px solid #142d43;outline-offset:3px}
+            </style><main><strong>OpenEMR</strong><h1>Confirm your Google account</h1>
+            <p>Use the same Google Workspace account you used to open your desktop.
+            You’ll review OpenEMR permissions next.</p>
+            <form method="post" action="$action"><input type="hidden" name="csrf_token_form" value="$csrf">
+            <button type="submit">Continue with Google</button></form></main></html>
+            HTML, 200, self::headers() + [
+                'Content-Type' => 'text/html; charset=utf-8',
+                'Content-Security-Policy' => "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'",
+            ]);
     }
 
     private function challenge(): Response

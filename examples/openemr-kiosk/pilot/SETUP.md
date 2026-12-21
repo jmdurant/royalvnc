@@ -174,7 +174,7 @@ With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify `qm
 Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
 
 - Exercise the trusted issuer with the NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
-- Connect the retained synthetic clinic, module, guest and broker. Require the same Google identity. Reject a wrong user before wake. Keep consent and account confirmation explicit whenever required.
+- Install [oe-module-workspace-sso](../sso/oe-module-workspace-sso/README.md) on the stock synthetic OpenEMR clinic. Route the [one-time account confirmation POST](../sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) and normal consent requests. Connect the guest and broker. Require the same Google identity and reject a wrong user before wake.
 - Reboot the Mac, sign in to macOS and open the trusted workspace bookmark. Require ordinary browser trust, Google MFA, the assigned dashboard, an audited empty search and a denied privileged read. Repeat after logout, timeout and revocation.
 - Record five warm and five cold runs. For warm measurements time authentication completion through the first usable keyboard-driven Flutter action. Report prompts separately. The target is under 30 seconds and has yet to be measured on this route.
 - Continue the [employee, security, telehealth and scale checks](../PILOT-PLAN.md#test-in-this-order). Rehearse a rebuild on a separate clean machine before relying on this procedure for recovery.

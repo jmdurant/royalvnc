@@ -23,6 +23,7 @@ ORIGIN = "https://" + HOST
 BASE = "/oauth2/default/"
 RETURN = BASE + "workspace-return"
 DEMO_RETURN = "https://clinic.dod.vr2fit.com:19443" + RETURN
+CONFIRM = BASE + "workspace-confirm"
 CONSENT = BASE + "scope-authorize-confirm"
 POST = BASE + "device/code"
 COOKIE = "__Host-dod-lab"
@@ -52,7 +53,8 @@ def load_client(path):
     web = json.loads(path.read_bytes())["web"]
     local = ORIGIN + RETURN
     if (
-        web["redirect_uris"] not in ([local], [local, DEMO_RETURN], [DEMO_RETURN, local])
+        web["redirect_uris"]
+        not in ([local], [local, DEMO_RETURN], [DEMO_RETURN, local])
         or web.get("javascript_origins")
         or not re.fullmatch(
             r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", web["client_id"]
@@ -137,9 +139,6 @@ class Session:
         self.browser = Browser(
             "google_only", email=self.email, google_id=self.subject, hd=result["hd"]
         )
-        if ASSIGNED:
-            assert self.subject == Path("provider-id").read_text().strip()
-            return self.silent(self.assigned_request)
         self.desk = Desk()
         row = {
             "google_id": self.subject,
@@ -176,7 +175,6 @@ class Session:
             one(google, "prompt") == "none"
             and one(google, "redirect_uri") == ORIGIN + RETURN
         )
-        self.google_state = one(google, "state")
         self.stage = "silent"
         self.deadline = time.monotonic() + 180
         return location
@@ -289,7 +287,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Cache-Control", "no-store")
         self.send_header(
-            "Referrer-Policy", "same-origin" if self.path == CONSENT else "no-referrer"
+            "Referrer-Policy",
+            "same-origin"
+            if html and urlsplit(self.path).path in (CONSENT, RETURN)
+            else "no-referrer",
         )
         self.send_header(
             "Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8"
@@ -297,7 +298,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header(
             "Content-Security-Policy",
             "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-            + (" " + callback if ASSIGNED else ""),
+            + (" " + callback if ASSIGNED else "")
+            + (
+                " https://accounts.google.com"
+                if html and urlsplit(self.path).path == RETURN
+                else ""
+            ),
         )
         self.send_header("Content-Length", str(len(body)))
         if location:
@@ -404,12 +410,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(403)
         if self.command == "OPTIONS":
             return self.reply(403)
-        retry = getattr(self.server.session, "retry", None)
         if ASSIGNED and path in (START, "/begin", "/result"):
             return self.reply(404)
         if path not in (
             assigned.AUTHORIZE if ASSIGNED else START,
-            retry,
+            CONFIRM,
             RETURN,
             CONSENT,
             POST,
@@ -501,14 +506,13 @@ class Handler(BaseHTTPRequestHandler):
         if ASSIGNED and not post and url.path == assigned.AUTHORIZE:
             if (
                 s
-                and s.stage not in ("silent", "consent", "done")
+                and s.stage
+                not in ("silent", "confirmation", "interactive", "consent", "done")
                 and not (s.stage == "approved" and time.monotonic() >= s.deadline)
             ):
                 return self.reply(403)
             s = Session(self.server.web, self.server.email)
             args = assigned.start(s, url.query)
-            s.assigned_request = args
-            s.retry = "/confirm/" + secrets.token_urlsafe(24)
             location = s.silent(args)
             self.server.session = s
             print("PASS received assigned desktop authorization request", flush=True)
@@ -539,68 +543,62 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, "No active test.")
         if (
             not post
-            and self.path == (s.retry if ASSIGNED else "/begin")
+            and not ASSIGNED
+            and self.path == "/begin"
             and s.stage == "identify"
             and "verifier" not in s.initial
         ):
             return self.google(s.begin())
-        if not post and url.path == RETURN:
-            params = parse_qs(url.query, max_num_fields=24)
-            if "error" in params:
-                expected = s.google_state if s.stage == "silent" else s.initial["state"]
-                assert secrets.compare_digest(expected, one(params, "state"))
-                error = one(params, "error")
-                recoverable = error in (
-                    "consent_required",
-                    "login_required",
-                    "interaction_required",
-                    "account_selection_required",
-                )
-                print(
-                    "Google declined",
-                    s.stage,
-                    error if recoverable or error == "access_denied" else "other",
-                    flush=True,
-                )
-                if (
-                    ASSIGNED
-                    and s.stage == "silent"
-                    and recoverable
-                    and not getattr(s, "retried", False)
-                ):
-                    s.retried = True
-                    s.stage = "identify"
-                    s.initial = dict(
-                        s.credentials,
-                        email=s.email,
-                        state=secrets.token_hex(32),
-                        nonce=secrets.token_hex(32),
-                    )
-                    return self.reply(
-                        200,
-                        "<h1>Confirm your Google account</h1>"
-                        "<p>Google needs you to confirm access for the OpenEMR demo. "
-                        "Use the same Workspace account as your desktop.</p>"
-                        + "<a href='"
-                        + s.retry
-                        + "'>Continue with Google</a>",
-                        html=True,
-                    )
+        if post and self.path == CONFIRM and s.stage == "confirmation":
+            if (
+                self.headers.get_all("Origin") != [ORIGIN]
+                or self.headers.get_all("Sec-Fetch-Site") != ["same-origin"]
+                or set(form) != {"csrf_token_form"}
+            ):
+                return self.reply(403)
+            status, location, _ = s.request(
+                "workspace-confirm",
+                data={"csrf_token_form": one(form, "csrf_token_form")},
+            )
+            if status != 303:
                 s.stage = "done"
-                self.reply(
-                    403,
-                    "Google sign-in did not complete. Reopen the workspace bookmark.",
+                return self.reply(
+                    403, "Confirmation expired. Reopen the workspace bookmark."
                 )
-                if not ASSIGNED:
+            s.stage = "interactive"
+            return self.google(location)
+        if not post and url.path == RETURN:
+            params = parse_qs(url.query, keep_blank_values=True, max_num_fields=24)
+            if s.stage == "identify" and not ASSIGNED:
+                if "error" in params:
+                    assert secrets.compare_digest(
+                        s.initial["state"], one(params, "state")
+                    )
+                    s.stage = "done"
+                    self.reply(403, "Google sign-in did not complete.")
                     self.server.done.set()
-                return
-            if s.stage == "identify":
+                    return
                 return self.google(s.authorize(params))
-            if s.stage == "silent":
+            if s.stage in ("silent", "interactive"):
                 s.stage = "checking"
+                # Only the OpenEMR module interprets the Google response and
+                # decides if another browser interaction is permitted.
                 status, location, body = s.request(
-                    "workspace-return", {k: one(params, k) for k in ("code", "state")}
+                    "workspace-return",
+                    {
+                        k: one(params, k)
+                        for k in ("state", "code", "error")
+                        if k in params
+                    },
                 )
+                if status == 200:
+                    assert (
+                        not location
+                        and b"workspace-confirm" in body
+                        and b"csrf_token_form" in body
+                    )
+                    s.stage = "confirmation"
+                    return self.reply(200, body, html=True)
                 if status == 403:
                     stale = b"Recent Google multi-factor" in body
                     print("OpenEMR refused. Fresh MFA required:", stale, flush=True)
@@ -612,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
                 assert status == 303 and location == ORIGIN + CONSENT
                 s.stage = "consent"
                 print(
-                    "PASS OpenEMR verified silent Google callback and accepted recent MFA",
+                    "PASS OpenEMR verified Google callback and accepted recent MFA",
                     flush=True,
                 )
                 return self.reply(303, location=CONSENT)
@@ -697,9 +695,24 @@ def run():
     assert re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+", email)
     if ASSIGNED:
         assert fixture["staffEmail"] == email
-        assert db("SELECT google_signin_email FROM users WHERE id=1 AND username='labclinician'") == email
-        assert db("SELECT COUNT(*) FROM users WHERE active=1 AND google_signin_email IS NOT NULL AND google_signin_email<>''") == "1"
-        assert db("SELECT redirect_uri FROM oauth_clients WHERE client_id='workspace-test'") == callback
+        assert (
+            db(
+                "SELECT google_signin_email FROM users WHERE id=1 AND username='labclinician'"
+            )
+            == email
+        )
+        assert (
+            db(
+                "SELECT COUNT(*) FROM users WHERE active=1 AND google_signin_email IS NOT NULL AND google_signin_email<>''"
+            )
+            == "1"
+        )
+        assert (
+            db(
+                "SELECT redirect_uri FROM oauth_clients WHERE client_id='workspace-test'"
+            )
+            == callback
+        )
     web = load_client(Path(os.environ["DOD_LAB_GOOGLE_WEB"]))
     assert db("SELECT COUNT(*) FROM patient_data") == "0"
     assert db("SELECT COUNT(*) FROM login_mfa_registrations") == "0"

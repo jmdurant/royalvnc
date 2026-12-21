@@ -4,11 +4,19 @@ This staff-only pilot connects the [assigned desktop broker](../README.md) to st
 
 ## What a staff member does
 
-1. Open the assigned desktop in the browser profile used for NetBird and Google. With an existing Google session and prior consent, Google can recognize the assigned account silently. A missing session or consent ends this attempt.
+1. Open the assigned desktop in the browser profile used for NetBird and Google. With an existing Google session and prior consent, Google can recognize the assigned account silently. If Google needs interaction, the module offers **Continue with Google** once. Use the same account. Denying consent ends the attempt.
 2. On a Google-only desk, recent Google MFA leads to OpenEMR permission review. If Google cannot confirm recent MFA, sign in to Google again with MFA and restart from the assigned desktop. Other policies can ask for an OpenEMR authenticator code. Review and approve the OpenEMR permissions.
 3. The broker can now exchange the code once for the assigned Flutter guest. Google credentials stay in the viewer and on the authorization server. The guest gets a short-lived OpenEMR access token. It has no refresh token.
 
 The module replaces the OpenEMR password step for the desk. A VPN connection alone grants no OpenEMR access. Local lockouts still apply. Google approval never resets a local MFA failure counter.
+
+## Confirm an account when Google needs interaction
+
+Keep the authorization and callback paths under the same trusted HTTPS origin and installation prefix. Route GET `/oauth2/default/workspace-authorize`, GET `/oauth2/default/workspace-return` and POST `/oauth2/default/workspace-confirm` to the enabled module. Preserve the native OpenEMR session cookie and normal consent endpoints. The Google client registers only the return path for each approved origin. The confirmation form posts to the clinic. Its 303 response sends the browser to Google. Allow that destination in the form action policy.
+
+The first Google request still uses `prompt=none`. Only a matching state and one of `consent_required`, `login_required`, `interaction_required` or `account_selection_required` can produce the confirmation form. The module accepts a single CSRF-protected POST, rotates the session, generates a new Google state, nonce and S256 verifier and preserves the original three-minute deadline and broker challenge. Google chooses the required interaction. A cancelled, mismatched, expired or repeated response ends the attempt. Confirmation does not satisfy MFA or approve OpenEMR permissions.
+
+Run `sso/module-tests/replay-pilot --current` from the kiosk directory with the [saved inputs](../../PILOT-PLAN.md#keep-the-harness-between-runs). Verify the confirmation and Google-only broker results. For the live retest use a fresh Google session and then an already authorized session. Confirm the correct account, native consent and exactly one broker redemption. Check cancellation and a mismatched account separately.
 
 ## Google MFA policy
 

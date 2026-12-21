@@ -206,6 +206,10 @@ def google(b, wrong_state=False, wrong_key=False, **changes):
         }
     else:
         assert "claims" not in q
+    return google_return(b, q, wrong_state, wrong_key, **changes)
+
+
+def google_return(b, q, wrong_state=False, wrong_key=False, **changes):
     claims = {
         "iss": "https://accounts.google.com",
         "iat": int(time.time()),
@@ -549,6 +553,93 @@ def check_google_mfa():
     )
 
 
+def silent_start(b=None):
+    b = b or Browser("google_only")
+    status, url, _ = b.send("workspace-authorize", b.args)
+    assert status == 303
+    q = dict(u.parse_qsl(u.urlsplit(url).query))
+    assert q["prompt"] == "none"
+    return b, q
+
+
+def confirm(reason="consent_required", b=None):
+    b, q = silent_start(b)
+    status, location, page = b.send(
+        "workspace-return", {"error": reason, "state": q["state"]}
+    )
+    assert status == 200 and not location and b"Confirm your Google account" in page
+    assert b"/oauth2/default/workspace-confirm" in page
+    assert q["state"].encode() not in page and binding["email"].encode() not in page
+    parsed = Fields()
+    parsed.feed(page.decode())
+    assert set(parsed.data) == {"csrf_token_form"}
+    return b, q, parsed.data
+
+
+def retry(reason="consent_required", b=None):
+    b, original, form = confirm(reason, b)
+    status, url, _ = b.send("workspace-confirm", data=form)
+    assert status == 303 and u.urlsplit(url).hostname == "accounts.google.com", status
+    q = dict(u.parse_qsl(u.urlsplit(url).query))
+    assert "prompt" not in q and "offline" not in q.values()
+    for field in ("state", "nonce", "code_challenge"):
+        assert original[field] != q[field]
+    for field in (
+        "client_id",
+        "redirect_uri",
+        "claims",
+        "scope",
+        "login_hint",
+        "code_challenge_method",
+    ):
+        assert original[field] == q[field]
+    return b, original, form, q
+
+
+def check_confirmation():
+    fresh = {"amr": ["pwd", "mfa"], "auth_time": int(time.time()) - 5}
+    b, _, _, q = retry()
+    assert google_return(b, q, **fresh) == 303 and b.next_page.endswith(
+        "/scope-authorize-confirm"
+    )
+    consent_page(b)
+    for error in ("access_denied", "server_error", "invalid_request"):
+        b, original = silent_start()
+        deny(b, "workspace-return", query={"error": error, "state": original["state"]})
+    for changes in ({"state": "wrong"}, {"code": "mixed"}):
+        b, original = silent_start()
+        deny(
+            b,
+            "workspace-return",
+            query={"error": "login_required", "state": original["state"], **changes},
+        )
+    b, _, form = confirm("account_selection_required")
+    deny(b, "workspace-confirm", data={"csrf_token_form": "wrong"})
+    deny(b, "workspace-confirm", data=form)
+    b, _, form = confirm()
+    deny(b, "workspace-confirm", query=form)
+    b, _, form = confirm()
+    deny(
+        b,
+        "workspace-confirm",
+        data=form,
+        extra={"LAB_NOW": str(int(time.time()) + 181)},
+    )
+    b, _, form, _ = retry("interaction_required")
+    deny(b, "workspace-confirm", data=form)
+    b, _, _, q = retry("login_required")
+    deny(b, "workspace-return", query={"error": "login_required", "state": q["state"]})
+    b, original, _, _ = retry()
+    assert google_return(b, original, **fresh) == 403
+    b, _, _, q = retry()
+    assert google_return(b, q, sub="999", **fresh) == 403
+    b, _, _, q = retry()
+    assert google_return(b, q, amr=["pwd"], auth_time=int(time.time())) == 403
+    print(
+        "PASS module-owned confirmation, fresh Google PKCE, native consent, CSRF, replay, wrong identity and missing MFA"
+    )
+
+
 def check_google_only():
     now = int(time.time())
     fresh = {"amr": ["pwd", "mfa"], "auth_time": now - 5}
@@ -670,7 +761,18 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
         (server + "/oauth2/default/workspace-authorize?").encode()
     )
     b.args = dict(u.parse_qsl(u.urlsplit(url.decode()).query))
-    values = consent(b, recent)
+    if mode == "google_only":
+        # Prove that replacing the Google verifier preserves the broker verifier,
+        # original native grant, client binding and clinician identity.
+        _, _, _, q = retry(b=b)
+        assert (
+            google_return(b, q, amr=["pwd", "mfa"], auth_time=int(time.time()) - 5)
+            == 303
+        )
+        assert b.next_page.endswith("/scope-authorize-confirm")
+        values = consent_page(b)
+    else:
+        values = consent(b, recent)
     status, url, _ = b.send(
         "device/code", data={**values, "proceed": 1, "persist_login": 1}
     )
@@ -815,6 +917,7 @@ def reenroll():
 
 
 if __name__ == "__main__":
+    check_confirmation()
     check_refusals()
     check_google_mfa()
     check_google_only()

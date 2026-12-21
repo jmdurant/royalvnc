@@ -15,6 +15,7 @@ final class DesktopGoogle
 {
     public const START = '/workspace-authorize';
     public const CALLBACK = '/workspace-return';
+    public const CONFIRM = '/workspace-confirm';
     public readonly GoogleMfa $mfa;
 
     /** Keep the ordinary OpenEMR client unchanged. Pin the optional desk client to its project. */
@@ -100,10 +101,12 @@ final class DesktopGoogle
         return $google;
     }
 
-    public function begin(int $now): array
+    public function begin(int $now, bool $interactive = false): array
     {
         $google = $this->google();
-        $google->setPrompt('none');
+        if (!$interactive) {
+            $google->setPrompt('none');
+        }
         $google->setLoginHint($this->binding['google_id']);
         $google->setState($state = bin2hex(random_bytes(32)));
         $nonce = bin2hex(random_bytes(32));
@@ -113,10 +116,19 @@ final class DesktopGoogle
             $params['claims'] = GoogleMfa::request();
         }
         $url = $google->createAuthUrl(['openid', 'email'], $params);
-        return [$url, compact('state', 'nonce', 'verifier') + [
+        return [$url, compact('state', 'nonce', 'verifier', 'interactive') + [
             'expires' => $now + 180, 'client' => $this->client, 'binding' => $this->binding,
             'issuer' => $this->issuer, 'audience' => $this->audience,
         ]];
+    }
+
+    public function canConfirm(array $pending, string $state, string $error): bool
+    {
+        return ($pending['interactive'] ?? null) === false
+            && !empty($pending['state']) && hash_equals($pending['state'], $state)
+            && in_array($error, [
+                'login_required', 'consent_required', 'interaction_required', 'account_selection_required',
+            ], true);
     }
 
     public function check(array $pending, int $now): void
