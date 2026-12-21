@@ -32,7 +32,7 @@ if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab') {
 }
 $repo = new ClientRepository();
 $client = $repo->getRawClientRow($settings['client']);
-$user = sqlQueryNoLog("SELECT uuid,google_signin_email FROM users WHERE username='labclinician' AND active=1");
+$user = sqlQueryNoLog("SELECT id,uuid,google_signin_email FROM users WHERE username='labclinician' AND active=1");
 $checks = [
     'empty clinic' => (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] === 0,
     'SSO module enabled' => (int) sqlQueryNoLog("SELECT mod_active FROM modules WHERE mod_directory='oe-module-workspace-sso'")['mod_active'] === 1,
@@ -54,4 +54,34 @@ $checks['provider scopes'] = $actual === $expected && !in_array('offline_access'
 foreach ($checks as $name => $ok) {
     echo ($ok ? 'PASS ' : 'FAIL ') . "$name\n";
 }
-exit(in_array(false, $checks, true) ? 1 : 0);
+if (in_array(false, $checks, true)) {
+    exit(1);
+}
+if ($argc === 1) {
+    exit(0);
+}
+// The empty clinic has its own Google client. Use it as the site's actual
+// audience. The module's separate-client option is for shared installations.
+if ($argc !== 2 || !in_array($argv[1], ['configure', 'verify'], true)) {
+    exit(1);
+}
+$id = getenv('DOD_CLINIC_CLIENT');
+if (!is_string($id) || !preg_match('/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/D', $id)
+    || (int)sqlQueryNoLog("SELECT gl_value FROM globals WHERE gl_name='google_signin_enabled'")['gl_value'] !== 1) {
+    exit(1);
+}
+$current = static fn (): string => sqlQueryNoLog("SELECT gl_value FROM globals WHERE gl_name='google_signin_client_id'")['gl_value'];
+if ($argv[1] === 'configure' && $current() !== $id) {
+    $previous = $current();
+    if (!is_file('initial-audience') && file_put_contents('initial-audience', $previous, LOCK_EX) === false) {
+        exit(1);
+    }
+    if (file_get_contents('initial-audience') !== $previous) {
+        exit(1);
+    }
+    sqlStatementNoLog("UPDATE globals SET gl_value=? WHERE gl_name='google_signin_client_id' AND gl_value=?", [$id, $previous]);
+}
+if ($current() !== $id || (int)$user['id'] < 1) {
+    exit(1);
+}
+echo 'STAFF ' . (int)$user['id'] . "\n";

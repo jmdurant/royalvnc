@@ -8,6 +8,7 @@ umask 077
 sites=$(python3 -B deployment.py edge deployment.json)
 controller_port=$(python3 -B deployment.py controller deployment.json)
 unset DOD_CONTROLLER_PORT DOD_SITES DOD_LOGIN_HOST DOD_CONTROLLER_NET DOD_PRIVATE_IP
+unset DOD_CLINIC_HOST DOD_CLINIC_AUTHORITY
 ip=$(tailscale ip -4)
 python3 - "$ip" <<'PY'
 import ipaddress,sys
@@ -17,8 +18,9 @@ PY
 image=$(docker image inspect "${DOD_CADDY_IMAGE:-practice-local-caddy}" --format '{{.Id}}')
 [[ $image =~ ^sha256:[a-f0-9]{64}$ ]]
 [[ $DOD_DNS_FILE =~ ^/[-A-Za-z0-9_./]+$ ]]
-mkdir -p private/data
-chmod 700 private private/data
+mkdir -p private/data private/links
+chmod 700 private private/data private/links
+[[ ! -L private/links && -O private/links ]]
 controller="${DOD_CONTROLLER_DIR:-$HOME/dod-netbird-pilot}"
 cmp -s deployment.json "$controller/deployment.json" || { echo "Controller and edge profiles differ" >&2; exit 1; }
 cert="$controller/private/tls.crt"

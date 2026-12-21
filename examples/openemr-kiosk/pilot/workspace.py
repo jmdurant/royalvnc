@@ -6,6 +6,8 @@ import ipaddress
 import json
 import os
 import plistlib
+import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -24,6 +26,7 @@ SCRIPT = BASE / "workspace.py"
 LIMA = "/opt/homebrew/bin/limactl"
 LABEL = "com.desktopondemand.openemr"
 PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
+CLINIC_PLIST = PLIST.with_name(LABEL + ".clinic.plist")
 SSH = [
     "/usr/bin/ssh",
     "-F",
@@ -60,7 +63,7 @@ class Workspace:
             raise ValueError("Unexpected manager")
         return row["status"]
 
-    def supervisor_links(self):
+    def controller_ssh(self):
         peers = json.loads(output(["/usr/local/bin/tailscale", "status", "--json"]))[
             "Peer"
         ]
@@ -75,20 +78,23 @@ class Workspace:
         ):
             raise ValueError("Missing trusted controller host")
 
+        return (
+            SSH + ["-o", f'UserKnownHostsFile="{known}"', "-o", "HostKeyAlias=" + host],
+            self.cfg.ssh_user + "@" + host[:-1],
+        )
+
+    def supervisor_links(self):
         def forward(port):
             return f"127.0.0.1:{port}:127.0.0.1:{port}"
 
+        ssh, host = self.controller_ssh()
         return [
-            SSH
+            ssh
             + [
-                "-o",
-                f'UserKnownHostsFile="{known}"',
-                "-o",
-                "HostKeyAlias=" + host,
                 "-N",
                 "-L",
                 forward(self.cfg.controller_port),
-                self.cfg.ssh_user + "@" + host[:-1],
+                host,
             ],
             self.manager_ssh()
             + [
@@ -100,6 +106,58 @@ class Workspace:
                 self.cfg.node,
             ],
         ]
+
+    def clinic_link(self):
+        # SSH on the controller leaves the socket after disconnect. Only
+        # reclaim an inactive socket in the service owner's private directory.
+        ssh, host = self.controller_ssh()
+        remote = output(
+            ssh
+            + [
+                host,
+                """set -eu
+cd "$HOME/dod-private-edge/private/links"
+test "$(stat -c %u:%a .)" = "$(id -u):700"
+test ! -L clinic.sock
+if test -S clinic.sock; then
+    test -O clinic.sock
+    if ss -xlH | grep -Fq "$(pwd -P)/clinic.sock"; then exit 1; fi
+    unlink clinic.sock
+fi
+test ! -e clinic.sock
+pwd -P""",
+            ]
+        )
+        if not re.fullmatch(
+            r"/[-A-Za-z0-9_./]+/dod-private-edge/private/links", remote
+        ):
+            raise ValueError("Invalid private edge directory")
+        return ssh + [
+            "-N",
+            "-L",
+            f"127.0.0.1:{self.cfg.clinic_port}:127.0.0.1:{self.cfg.https_port}",
+            "-R",
+            f"{remote}/clinic.sock:{BASE / 'clinic.sock'}",
+            host,
+        ]
+
+    def clinic_check(self):
+        cfg = self.cfg
+        reply = output(
+            [
+                "/usr/bin/curl",
+                "-q",
+                "--noproxy",
+                "*",
+                "--max-time",
+                "6",
+                "-fsS",
+                "--connect-to",
+                f"{cfg.host('clinic')}:{cfg.https_port}:127.0.0.1:{cfg.clinic_port}",
+                cfg.origin("clinic") + "/_pilot/clinic",
+            ]
+        )
+        return reply == cfg.fingerprint()
 
     def manager_ssh(self):
         known = self.desk / "manager_hosts"
@@ -216,6 +274,7 @@ class Workspace:
                 for label in deployment.ROLES
             }
             jobs["login_issuer"] = pool.submit(self.probe, "login", discovery=True)
+            jobs["clinic_service"] = pool.submit(self.clinic_check)
             jobs["manager"] = pool.submit(self.manager, "check")
             for name, future in jobs.items():
                 try:
@@ -227,7 +286,7 @@ class Workspace:
                     info[name] = False
         return info
 
-    def supervise(self):
+    def supervise(self, clinic=False):
         children = []
 
         def finish(*_):
@@ -235,8 +294,15 @@ class Workspace:
 
         signal.signal(signal.SIGTERM, finish)
         try:
-            self.ensure()
-            for link in self.supervisor_links():
+            if clinic:
+                links = [
+                    self.clinic_link(),
+                    [sys.executable, "-B", str(BASE / "clinic.py"), "serve"],
+                ]
+            else:
+                self.ensure()
+                links = self.supervisor_links()
+            for link in links:
                 children.append(
                     subprocess.Popen(
                         link,
@@ -246,6 +312,9 @@ class Workspace:
                     )
                 )
             while all(child.poll() is None for child in children):
+                if clinic:
+                    time.sleep(1)
+                    continue
                 report = {"checked": int(time.time()), "checks": self.health()}
                 tmp = BASE / "health.tmp"
                 tmp.write_text(json.dumps(report) + "\n")
@@ -259,7 +328,33 @@ class Workspace:
                 if child.poll() is None:
                     child.terminate()
             for child in children:
-                child.wait(timeout=8)
+                child.wait(timeout=35 if clinic else 8)
+
+    def install_clinic(self):
+        if not (BASE / "clinic/retained-clinic").is_file():
+            raise ValueError("Prepare the synthetic clinic first")
+        binaries = [shutil.which(name) for name in ("mariadbd", "php", "php-cgi")]
+        if not all(binaries):
+            raise ValueError("Add MariaDB and PHP to PATH first")
+        for name in ("clinic.py", "check-clinic.php"):
+            copy = BASE / (name + ".next")
+            copy.write_bytes(Path(__file__).with_name(name).read_bytes())
+            copy.chmod(0o600)
+            copy.replace(BASE / name)
+        job = plistlib.loads(PLIST.read_bytes())
+        job["Label"] = LABEL + ".clinic"
+        job["ProgramArguments"] = [
+            "/usr/bin/python3",
+            "-B",
+            str(SCRIPT),
+            "serve-clinic",
+        ]
+        paths = [str(Path(p).parent) for p in binaries]
+        job["EnvironmentVariables"]["PATH"] = (
+            ":".join(dict.fromkeys(paths)) + ":" + job["EnvironmentVariables"]["PATH"]
+        )
+        CLINIC_PLIST.write_bytes(plistlib.dumps(job))
+        print("Installed the retained clinic LaunchAgent.")
 
     def install(self):
         if not self.desk.is_dir() or not (self.desk / "manager_hosts").is_file():
@@ -309,6 +404,10 @@ def main():
     action = sys.argv[1] if len(sys.argv) == 2 else ""
     if action == "install":
         app.install()
+    elif action == "install-clinic":
+        app.install_clinic()
+    elif action == "serve-clinic":
+        app.supervise(clinic=True)
     elif action == "supervise":
         app.supervise()
     elif action in ("start", "stop"):
@@ -325,7 +424,9 @@ def main():
             )
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
-        sys.exit("Usage: workspace.py install|check|start|stop|open|supervise")
+        sys.exit(
+            "Usage: workspace.py install|install-clinic|check|start|stop|open|supervise|serve-clinic"
+        )
 
 
 if __name__ == "__main__":

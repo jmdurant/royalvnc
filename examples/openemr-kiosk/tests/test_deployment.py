@@ -89,6 +89,10 @@ class DeploymentTests(unittest.TestCase):
             "https://west-wing.dod.localhost:18443/workspace/callback",
         )
         self.assertIn("DOD_LOGIN_HOST=auth.team.example.invalid", self.cli("edge"))
+        self.assertIn("DOD_CLINIC_HOST=chart.team.example.invalid", self.cli("edge"))
+        self.assertIn(
+            "DOD_CLINIC_AUTHORITY=chart.team.example.invalid\n", self.cli("edge")
+        )
         self.assertIn("DOD_CONTROLLER_PORT=24112", self.cli("edge"))
         bridge = self.cli("bridge")
         self.assertIn("vmbr83", bridge)

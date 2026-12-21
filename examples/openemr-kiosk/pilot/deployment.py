@@ -292,6 +292,8 @@ def main():
     elif args.action == "edge":
         print("DOD_SITES=" + ", ".join(cfg.origin(role) for role in ROLES))
         print("DOD_LOGIN_HOST=" + cfg.host("login"))
+        print("DOD_CLINIC_HOST=" + cfg.host("clinic"))
+        print("DOD_CLINIC_AUTHORITY=" + cfg.authority("clinic"))
         print(f"DOD_CONTROLLER_PORT={cfg.controller_port}")
     else:
         print(json.dumps(cfg.clinic_settings(loopback=args.action == "loopback")))

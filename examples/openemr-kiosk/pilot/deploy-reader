@@ -23,6 +23,7 @@ FILES = (
     "pilot/manager.py",
     "pilot/deployment.py",
     "broker/workspace.py",
+    "broker/handoff.py",
     "broker/assignment.py",
     "pilot/reader.conf",
     "pilot/install-reader",

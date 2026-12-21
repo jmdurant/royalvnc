@@ -1,6 +1,7 @@
 """Synthetic staff only. The HTTPS token endpoint is the one test double here."""
 
 import base64
+import hashlib
 import io
 import json
 import tempfile
@@ -17,6 +18,7 @@ from access import policy, refresh
 from broker.handoff import Handoff, challenge
 from broker.workspace import Workspace
 from maintenance.identity import asset
+from pilot import manager
 
 KEY = asset(LOCAL)
 SESSION = "f" * 32
@@ -138,6 +140,28 @@ class HandoffTests(unittest.TestCase):
         reply = Mock()
         (body,) = self.app(dict(env, **changes), reply)
         return int(reply.call_args.args[0].split()[0]), body
+
+    def test_exact_signin_is_consumed_once_and_expires(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.policy.receipts = folder
+        with (
+            patch.object(manager, "RUNTIME", folder),
+            patch("broker.handoff.time.CLOCK_BOOTTIME", 0, create=True),
+            patch("broker.handoff.time.clock_gettime", return_value=55),
+        ):
+            self.begin()
+            receipt = folder / (KEY + ".signin")
+            self.assertNotIn(self.params["state"][0], receipt.read_text())
+            digest = hashlib.sha256(urlencode(self.params, doseq=True).encode()).hexdigest()
+            for value, now in (("0"*64, 56), (digest, 54), (digest, 235)):
+                with self.assertRaises(ValueError):
+                    manager.claim(KEY, value, now)
+            manager.claim(KEY, digest, 56)
+            with self.assertRaises(FileNotFoundError):
+                manager.claim(KEY, digest, 57)
+            self.begin()
+            with self.assertRaises(ValueError):
+                manager.claim(KEY, digest, 58)
 
     def test_only_one_direct_claim_can_exchange_the_code(self):
         self.grant()

@@ -1,8 +1,11 @@
 """VM controls on the dedicated retained host. Never take a VM ID from HTTP."""
 
 import argparse
+import fcntl
+import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -15,6 +18,60 @@ from proxmox.desktop import Proxmox, clone_uuid
 from proxmox.provision import PVE
 
 CONFIG = Path("/etc/dod-workspace")
+RUNTIME = Path("/run/dod-workspace")
+
+
+def claim(key, digest, now):
+    """Match a sign-in once, including its exact PKCE challenge and state."""
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Invalid sign-in")
+    path = RUNTIME / (key + ".signin")
+    # Compare the opened inode before removing the receipt. Concurrent
+    # consumption of the same receipt must fail even across SSH processes.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+        fcntl.flock(source, fcntl.LOCK_EX)
+        record = json.loads(source.read(256))
+        if (
+            not os.path.samestat(os.fstat(source.fileno()), path.lstat())
+            or not 0 <= now - record["started"] < 180
+            or not hmac.compare_digest(record["digest"], digest)
+        ):
+            raise ValueError("Stale sign-in")
+        path.unlink()
+
+
+def clinician(cfg, request):
+    """Only over the pinned SSH link. Never include this in health output."""
+    from access import policy
+
+    (desk,) = directory(CONFIG / "assignments", None).values()
+    cfg.require_desk(desk)
+    key = asset(desk)
+    subject = policy.subject(key)
+    if (
+        not subject
+        or desk.node != os.uname().nodename
+        or not re.fullmatch("[0-9]{1,40}", subject)
+        or (CONFIG / "maintenance" / key).exists()
+        or request["email"] != desk.email
+    ):
+        raise ValueError("Clinic unavailable")
+    if request.get("action") != "preflight":
+        binding = json.loads(Path("/run/dod-pilot/handoff.json").read_bytes())
+        row = binding["bindings"][key]
+        if (
+            cfg.assignment != "https"
+            or binding["server"] != cfg.origin("clinic")
+            or row["google_id"] != subject
+            or row["client_id"] != cfg.provider_client
+            or row["uuid"] != request["uuid"]
+            or request["action"] not in ("check", "claim")
+        ):
+            raise ValueError("Clinic assignment mismatch")
+        if request["action"] == "claim":
+            claim(key, request["digest"], policy.now())
+    return subject
+
 
 # Use the same lock and activity checks as the installed idle timer. A power
 # request must not race an incoming launch. No forced power-off fallback.
@@ -161,12 +218,17 @@ def inspect(provider, desk, cfg):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check", "start", "stop"])
+    parser.add_argument("action", choices=["check", "start", "stop", "clinic"])
     parser.add_argument("--profile-id")
     args = parser.parse_args()
     cfg = deployment.load(deployment.MANAGER, owner=0)
     if args.profile_id is not None and args.profile_id != cfg.fingerprint():
         raise ValueError("Manager and supervisor profiles differ")
+    if args.action == "clinic":
+        if not args.profile_id:
+            raise ValueError("Missing profile")
+        print(clinician(cfg, json.loads(sys.stdin.buffer.read(1024))))
+        return
     provider, desk = target(cfg)
     if args.action == "check":
         print(json.dumps(inspect(provider, desk, cfg)))

@@ -1,0 +1,756 @@
+"""Retained empty OpenEMR clinic. Socket-only MariaDB and a private SSH upstream."""
+
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import socket
+import socketserver
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from email.parser import BytesParser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+if __package__:
+    from . import deployment, workspace
+else:
+    import deployment
+    import workspace
+
+BASE = deployment.BASE
+LAB = BASE / "clinic"
+HERE = Path(__file__).resolve().parent
+SOCKET = BASE / "clinic.sock"
+OAUTH = "/oauth2/default/"
+API = "/apis/default/"
+COOKIE = "__Host-workspace-clinic"
+START = OAUTH + "workspace-authorize"
+RETURN = OAUTH + "workspace-return"
+CONFIRM = OAUTH + "workspace-confirm"
+CONSENT = OAUTH + "scope-authorize-confirm"
+SUBMIT = OAUTH + "device/code"
+TOKEN = OAUTH + "token"
+SEARCH = API + "fhir/Patient"
+PRIVILEGED = API + "fhir/LicenseVerification/access"
+# This origin is fixed by the guest's loopback-only application server.
+GUEST = "http://127.0.0.1:8765"
+FORM = "application/x-www-form-urlencoded"
+GOOGLE = "https://accounts.google.com/o/oauth2/"
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Clinic check failed")
+
+
+def owned(path, kind=stat.S_ISREG):
+    info = path.lstat()
+    require(
+        kind(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+    )
+
+
+def credentials(cfg, path):
+    owned(path)
+    require(path.stat().st_size < 16384)
+    web = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)["web"]
+    # A download can predate adding the HTTPS URI in Google Cloud. Check the
+    # exact live URI separately by following a request to the provider.
+    redirects = web["redirect_uris"]
+    allowed = {cfg.plan()[k]["clinic"] for k in ("google", "loopback_google")}
+    require(
+        redirects
+        and len(redirects) == len(set(redirects))
+        and set(redirects) <= allowed
+        and not web.get("javascript_origins")
+        and web["auth_uri"] == GOOGLE + "auth"
+        and web["token_uri"] == "https://oauth2.googleapis.com/token"
+        and re.fullmatch(
+            r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", web["client_id"]
+        )
+        and isinstance(web["client_secret"], str)
+        and web["client_secret"]
+    )
+    return web
+
+
+def php_options():
+    return [
+        "-d",
+        "mysqli.default_socket=" + str(LAB / "mysql.sock"),
+        "-d",
+        "pdo_mysql.default_socket=" + str(LAB / "mysql.sock"),
+        "-d",
+        "session.save_path=" + str(LAB),
+        "-d",
+        "display_errors=0",
+        "-d",
+        "log_errors=0",
+        "-d",
+        "zend.exception_ignore_args=1",
+    ]
+
+
+@contextmanager
+def database(cfg):
+    owned(BASE, stat.S_ISDIR)
+    owned(LAB, stat.S_ISDIR)
+    for name in (
+        "clinic-ready",
+        "isolated-lab",
+        "retained-clinic",
+        "fixture.json",
+        "assigned-desktop",
+        "scopes",
+    ):
+        owned(LAB / name)
+    require(
+        json.loads((LAB / "assigned-desktop").read_bytes()) == cfg.clinic_settings()
+    )
+    with (LAB / ".db.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sock = LAB / "mysql.sock"
+        pid = LAB / "db.pid"
+        if pid.exists():
+            owned(pid)
+            number = int(pid.read_text().strip())
+            require(number > 1)
+            try:
+                os.kill(number, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise RuntimeError("Database already active")
+        if sock.exists():
+            require(
+                stat.S_ISSOCK(sock.lstat().st_mode)
+                and sock.lstat().st_uid == os.getuid()
+            )
+            with socket.socket(socket.AF_UNIX) as probe:
+                require(probe.connect_ex(str(sock)) == errno.ECONNREFUSED)
+            sock.unlink()
+        binary = Path(shutil.which("mariadbd") or "").resolve(strict=True)
+        require(binary.is_file())
+        db = subprocess.Popen(
+            [
+                str(binary),
+                "--no-defaults",
+                "--basedir=" + str(binary.parent.parent),
+                "--datadir=" + str(LAB / "data"),
+                "--skip-networking",
+                "--socket=" + str(sock),
+                "--pid-file=" + str(pid),
+                "--tmpdir=" + str(LAB),
+                "--secure-file-priv=" + str(LAB),
+                "--log-error=" + str(LAB / "db.log"),
+            ],
+            cwd=LAB,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            for _ in range(100):
+                require(db.poll() is None)
+                if (
+                    sock.is_socket()
+                    and pid.is_file()
+                    and pid.read_text().strip() == str(db.pid)
+                ) and (
+                    subprocess.run(
+                        [
+                            str(binary.parent / "mariadb"),
+                            "--no-defaults",
+                            "--protocol=socket",
+                            "--socket=" + str(sock),
+                            "-e",
+                            "SELECT 1",
+                        ],
+                        timeout=4,
+                        check=False,
+                        capture_output=True,
+                    ).returncode
+                    == 0
+                ):
+                    break
+                time.sleep(0.2)
+            else:
+                raise TimeoutError("Database unavailable")
+            yield db
+        finally:
+            if db.poll() is None:
+                db.terminate()
+            db.wait(timeout=30)
+
+
+def preflight(web=None, configure=False):
+    env = {"LAB": str(LAB), "PATH": os.environ["PATH"]}
+    args = ["php", *php_options(), str(HERE / "check-clinic.php")]
+    if web:
+        env["DOD_CLINIC_CLIENT"] = web["client_id"]
+        args.append("configure" if configure else "verify")
+    proc = subprocess.run(
+        args, cwd=LAB, env=env, capture_output=True, timeout=25, check=False
+    )
+    checks = re.findall(rb"^(?:PASS|FAIL) [a-zA-Z ]+$", proc.stdout, re.MULTILINE)
+    (LAB / "preflight.log").write_bytes(b"\n".join(checks) + b"\n")
+    for line in checks:
+        print(line.decode())
+    require(
+        proc.returncode == 0
+        and len(checks) == 8
+        and all(s.startswith(b"PASS ") for s in checks)
+    )
+    if web:
+        (staff,) = re.findall(rb"^STAFF ([1-9][0-9]*)$", proc.stdout, re.MULTILINE)
+        return int(staff)
+
+
+def subject(cfg, fixture, action, digest=None):
+    app = workspace.Workspace(cfg)
+    request = {
+        "email": fixture["staffEmail"],
+        "uuid": fixture["uuid"],
+        "action": action,
+        "digest": digest,
+    }
+    cmd = (
+        "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.manager clinic --profile-id "
+        + cfg.fingerprint()
+    )
+    value = (
+        subprocess.check_output(
+            [*app.manager_ssh(), cfg.node, cmd],
+            input=json.dumps(request).encode(),
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+        )
+        .decode()
+        .strip()
+    )
+    require(re.fullmatch("[0-9]{1,40}", value))
+    return value
+
+
+def params(query, limit=12):
+    fields = parse_qs(
+        query,
+        keep_blank_values=True,
+        strict_parsing=True,
+        max_num_fields=limit,
+        errors="strict",
+    )
+    require(all(len(v) == 1 and v[0] and "\x00" not in v[0] for v in fields.values()))
+    return {k: v[0] for k, v in fields.items()}
+
+
+def start_query(cfg, scopes, raw):
+    query = params(raw, 8)
+    for key in ("state", "code_challenge"):
+        require(re.fullmatch("[a-zA-Z0-9_-]{43}", query[key]))
+    require(
+        query
+        == {
+            "state": query["state"],
+            "code_challenge": query["code_challenge"],
+            "response_type": "code",
+            "response_mode": "fragment",
+            "client_id": cfg.provider_client,
+            "redirect_uri": cfg.callback(),
+            "scope": scopes,
+            "code_challenge_method": "S256",
+        }
+    )
+    return query
+
+
+class Clinic:
+    def __init__(self, cfg, web, staff, fixture, uid):
+        self.cfg = cfg
+        self.web = web
+        self.fixture = fixture
+        self.scope = (LAB / "scopes").read_text().strip()
+        self.uid = uid
+        email = fixture["staffEmail"]
+        require(fixture["callback"] == cfg.callback() and email.count("@") == 1)
+        self.binding = {
+            "google_id": uid,
+            "google_mfa": "google_only",
+            "staff_id": staff,
+            "email": email,
+            "staff_email": email,
+            "hd": email.split("@")[1],
+            "uuid": fixture["uuid"],
+            "callback": cfg.callback(),
+        }
+        self.session = None
+        self.bearer = None
+
+    def verify(self, raw=None):
+        digest = hashlib.sha256(raw.encode("ascii")).hexdigest() if raw else None
+        require(self.cfg.assignment == "https")
+        require(
+            subject(self.cfg, self.fixture, "claim" if raw else "check", digest)
+            == self.uid
+        )
+
+    def cgi(self, path, *, query=None, body=None, cookies=None, bearer=None):
+        api = path.startswith(API)
+        script = "/apis/dispatch.php" if api else "/oauth2/authorize.php"
+        root = LAB / "openemr"
+        route = path[len(API if api else OAUTH) :]
+        encoded = urlencode({"_REWRITE_COMMAND": "default/" + route, **(query or {})})
+        env = {
+            "PATH": os.environ["PATH"],
+            "DOXIMITY_API_TOKEN": "lab-inert",
+            "GV_API_TOKEN": "lab-inert",
+            "REDIRECT_STATUS": "200",
+            "REQUEST_METHOD": "POST" if body is not None else "GET",
+            "REQUEST_URI": path + "?" + encoded,
+            "SCRIPT_FILENAME": str(root) + script,
+            "SCRIPT_NAME": script,
+            "QUERY_STRING": encoded,
+            "SERVER_PROTOCOL": "HTTP/1.1",
+            "DOCUMENT_ROOT": str(root),
+            "SERVER_NAME": self.cfg.host("clinic"),
+            "HTTP_HOST": self.cfg.authority("clinic"),
+            "SERVER_PORT": str(self.cfg.https_port),
+            "HTTP_COOKIE": "; ".join(k + "=" + v for k, v in (cookies or {}).items()),
+            "HTTPS": "on",
+            "REQUEST_SCHEME": "https",
+            "REMOTE_ADDR": "127.0.0.1",
+            "CONTENT_LENGTH": str(len(body or b"")),
+            "CONTENT_TYPE": FORM,
+            "OPENEMR_DESKTOP_CLIENTS": json.dumps(
+                {self.cfg.provider_client: self.binding}
+            ),
+            "OPENEMR_WORKSPACE_SSO": "pilot",
+        }
+        if path in (START, RETURN, CONFIRM, CONSENT, SUBMIT):
+            env["OPENEMR_DESKTOP_GOOGLE_SECRET"] = self.web["client_secret"]
+        if bearer:
+            env["HTTP_AUTHORIZATION"] = bearer
+        result = subprocess.run(
+            ["php-cgi", *php_options()],
+            input=body or b"",
+            cwd=root,
+            env=env,
+            capture_output=True,
+            check=True,
+            timeout=22,
+        )
+        head, separator, content = result.stdout.partition(b"\r\n\r\n")
+        require(separator and head and b"Fatal error" not in content)
+        headers = BytesParser().parsebytes(head)
+        if cookies is not None:
+            for line in headers.get_all("Set-Cookie", []):
+                cookies.update({k: v.value for k, v in SimpleCookie(line).items()})
+        return (
+            int(headers.get("Status", "200").split()[0]),
+            headers.get("Location", ""),
+            content,
+        )
+
+    def authorize(self, args):
+        cookies = {}
+        status, url, _ = self.cgi(START, query=args, cookies=cookies)
+        self.google(status, url, silent=True)
+        self.session = {
+            "cookie": secrets.token_urlsafe(32),
+            "cookies": cookies,
+            "state": args["state"],
+            "expires": time.monotonic() + 180,
+            "step": RETURN,
+        }
+        return url
+
+    def google(self, status, url, *, silent):
+        require(status == 303 and url.startswith(GOOGLE))
+        google = params(urlsplit(url).query, 24)
+        require(
+            google["redirect_uri"] == self.cfg.plan()["google"]["clinic"]
+            and google["client_id"] == self.web["client_id"]
+            and google.get("prompt") == ("none" if silent else None)
+            and google["code_challenge_method"] == "S256"
+            and google["login_hint"] == self.uid
+        )
+
+    def advance(self, path, raw, body):
+        s = self.session
+        require(s and time.monotonic() < s["expires"] and path == s["step"])
+        s["step"] = None
+        query = {}
+        if path == RETURN:
+            data = params(raw, 24)
+            require(("error" in data) != ("code" in data) and "state" in data)
+            query = {k: v for k, v in data.items() if k in ("error", "code", "state")}
+        else:
+            require(not raw)
+        if path == CONFIRM:
+            require(params(body.decode("ascii"), 1).keys() == {"csrf_token_form"})
+        if path == SUBMIT:
+            form = parse_qs(
+                body.decode("ascii"),
+                keep_blank_values=True,
+                strict_parsing=True,
+                max_num_fields=1000,
+            )
+            require(
+                len(form["csrf_token_form"]) == 1
+                and not ("proceed" in form and "deny" in form)
+            )
+            for key, values in form.items():
+                require(
+                    key in ("csrf_token_form", "proceed", "deny", "persist_login")
+                    or re.fullmatch(r"scope\[[A-Za-z0-9_:./-]+\]", key)
+                    or re.fullmatch(
+                        r"grant\[[A-Za-z0-9_:./-]+\]\[(actions|categories)\]\[\]", key
+                    )
+                )
+                require(key.endswith("[]") or len(values) == 1)
+            form.pop("persist_login", None)
+            body = urlencode(form, doseq=True).encode()
+        status, url, content = self.cgi(
+            path, query=query, body=body, cookies=s["cookies"]
+        )
+        require(time.monotonic() < s["expires"])
+        if path == CONFIRM:
+            self.google(status, url, silent=False)
+            s["step"] = RETURN
+        elif path == RETURN and status == 303:
+            require(url == self.cfg.origin("clinic") + CONSENT)
+            s["step"] = CONSENT
+        elif path in (RETURN, CONSENT):
+            require(status == 200 and not url and b"csrf_token_form" in content)
+            s["step"] = CONFIRM if path == RETURN else SUBMIT
+            require(s["step"].encode() in content)
+            return status, "", content
+        else:
+            require(
+                path == SUBMIT
+                and status == 303
+                and url.startswith(self.cfg.callback() + "#")
+            )
+            fields = params(urlsplit(url).fragment, 3)
+            require(
+                fields["state"] == s["state"]
+                and "code" in fields
+                and "error" not in fields
+            )
+            self.session = {
+                "step": TOKEN,
+                "code": fields["code"],
+                "expires": time.monotonic() + 60,
+            }
+        return 303, url, b""
+
+    def redeem(self, body):
+        fields = params(body.decode("ascii"), 6)
+        s = self.session
+        require(
+            s
+            and s["step"] == TOKEN
+            and time.monotonic() < s["expires"]
+            and fields["client_id"] == self.cfg.provider_client
+            and fields["redirect_uri"] == self.cfg.callback()
+            and fields["grant_type"] == "authorization_code"
+            and secrets.compare_digest(fields["client_secret"], self.fixture["secret"])
+            and secrets.compare_digest(fields["code"], s["code"])
+            and re.fullmatch("[A-Za-z0-9_-]{43}", fields["code_verifier"])
+        )
+        self.session = None
+        status, location, result = self.cgi(TOKEN, body=body)
+        data = json.loads(result)
+        require(
+            status == 200
+            and not location
+            and "refresh_token" not in data
+            and data["token_type"] == "Bearer"
+            and data["access_token"]
+            and type(data["expires_in"]) is int
+            and 0 < data["expires_in"] <= 3600
+        )
+        self.verify()
+        self.bearer = (
+            "Bearer " + data["access_token"],
+            time.monotonic() + data["expires_in"],
+        )
+        return result
+
+    def read(self, path, query, bearer):
+        require(
+            self.bearer
+            and time.monotonic() < self.bearer[1]
+            and secrets.compare_digest(self.bearer[0], bearer)
+        )
+        status, url, data = self.cgi(path, query=query, bearer=bearer)
+        require(not url)
+        if path == SEARCH:
+            bundle = json.loads(data)
+            require(
+                status == 200
+                and bundle["resourceType"] == "Bundle"
+                and bundle["total"] == 0
+                and not bundle.get("entry")
+            )
+            self.verify()
+            return 200, data
+        require(path == PRIVILEGED and status == 403)
+        return 403, b"{}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    # No access/error log. A request target can contain a Google code or state.
+    timeout = 8
+
+    def log_message(self, *args):
+        pass
+
+    def one(self, name):
+        (value,) = self.headers.get_all(name, [])
+        return value
+
+    def reply(
+        self, status, data=b"", *, location=None, cookie=None, api=False, html=False
+    ):
+        self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(data)))
+        if api:
+            self.send_header("Access-Control-Allow-Origin", GUEST)
+            self.send_header("Access-Control-Allow-Methods", "GET")
+            self.send_header(
+                "Access-Control-Allow-Headers", "authorization, content-type, accept"
+            )
+        if html:
+            action = (
+                self.server.clinic.cfg.callback()
+                if self.path == CONSENT
+                else "https://accounts.google.com"
+            )
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + action,
+            )
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+        elif api or self.path == TOKEN:
+            self.send_header("Content-Type", "application/json")
+        else:
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+        if location:
+            self.send_header("Location", location)
+        if cookie is not None:
+            self.send_header(
+                "Set-Cookie",
+                f"{COOKIE}={cookie}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={180 if cookie else 0}",
+            )
+        self.end_headers()
+        self.wfile.write(data)
+
+    def dispatch(self):
+        try:
+            self.route()
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            self.reply(
+                403,
+                b"Sign-in unavailable. Please reopen your workspace."
+                if self.command == "GET"
+                else b"",
+            )
+
+    do_GET = do_POST = do_OPTIONS = dispatch
+
+    def route(self):
+        app = self.server.clinic
+        cfg = app.cfg
+        require(
+            self.one("Host") == cfg.authority("clinic") == self.one("X-DOD-Authority")
+            and "Transfer-Encoding" not in self.headers
+            and "#" not in self.path
+            and self.path.startswith("/")
+            and not self.path.startswith("//")
+        )
+        role = self.one("X-DOD-Clinic")
+        if role == "check":
+            require(self.command == "GET" and self.path == "/_pilot/clinic")
+            require((LAB / "mysql.sock").is_socket())
+            return self.reply(200, app.cfg.fingerprint().encode())
+        path, _, raw = self.path.partition("?")
+        body = None
+        post = self.command == "POST"
+        if post:
+            size = int(self.one("Content-Length"))
+            require(
+                self.one("Content-Type").split(";")[0].strip() == FORM
+                and 0 < size <= (65536 if path == SUBMIT else 24576)
+                and self.path == path
+            )
+            body = self.rfile.read(size)
+            require(len(body) == size)
+        else:
+            require(self.headers.get_all("Content-Length", ["0"]) == ["0"])
+        if role == "api":
+            require(
+                not post
+                and self.one("Origin") == GUEST
+                and path in (SEARCH, PRIVILEGED)
+            )
+            query = params(raw, 2)
+            require(
+                query == ({"name": "labtest", "_count": "50"} if path == SEARCH else {})
+            )
+            if self.command == "OPTIONS":
+                require(self.one("Access-Control-Request-Method") == "GET")
+                return self.reply(204, api=True)
+            app.verify()
+            return self.reply(
+                *app.read(path, query, self.one("Authorization")), api=True
+            )
+        if role == "token":
+            require(post and path == TOKEN and "Origin" not in self.headers)
+            app.verify()
+            return self.reply(200, app.redeem(body))
+        require(
+            role == "browser"
+            and self.command in ("GET", "POST")
+            and path in (START, RETURN, CONFIRM, CONSENT, SUBMIT)
+            and post == (path in (CONFIRM, SUBMIT))
+        )
+        if post:
+            require(
+                self.one("Origin") == cfg.origin("clinic")
+                and self.one("Sec-Fetch-Site") == "same-origin"
+            )
+        if path == START:
+            args = start_query(cfg, app.scope, raw)
+            app.verify(raw)
+            return self.reply(
+                303, location=app.authorize(args), cookie=app.session["cookie"]
+            )
+        cookie = SimpleCookie(self.one("Cookie"))
+        require(
+            COOKIE in cookie
+            and app.session
+            and secrets.compare_digest(app.session["cookie"], cookie[COOKIE].value)
+        )
+        app.verify()
+        status, location, data = app.advance(path, raw, body)
+        return self.reply(
+            status,
+            data,
+            location=location,
+            cookie="" if path == SUBMIT else None,
+            html=status == 200,
+        )
+
+
+class Server(socketserver.UnixStreamServer):
+    def handle_error(self, *args):
+        pass
+
+
+def serve(app, db):
+    if SOCKET.exists():
+        owned(SOCKET, stat.S_ISSOCK)
+        SOCKET.unlink()
+    with Server(str(SOCKET), Handler) as server:
+        server.clinic = app
+        server.timeout = 1
+        try:
+            while db.poll() is None:
+                server.handle_request()
+                if app.session and time.monotonic() >= app.session["expires"]:
+                    app.session = None
+                if app.bearer and time.monotonic() >= app.bearer[1]:
+                    app.bearer = None
+        finally:
+            SOCKET.unlink(missing_ok=True)
+
+
+def rehearse(app):
+    """Exercise the real module up to the provider. Never redeem an identity."""
+    args = {
+        "response_type": "code",
+        "response_mode": "fragment",
+        "client_id": app.cfg.provider_client,
+        "redirect_uri": app.cfg.callback(),
+        "scope": app.scope,
+        "state": secrets.token_urlsafe(32),
+        "code_challenge": secrets.token_urlsafe(32),
+        "code_challenge_method": "S256",
+    }
+    url = app.authorize(start_query(app.cfg, app.scope, urlencode(args)))
+    state = params(urlsplit(url).query, 24)["state"]
+    print("PASS Google authorization URL and exact callback")
+    _, _, page = app.advance(
+        RETURN, urlencode({"error": "interaction_required", "state": state}), None
+    )
+    (csrf,) = re.findall(rb'name="csrf_token_form" value="([^"]+)"', page)
+    _, interactive, _ = app.advance(
+        CONFIRM, "", urlencode({"csrf_token_form": csrf.decode()}).encode()
+    )
+    second = params(urlsplit(interactive).query, 24)
+    first = params(urlsplit(url).query, 24)
+    require(all(first[k] != second[k] for k in ("state", "nonce", "code_challenge")))
+    print("PASS module confirmation and fresh Google PKCE request")
+    status, _, _ = app.cgi(
+        RETURN,
+        query={"error": "interaction_required", "state": second["state"]},
+        cookies=app.session["cookies"],
+    )
+    require(status == 403)
+    print("PASS repeated confirmation refused")
+
+
+def main(action):
+    os.umask(0o077)
+    require(action in ("offline", "configure", "rehearse", "serve"))
+    cfg = deployment.load()
+
+    def stop(*_):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    with database(cfg) as db:
+        if action == "offline":
+            preflight()
+            return
+        fixture = json.loads((LAB / "fixture.json").read_bytes())
+        web = credentials(cfg, BASE / "google-web.json")
+        uid = subject(cfg, fixture, "preflight")
+        staff = preflight(web, configure=action == "configure")
+        app = Clinic(cfg, web, staff, fixture, uid)
+        if action == "serve":
+            serve(app, db)
+        else:
+            rehearse(app)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1] if len(sys.argv) == 2 else "")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        RuntimeError,
+        TypeError,
+        subprocess.SubprocessError,
+    ) as error:
+        sys.exit(
+            f"Clinic unavailable ({type(error).__name__}). Verify the profile, database and Directory."
+        )

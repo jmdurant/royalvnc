@@ -80,6 +80,7 @@ EnvironmentFile=/opt/dod-workspace/access/mode
 LoadCredential=handoff.json:/run/dod-pilot/handoff.json
 LoadCredential=oauth-client-profiles.json:/etc/dod-workspace/oauth-client-profiles.json
 Environment=DOD_HANDOFF=1
+Environment=DOD_CLINIC_RECEIPTS=1
 UNIT
         # Only an empty policy may be synthesized on boot. No approval or signed-in snapshot.
         cat >/etc/tmpfiles.d/dod-pilot.conf <<TMP

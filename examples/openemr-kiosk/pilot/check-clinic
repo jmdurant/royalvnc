@@ -1,47 +1,5 @@
 #!/usr/bin/env bash
 # Offline check of the retained, synthetic Mac installation. Never starts a web listener.
 set -euo pipefail
-umask 077
-here=$(cd "$(dirname "$0")" && pwd -P)
-base="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
-[[ -d "$base/clinic" && ! -L "$base/clinic" && -O "$base/clinic" ]]
-cd -P "$base/clinic"
-export LAB="$PWD"
-socket="$LAB/mysql.sock"
-[[ -f clinic-ready && -f isolated-lab && -f retained-clinic && ! -e "$socket" && ! -e db.pid ]]
-python3 -B - "$here" <<'PYTHON'
-import json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from deployment import load
-if json.loads(Path("assigned-desktop").read_bytes()) != load().clinic_settings():
-    raise SystemExit("Retained clinic and profile differ")
-PYTHON
-dbbase=$(cd "$(dirname "$(command -v mariadbd)")/.." && pwd -P)
-mkdir .preflight
-finish() {
-    if [[ -n "${pid:-}" ]]; then
-        kill -TERM "$pid" 2>/dev/null || true
-        wait "$pid" || true
-    fi
-    rmdir .preflight
-}
-trap finish EXIT
-trap 'exit 1' INT TERM
-mariadbd --no-defaults --basedir="$dbbase" --datadir="$LAB/data" --skip-networking \
-    --socket="$socket" --pid-file="$LAB/db.pid" --tmpdir="$LAB" --secure-file-priv="$LAB" --log-error="$LAB/db.log" &
-pid=$!
-for i in {1..80}; do
-    kill -0 "$pid"
-    if mariadb --no-defaults --protocol=socket --socket="$socket" -e 'SELECT 1' >/dev/null 2>&1; then break; fi
-    sleep .25
-done
-[[ $(cat db.pid) == "$pid" && -S $socket ]]
-php -d "mysqli.default_socket=$socket" -d "pdo_mysql.default_socket=$socket" -d "session.save_path=$LAB" \
-    -d display_errors=0 -d zend.exception_ignore_args=1 "$here/check-clinic.php" >preflight.log 2>&1 || {
-    grep -E '^(PASS|FAIL) [a-zA-Z ]+$' preflight.log || true
-    echo 'Clinic preflight failed. See private preflight.log.' >&2
-    exit 1
-}
-test "$(grep -Ec '^PASS [a-zA-Z ]+$' preflight.log)" -eq 8
-grep -E '^PASS [a-zA-Z ]+$' preflight.log
+[[ $# == 0 ]]
+exec python3 -B "$(dirname "$0")/clinic.py" offline

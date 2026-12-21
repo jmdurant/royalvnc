@@ -5,8 +5,11 @@
     acme_ca https://acme-v02.api.letsencrypt.org/directory
     servers {
         protocols h1 h2
+        strict_sni_host
     }
     log default {
+        # Proxy errors can include authorization codes in the request URI.
+        exclude http.log.error
         level WARN
     }
 }
@@ -22,7 +25,7 @@
 }
 
 {$DOD_SITES} {
-    bind {$DOD_PRIVATE_IP}
+    bind {$DOD_PRIVATE_IP} 127.0.0.1
     # The local resolver caches negative TXT replies. The CA validates DNS-01 directly.
     tls {
         dns cloudflare {env.CLOUDFLARE_API_TOKEN}
@@ -38,6 +41,38 @@
         path /_pilot/tls
         method GET HEAD
     }
+    @clinicBrowser {
+        host {$DOD_CLINIC_HOST}
+        method GET
+        path /oauth2/default/workspace-authorize /oauth2/default/workspace-return /oauth2/default/scope-authorize-confirm
+    }
+    @clinicForm {
+        host {$DOD_CLINIC_HOST}
+        method POST
+        path /oauth2/default/workspace-confirm /oauth2/default/device/code
+    }
+    @clinicToken {
+        host {$DOD_CLINIC_HOST}
+        remote_ip 127.0.0.1
+        expression `{http.request.local.host} == "127.0.0.1"`
+        method POST
+        path /oauth2/default/token
+    }
+    @clinicApi {
+        host {$DOD_CLINIC_HOST}
+        remote_ip 127.0.0.1
+        expression `{http.request.local.host} == "127.0.0.1"`
+        method GET OPTIONS
+        path /apis/default/fhir/Patient /apis/default/fhir/LicenseVerification/access
+    }
+    @clinicCheck {
+        host {$DOD_CLINIC_HOST}
+        remote_ip 127.0.0.1
+        expression `{http.request.local.host} == "127.0.0.1"`
+        method GET
+        path /_pilot/clinic
+    }
+    @clinic host {$DOD_CLINIC_HOST}
     # No dashboard, management API, password login or other connector on this virtual host.
     @login {
         host {$DOD_LOGIN_HOST}
@@ -58,6 +93,27 @@
     }
     route {
         respond @probe 204
+        # Replace both headers unconditionally. Only the loopback listener
+        # reached over the infrastructure SSH tunnel can carry token/API calls.
+        request_header -X-DOD-Clinic
+        request_header -X-DOD-Authority
+        request_header @clinicBrowser X-DOD-Clinic browser
+        request_header @clinicForm X-DOD-Clinic browser
+        request_header @clinicToken X-DOD-Clinic token
+        request_header @clinicApi X-DOD-Clinic api
+        request_header @clinicCheck X-DOD-Clinic check
+        @clinicRoute {
+            host {$DOD_CLINIC_HOST}
+            header X-DOD-Clinic *
+        }
+        reverse_proxy @clinicRoute unix//run/links/clinic.sock {
+            header_up X-DOD-Authority {$DOD_CLINIC_AUTHORITY}
+            transport http {
+                keepalive off
+                response_header_timeout 30s
+            }
+        }
+        respond @clinic 403
         reverse_proxy @login https://127.0.0.1:{$DOD_CONTROLLER_PORT} {
             import controller
             header_up -Authorization

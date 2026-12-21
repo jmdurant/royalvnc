@@ -209,6 +209,28 @@ pilot/check-clinic
 
 The installer creates `$BASE/clinic` once with a socket-only database, stock OpenEMR, the workspace SSO module and one confidential client for the configured HTTPS callback. It refuses to overwrite any existing clinic. The offline check starts only this database, validates registration and scope, matches the synthetic clinician's UUID and email and stops the database. It does not authorize a session. A successful check still requires browser and broker routing, matching assignment and independent live Google verification. Do not rerun setup to fix a mismatch. Keep the original database for review.
 
+## Connect the retained clinic
+
+Complete the Directory reader step below before serving a retained clinic. The application, credentials and synthetic data stay in the private Mac application directory. Keep the controller's independent Caddy project in `~/dod-private-edge`. The clinic uses its private `private/links/` directory. The service detects an active socket and refuses to replace it. SSH carries the request between Unix sockets. There is no Mac clinic TCP listener for PHP or MariaDB.
+
+1. Verify the private clinic Google client, its project and both callback registrations in Google Cloud. Place its downloaded web JSON in `$BASE/google-web.json` with mode 0600. A prior download may only list the original loopback callback. Test the live registration independently. Install the updated manager helper with `python3 -B pilot/deploy-reader prepare` and check the existing reader with `python3 -B pilot/deploy-reader enable`. Do not re-enroll a healthy reader.
+2. With the clinic service stopped, put the installed MariaDB server, PHP and PHP CGI directories on PATH. Run `pilot/check-clinic` followed by `python3 -B pilot/clinic.py configure` once. The second command requires the empty synthetic database, clinician UUID and email, a matching profile and a fresh Directory decision for the assigned employee. It preserves the former synthetic audience in `$BASE/clinic/initial-audience`, configures the dedicated client's ID in this isolated clinic and passes its secret only to the OAuth CGI process. It never edits OpenEMR core. The site has no ordinary browser login route. Existing shared installations must keep their own Google settings.
+3. For repeat checks run `python3 -B pilot/clinic.py rehearse` with the clinic stopped. This exercises the deployed module, a synthetic Google interaction-required response, one confirmation and refusal of a repeat. It stops before any Google login. The clinic service holds an exclusive database lock. Routine operation uses the service health check instead.
+4. Reinstall the edge using the profile and commands above. Verify the public DNS names resolve to the VPN address. Reinstall both Mac login agents from the kiosk checkout. On first setup use the following commands.
+
+```sh
+python3 -B pilot/workspace.py install
+python3 -B pilot/workspace.py install-clinic
+for name in com.desktopondemand.openemr com.desktopondemand.openemr.clinic; do
+    launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$name.plist"
+done
+python3 -B pilot/workspace.py check
+```
+
+For a running agent use `launchctl kickstart -k "gui/$(id -u)/$name"` after updating scripts. To reload a changed plist, use `launchctl bootout "gui/$(id -u)/$name"` and bootstrap the plist again. Stop only the clinic agent for offline checks. Confirm its database stopped before repeating an offline command. The previous supervisor and edge files can be restored from the private pre-clinic backups.
+
+The `clinic_service` check follows the private TLS connection through Caddy to the Mac service and compares deployment fingerprints. The employee route admits only the module's authorization, callback, confirmation and stock consent paths. The token, synthetic read and service probes require a connection from and to the controller's loopback address. The broker must enable `DOD_CLINIC_RECEIPTS=1` under its private systemd runtime directory. It writes a one-use hash of each sign-in request. The clinic checks the exact request against the broker over SSH and rechecks the live Directory decision for this assignment. During migration, a loopback assignment or missing clinical binding still denies sign-in. Only a full browser exercise proves the account, PKCE, consent, desktop and application work together.
+
 ## Install the Directory reader
 
 Use the [Google web-server grant](https://developers.google.com/identity/protocols/oauth2/web-server) separately from employee login. This is the retained pilot's only reader. The delegated service account and the historical online-only test driver are alternatives. Do not install either over this reader.

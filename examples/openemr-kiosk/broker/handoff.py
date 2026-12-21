@@ -4,6 +4,7 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import re
 import secrets
 import ssl
@@ -43,10 +44,11 @@ def session_id(env):
 class Handoff:
     """At most one pending authorization per dedicated VM. Restarts lose it."""
 
-    def __init__(self, config, profile, clock=time.monotonic):
+    def __init__(self, config, profile, clock=time.monotonic, *, receipts=None):
         self.clock = clock
         self.lock = Lock()
         self.pending = {}
+        self.receipts = receipts
         self.server = config["server"]
         parsed = urlsplit(self.server)
         if (
@@ -97,9 +99,13 @@ class Handoff:
     @classmethod
     def configured(cls, credentials):
         folder = Path(credentials)
+        receipts = None
+        if os.environ.get("DOD_CLINIC_RECEIPTS") == "1":
+            receipts = Path(os.environ["RUNTIME_DIRECTORY"])
         return cls(
             json.loads((folder / "handoff.json").read_bytes()),
             json.loads((folder / "oauth-client-profiles.json").read_bytes()),
+            receipts=receipts,
         )
 
     @staticmethod
@@ -154,6 +160,16 @@ class Handoff:
                     }
                 )
                 url = self.server + "/oauth2/default/workspace-authorize?" + params
+                if self.receipts is not None:
+                    # One pending sign-in per VM. Store no URL, code or verifier.
+                    record = {
+                        "digest": hashlib.sha256(params.encode("ascii")).hexdigest(),
+                        "started": time.clock_gettime(time.CLOCK_BOOTTIME),
+                    }
+                    dest = self.receipts / (key + ".signin")
+                    tmp = dest.with_suffix(".next")
+                    tmp.write_text(json.dumps(record))
+                    tmp.replace(dest)
                 return "200 OK", url.encode(), [cookie(browser)]
             if path == "/guest-handoff":
                 session = session_id(env)
