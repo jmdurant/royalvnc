@@ -1,5 +1,30 @@
 # OpenEMR workspace test record
 
+## December 21 two offline Proxmox guests
+
+The [offline pair procedure](tests/OFFLINE-PAIR.md) provisioned two new linked clones of the retained Arm64 template. Guest A was VM 102 and B was VM 103 on this manager. Each had two virtual CPUs, 1152 MiB, Debian 13, Chromium 156.0.8078.149, Selkies and only loopback networking. The employee VM remained stopped. The template stayed unchanged. The offline pair used the original browser version for both boots. The [separate browser update](#december-21-browser-update-and-rollback) remains on a different clone.
+
+Both clones generated distinct machine identities, viewer credentials and local certificates. The original template app rendered on both. Independent kiosk restarts removed the runtime profile and controller grant and closed the listeners without replacing the neighbouring session. The next browser started with a clean cookie jar for the test cookie, no test key in local storage or IndexedDB and no stored provider ID. The probe checked fresh writes and reads on each launch.
+
+The first attempt to stage the current release failed before either provider started because the guest mounts `/run` with `noexec`. Both overrides were removed. The harness now uses root-owned executable files mounted read-only in the test service. The next run passed with the current provider Customizer release at its configured path (`/staff/` here). The runtime page loaded an external same-origin probe with the original content security policy. The synthetic issuer used the real guest request validator. Flutter stored the assigned test UUID after one claim per session.
+
+### Concurrent Flutter timing
+
+The [24 browser launches](proxmox/paired-5ef22a94.csv) used release `5ef22a94` with a new browser profile each time. The two series had five paired starts each plus an independent restart of each kiosk. The table uses only the paired starts. Time begins at browser navigation on a running VM. The last event means that the expected synthetic staff UUID was present in local storage. All launches used CanvasKit. The two independent restarts per series tested profile destruction and grant isolation.
+
+| VM boot order | Guest | First frame median | Staff ID median | Staff ID range |
+| --- | --- | ---: | ---: | ---: |
+| A then B | A | 11.622 s | 15.560 s | 10.745–20.808 s |
+| A then B | B | 4.518 s | 6.325 s | 4.751–13.890 s |
+| B then A | A | 0.876 s | 0.994 s | 0.873–2.792 s |
+| B then A | B | 0.903 s | 1.080 s | 0.980–2.820 s |
+
+The first series followed the original template test and a provider setup run. After a graceful shutdown of both test guests we started B then A, with five seconds between start commands, and repeated the same browser schedule. The previous difference between guests largely disappeared. Both the host memory state and the guests' previous workload could differ. This comparison cannot establish the effect of boot order. No CPU, memory or browser flags were changed between series. Across the samples, kiosk cgroup memory including charged file cache ranged from 308 to 641 MiB. A single sample per launch cannot establish peak usage. Repeat across more boots with the same prior workload and capture the [QEMU memory observations](proxmox/startup.md#why-the-host-matters) before sizing a warm pool.
+
+An earlier setup run with the provider, before adding the renderer check, took 21.508 and 4.240 seconds to store the two identities. It is separate from the 24-launch series. The last run verified the profiles, grants, test overrides and listeners were gone before automatically shutting down both test VMs. Verified both retained, stopped, with autostart off and no NIC. The Mac stayed running.
+
+The browser test and [broker replay](#december-21-two-employee-broker-and-revocation) exercise different parts of the flow. The browser run uses two real offline VMs with a synthetic identity service. The broker replay uses the real OpenEMR module and grants with synthetic guest state. Two live employee sign-ins, the full Google-to-search benchmark and device testing remain outstanding.
+
 ## December 21 two-employee broker and revocation
 
 Extended the [paired clinic replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) to use the protected workspace WSGI app, Proxmox assignment records, Directory policy files, manager assignment checks and local suspension command. Browser, guest and entry requests used synthetic identities and addresses. The broker routed the shared bookmark to the matching host. Crossed hosts, accounts, guest source addresses, assets, sessions and callback data failed. Each clinician searched and had a separate audit identity.
