@@ -38,6 +38,27 @@ systemctl is-active dod-kiosk.service
 
 Refresh APT metadata separately on the build machine or during maintenance. Verify the appropriate security repository and candidate versions. Use Debian version ordering with `dpkg --compare-versions`. After installing a fix, restart the affected processes or reboot as appropriate. Verify the live browser and kernel again. A stopped guest cannot apply updates while powered off.
 
+## Rehearse a browser update on the retained pilot
+
+Download packages on a trusted Debian manager with the same architecture. Keep the guest isolated. Select the security-suite version from authenticated, unexpired APT indexes and verify it against the [Debian Chromium tracker](https://security-tracker.debian.org/tracker/source-package/chromium). Record the exact current guest versions too. Stop if they differ across the three packages, signatures are unavailable or the approved candidate changes.
+
+1. Create a new root-owned directory with `mktemp -d /root/dod-browser-review.XXXXXXXX`. Make two private subdirectories `before` and `after` with mode 0700. Save `chromium.deb`, `chromium-common.deb` and `chromium-sandbox.deb` in each. Use `apt-get download PACKAGE=VERSION` on the manager. For an older package no longer in the manager index, obtain the exact Filename and SHA256 from the guest's authenticated security index. Fetch only from the approved Debian security mirror. Verify every file against the respective index before proceeding. Keep both sets for recovery.
+2. Rehearse on a new clone of the unassigned template. Allocate a free ID with `pvesh get /cluster/nextid`, then `qm clone "$TEMPLATE" "$ID" --full 0 --name "dod-offline-$ID"`. Confirm the template, single interface and ID first. Remove networking **before first boot** with `qm set "$ID" --delete net0,ipconfig0 --onboot 0`. Confirm no network devices remain. Use the QEMU guest agent to confirm only loopback, completed cloud-init, no assignment and a disabled kiosk. An offline guest can spend two minutes waiting for its network. Mask the network wait unit only on this isolated test clone if needed. Keep it offline permanently.
+3. Put only the three reviewed candidate packages and a checksum manifest on a read-only ISO. Attach it to a free drive on the stopped test clone. Create a disk-only snapshot with `qm snapshot "$ID" prebrowser --vmstate 0`. Boot it, verify hashes again, simulate the local upgrade and check that only the three expected packages change. Apply it using absolute archive paths. Check `dpkg --audit`, all three versions and a local scripted render as the unprivileged kiosk account. Shut down the clone, then `qm rollback "$ID" prebrowser --start 0`. Boot, verify the original versions and render again. Reapply, test, shut down, detach the update ISO and retain the clone. Never roll back an enrolled machine's disk or attach the test clone to the employee network.
+4. From the manager review directory run `LC_ALL=C sha256sum before/*.deb after/*.deb > SHA256SUMS` and record `sha256sum SHA256SUMS` independently on the Mac after comparing the manifest with the reviewed package hashes. The digest detects changes after review. It cannot establish the publisher of the archives.
+5. On the Mac, from the kiosk checkout with MariaDB on PATH, set `REVIEW` to the manager directory and `DIGEST` to that reviewed manifest hash. Use a quiet window with no outstanding sign-in or grants.
+
+```sh
+python3 -B pilot/workspace.py start
+python3 -B pilot/browser_update.py check "$REVIEW" "$DIGEST"
+python3 -B pilot/browser_update.py apply "$REVIEW" "$DIGEST"
+python3 -B pilot/browser_update.py check-restore "$REVIEW" "$DIGEST"
+python3 -B pilot/check-session --timing
+python3 -B pilot/workspace.py check
+```
+
+The [updater](pilot/browser_update.py) takes the existing manager and guest maintenance locks, verifies the guest identity and both package sets, then limits APT to local files. The checks simulate the forward or reverse transaction. Only `apply` and `restore` install packages. A failed installation can leave `/etc/dod-maintenance` marked `inspect-browser-…`. Keep access closed, inspect the package state and logs and verify all versions before releasing that hold. Use `restore` with the same arguments only for a reviewed rollback from a complete new set. It can reintroduce known risks. Mixed versions need manual repair. This updates the assigned browser only. Qualify a fresh template before provisioning additional desktops.
+
 ## Release without interrupting routine visits
 
 1. **Build and test.** Use a new template or AMI ID, with no assignee, machine credentials or profile. Qualify a fresh clone with the [retest guide](TESTING.md). Check boot, rendered login, correct assignment, denied access, reconnect and cleanup. For browser, graphics, media, proxy or Jitsi changes also run the synthetic media test and a protected two-person demo. Keep backup and restore tests separate.

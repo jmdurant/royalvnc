@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 browser update and rollback
+
+The retained guest had the earlier Debian 13 Arm64 Chromium build. The manager's signed security index and [Debian tracker](https://security-tracker.debian.org/tracker/source-package/chromium) listed `156.0.8078.159-1~deb13u1`. Verified the three candidate archives against that index and the rollback set against the guest's earlier unexpired index. The private manager review directory contains both sets. The manifest digest is `2f9c0c0ea4ba3135e69700badd3b33d90f7003334494c47e8554730f8586a5a7`.
+
+The [offline rehearsal](MAINTENANCE.md#rehearse-a-browser-update-on-the-retained-pilot) used a new unassigned linked clone, VM 100, with no network adapter. Its first boot included a 120-second network wait. Rehearsed an upgrade from .149 to .159, shut down and rolled back the disk-only snapshot, confirmed .149 after boot and reapplied .159. Chromium rendered local JavaScript as the kiosk user on all three passes. The clone is stopped, with snapshots `prebrowser` and `updatedbrowser`. Its original ISO remains on manager storage for rollback. It has no employee enrollment and depends on the original template. The template itself is unchanged.
+
+The assigned guest passed the forward check, installation and reverse check. No package downgrade was performed on the assigned guest. Five launches took **1703, 617, 648, 556 and 523 ms** from handoff availability to Flutter's first claim, median **617 ms**. Each trial rejected a wrong lease and cleared the profile and controller. All 19 health checks passed and no clinical grant remained. This small series cannot establish a speed improvement from the browser change or a complete employee login time.
+
 ## December 21 revocation on the retained VM
 
 Both [guest drills](pilot/SETUP.md#check-session-cleanup) started an unoccupied kiosk with the installed launcher and Flutter build on the real nested guest. The manager accepted its lease and rejected a mismatched session. The local revocation marker immediately denied controller access and the independent monitor cleared the profile and controller within 1,471 ms. Removing the manager's current Directory decision produced a confirmed denial and teardown within 1,878 ms, including a guest SSH round trip. Both finished before ordinary lease expiry. A new Directory check succeeded, and the old session still failed. No clinical tokens or Google browser sessions were created.
