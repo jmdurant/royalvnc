@@ -459,6 +459,12 @@ The NetBird controller uses a self-signed localhost server certificate. A new ce
 
 Inventory additional enrolled peers independently, including offline ones. Retain out-of-band console access to the manager and guest. Before a live change, rehearse the cutover and rollback with isolated keys. Drain launches, preserve the old matching key and certificate on the controller and retain the old public copies locally. Single-file Docker bind mounts can keep the old inode after a rename. Recreate affected mounts and reload the consumers, including long-running peer processes. Recheck the served chain, all copies, the peer pair and all workspace checks. If the cutover fails, restore the complete old set while still valid and verify again. The inventory checks the paths visible to the running processes. It cannot attest to cached trust in memory or renew the controller.
 
+### Rehearse the edge trust change
+
+On the Linux controller run `python3 -B netbird/rehearse_trust.py` from this checkout, or pipe [the single script](../netbird/rehearse_trust.py) through the pinned controller SSH connection to `python3 -B -`. It needs Docker, OpenSSL and the existing private edge image. No management password or private pilot configuration is used.
+
+The test generates three temporary localhost server identities. It runs a disposable copy of the installed Caddy image without an external network, exposed ports, existing volumes or live configuration. The test restarts Caddy for each trust set. Require twelve results and exit 0. Only the old identity should work initially and after rollback. Both intended identities must work during overlap. Only the replacement should work after cutover. The unrelated identity must always fail certificate validation. This tests the private edge transport. The controller, NetBird clients, public edge listener, broker and proxy registration still need a coordinated rehearsal before live rotation.
+
 ## Schedule advisory checks
 
 Use this on a commissioned single-desktop HTTPS manager. Keep the general [fleet controller](../maintenance/README.md) separate. Both use the same state directory. The pilot installer refuses a fleet configuration or a replacement job and never installs the replacement timer.

@@ -6,6 +6,8 @@ Ran the [controller check](pilot/SETUP.md#check-the-controller-trust-copies) wit
 
 The private controller still needs a coordinated rotation before January 19, 2027 at 20:57:48 UTC. No certificates or enrollment records changed. Stale content, extra containers, a different profile, a different peer pin and incomplete guest-agent results were rejected in the local suite. All 239 tests passed.
 
+Ran the [private edge rehearsal](pilot/SETUP.md#rehearse-the-edge-trust-change) with the installed Caddy 2.11.9 image in a separate networkless container. After four process starts, all five intended certificate and trust combinations returned the correct marker. The other seven requests produced HTTP 502 with a fresh unknown-authority error from upstream TLS. An unrelated server certificate with the same localhost name never succeeded. Only ephemeral test keys and local test ports were used. The live controller remained unchanged.
+
 ## December 21 Mac restart baseline
 
 Verified the retained Lima disk, SSH configuration, agent Python interpreter, working directory, bookmark and both login plists on internal storage. Both agents had `RunAtLoad` and `KeepAlive` enabled. The manager's broker, Directory, peer certificate and advisory timers were enabled. The assigned guest and both offline test clones were stopped.
