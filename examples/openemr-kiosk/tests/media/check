@@ -6,9 +6,14 @@ cd "$(dirname "$0")"
 unit=/run/systemd/system/dod-kiosk.service.d
 override=$unit/90-media-lab.conf
 start=/run/dod-media-start
+capture=/run/dod-media-capture.py
+managed=false
+if [[ ${1:-} == --managed ]]; then managed=true; shift; fi
 sudo test ! -e /etc/dod-kiosk/launcher
 sudo test ! -e "$override"
 sudo test ! -e "$start"
+sudo test ! -e "$capture"
+sudo test ! -e /run/dod-capture
 sudo test ! -e /run/dod-kiosk-access/tokens.json
 sudo test ! -e /run/dod-kiosk
 sudo test ! -e /etc/systemd/system/dod-kiosk.service.d/managed.conf
@@ -19,21 +24,32 @@ grep -q '<title>Media probe</title>' /srv/dod-web/index.html
 [[ $(pactl get-default-sink) == viewer ]]
 cleanup() {
     sudo systemctl stop dod-kiosk
-    sudo rm -f "$override" "$start" /run/dod-kiosk-access/tokens.json
+    sudo rm -f "$override" "$start" "$capture" /run/dod-kiosk-access/tokens.json
     sudo systemctl daemon-reload
 }
 trap cleanup EXIT
 # A runtime-only override keeps test flags out of normal Chromium sessions.
 sudo install -d -m 755 "$unit"
-sed 's/^chromium --/chromium --remote-debugging-port=0 --autoplay-policy=no-user-gesture-required --/' \
-    /usr/local/lib/dod-kiosk/start | sudo tee "$start" >/dev/null
+options=()
+if $managed; then options+=(--managed); fi
+python3 -B instrument.py /usr/local/lib/dod-kiosk/start "${options[@]}" | sudo tee "$start" >/dev/null
+sudo bash -n "$start"
 sudo chmod 644 "$start"
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/dbus-run-session -- /bin/bash %s\n' "$start" | \
-    sudo tee "$override" >/dev/null
+{
+    printf '[Service]\nExecStart=\nExecStart=/usr/bin/dbus-run-session -- /bin/bash %s\n' "$start"
+    if $managed; then
+        sudo install -m644 ../../launcher/capture.py "$capture"
+        printf 'RuntimeDirectory=dod-capture\n'
+        printf 'Environment=DOD_WATCH_CAPTURE=1\n'
+    fi
+} | sudo tee "$override" >/dev/null
 sudo systemctl daemon-reload
 sudo env DOD_MEDIA=browser /usr/local/lib/dod-kiosk/browser-access prepare
-for mode in call desktop; do
+modes=(call desktop)
+if $managed; then modes=(managed); fi
+for mode in "${modes[@]}"; do
     flags=("$@")
+    if [[ $mode == managed ]]; then flags+=(--managed); fi
     if [[ $mode == desktop ]]; then flags+=(--stop-kiosk); fi
     sudo systemctl restart dod-kiosk
     sleep 3

@@ -1,6 +1,7 @@
 """Run as an unprivileged tester in a disposable Debian VM with a local test kiosk."""
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import wave
 from pathlib import Path
 
 import websocket
+from instrument import verify_screen
 from measure import snapshot, summarize
 
 
@@ -75,6 +77,74 @@ class Page:
         )
 
 
+def open_managed_page(remote, token):
+    """Intercept one test document in this browser. The real frame still loads Selkies."""
+    page = Path(__file__).resolve().parents[2] / "launcher/launch.html"
+    url = "https://localhost:8443/open"
+    remote.call(
+        "Fetch.enable", patterns=[{"urlPattern": url, "resourceType": "Document"}]
+    )
+    # Navigate asynchronously so the paused request can be answered.
+    remote.i += 1
+    remote.ws.send(
+        json.dumps({"id": remote.i, "method": "Page.navigate", "params": {"url": url}})
+    )
+    while True:
+        event = json.loads(remote.ws.recv())
+        if event.get("method") == "Fetch.requestPaused":
+            request = event["params"]
+            require(request["request"]["url"] == url, "Unexpected viewer navigation")
+            break
+        require(event.get("id") != remote.i, "Fixture navigation failed")
+    remote.call(
+        "Fetch.fulfillRequest",
+        requestId=request["requestId"],
+        responseCode=200,
+        responseHeaders=[
+            {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+            {"name": "Cache-Control", "value": "no-store"},
+        ],
+        body=base64.b64encode(page.read_bytes()).decode(),
+    )
+    remote.call("Fetch.disable")
+    wait(
+        lambda: remote.eval(
+            "location.pathname==='/open' && !!document.querySelector('#begin')"
+        )
+    )
+    remote.eval(
+        """
+    (() => {
+        const grant = {remaining:600, session:'fixture', token:"""
+        + json.dumps(token)
+        + """};
+        window.release = null;
+        window.polls = 0;
+        window.fetch = async path => {
+            if (path === '/open/begin') return Response.json(grant);
+            if (path === '/open/status') {
+                polls++;
+                return Response.json({remaining:600,lastRelease:window.release});
+            }
+            throw Error('Unexpected test request');
+        };
+        document.querySelector('#begin').click();
+    })()
+    """
+    )
+
+
+def quiet():
+    return (
+        subprocess.run(
+            ["sudo", "-n", "test", "-f", "/run/dod-capture/quiet"],
+            check=False,
+            timeout=2,
+        ).returncode
+        == 0
+    )
+
+
 def sources(d, motion):
     with wave.open(str(d / "test.wav"), "wb") as f:
         f.setparams((1, 2, 48000, 0, "NONE", "NONE"))
@@ -119,7 +189,13 @@ def main():
     parser.add_argument(
         "--motion", action="store_true", help="Pan a 720p texture for a higher-load check"
     )
+    parser.add_argument(
+        "--managed", action="store_true", help="Exercise launcher release after hang-up"
+    )
     args = parser.parse_args()
+    require(
+        not (args.managed and args.stop_kiosk), "Managed probe keeps the kiosk running"
+    )
     require(
         os.geteuid() != 0 and command("pactl", "get-default-sink") == "viewer",
         "Expected a test user with a viewer null sink",
@@ -197,7 +273,7 @@ def main():
             remote.call("Page.enable")
             remote.call(
                 "Page.addScriptToEvaluateOnNewDocument",
-                source="""window.seen=[];
+                source="""window.seen=window===top ? [] : top.seen;
 const orig=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 navigator.mediaDevices.getUserMedia=async function(o){
   try{const stream=await orig(o);seen.push(...stream.getTracks());return stream}
@@ -208,7 +284,10 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
             token = next(
                 iter(json.loads(command("sudo", "cat", "/run/dod-kiosk-access/tokens.json")))
             )
-            remote.call("Page.navigate", url="https://localhost:8443/#token=" + token)
+            if args.managed:
+                open_managed_page(remote, token)
+            else:
+                remote.call("Page.navigate", url="https://localhost:8443/#token=" + token)
             time.sleep(3)
 
             require(
@@ -221,7 +300,7 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                 sorted(remote.eval("states()")) == [["audio", "live"], ["video", "live"]],
                 "Viewer inputs unavailable",
             )
-            guest.eval("connectCall()")
+            print("ICE candidate counts", guest.eval("connectCall()"), flush=True)
             audio = subprocess.Popen(
                 [
                     "parec",
@@ -272,17 +351,71 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                 sorted(remote.eval("states()")) == [["audio", "live"], ["video", "live"]],
                 "Lost capture mid-call",
             )
+            if args.managed:
+                require(
+                    not quiet() and remote.eval("polls>0"),
+                    "Premature release or no viewer checks",
+                )
             started = time.monotonic()
             if args.stop_kiosk:
                 command("sudo", "systemctl", "stop", "dod-kiosk")
             else:
-                require(guest.eval("closeCall()") == ["ended", "ended"], "Guest capture still live")
+                require(
+                    guest.eval("closeCall()") == ["ended", "ended"],
+                    "Guest capture still live",
+                )
             release = {}
-            while time.monotonic() - started < 16 and len(release) < 2:
+            signal_at = None
+            screen_at = None
+            while time.monotonic() - started < 16:
                 time.sleep(0.25)
-                for kind, state in remote.eval("states()"):
+                if args.managed:
+                    if signal_at is None and quiet():
+                        signal_at = round(time.monotonic() - started, 2)
+                        remote.eval("window.release='observed'")
+                    if screen_at is None and remote.eval(
+                        """document.querySelector('iframe')?.dataset.media==='false'"""
+                    ):
+                        screen_at = round(time.monotonic() - started, 2)
+                for item in remote.eval("states()"):
+                    if args.managed and item == "NotAllowedError":
+                        continue
+                    require(
+                        isinstance(item, list) and len(item) == 2,
+                        "Unexpected viewer capture error",
+                    )
+                    kind, state = item
                     if state == "ended":
                         release.setdefault(kind, round(time.monotonic() - started, 2))
+                if len(release) == 2 and (not args.managed or screen_at is not None):
+                    break
+            if args.managed:
+                print(
+                    "Managed signal and screen-only seconds",
+                    signal_at,
+                    screen_at,
+                    flush=True,
+                )
+                require(
+                    signal_at is not None and screen_at is not None,
+                    "No managed release",
+                )
+                before = remote.eval("polls")
+                wait(lambda: remote.eval("polls") > before)
+                screen = remote.eval("""(() => {
+                    const frame = document.querySelector('iframe');
+                    return {
+                        states:states(),
+                        blocked:frame.dataset.media === 'false' && ['camera','microphone'].every(
+                            kind => frame.allow.includes(kind + " 'none'") &&
+                                !frame.contentDocument.featurePolicy.allowsFeature(kind))
+                    };
+                })()""")
+                verify_screen(screen)
+                require(
+                    guest.eval("document.title==='Media probe'"),
+                    "Kiosk exited after hang-up",
+                )
             last = samples[-1]
             reds = sum(s["pixel"][0] > 150 and s["pixel"][1] < 60 for s in samples)
             greens = sum(s["pixel"][1] > 150 and s["pixel"][0] < 60 for s in samples)
@@ -299,6 +432,12 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                         "playback": playback,
                         "intervals": len(values),
                         "release_seconds": release,
+                        "managed": args.managed,
+                        "signal_seconds": signal_at,
+                        "screen_only_seconds": screen_at,
+                        "denied_requests": screen["states"].count("NotAllowedError")
+                        if args.managed
+                        else None,
                         "stop_kiosk": args.stop_kiosk,
                     }
                 )

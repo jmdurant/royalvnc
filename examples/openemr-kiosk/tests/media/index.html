@@ -45,9 +45,26 @@ window.connectCall=async()=>{
         connect(tx.receiver,dec,'decodeFunction',t.kind)
     }
     await pc.setLocalDescription(await pc.createOffer());
-    if(pc.iceGatheringState!=='complete')await new Promise(r=>pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')r()});
+    if (pc.iceGatheringState !== 'complete') await new Promise((resolve, reject) => {
+        const expired = setTimeout(() => {
+            pc.onicegatheringstatechange = null;
+            reject(Error('Local ICE gathering timed out. Check the isolated test interface.'));
+        }, 8000);
+        pc.onicegatheringstatechange = () => {
+            if (pc.iceGatheringState !== 'complete') return;
+            clearTimeout(expired);
+            pc.onicegatheringstatechange = null;
+            resolve();
+        };
+    });
+    const count = desc => (desc.sdp.match(/^a=candidate:/gm) || []).length;
+    const offered = count(pc.localDescription);
+    if (!offered) throw Error('No local ICE candidates. Check the isolated test interface.');
     const answer=await interop.answer(pc.localDescription.toJSON());
+    const answered = count(answer);
+    if (!answered) throw Error('No answering ICE candidates. Check the isolated test interface.');
     await pc.setRemoteDescription(answer);
+    return {offered,answered};
 };
 const small=document.createElement('canvas');small.width=small.height=1;
 const ctx=small.getContext('2d',{willReadFrequently:true});

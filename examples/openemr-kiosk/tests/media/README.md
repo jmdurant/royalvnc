@@ -23,7 +23,33 @@ pactl set-default-sink viewer
 xvfb-run -a -s '-screen 0 1280x720x24' tests/media/check
 ```
 
-The runner adds a runtime-only service override for local browser debugging and autoplay. It trusts the temporary certificate in a new browser profile and creates a local controller grant. The second case explicitly stops the kiosk while media is active. On exit it removes the override and grant and stops the unit. Discard the test VM after use. Do not expose its debugging ports. The script prints measurements and exits with an error on missing media, missing release, failed transforms or unexpected device state.
+The runner adds a runtime-only service override for local browser debugging and autoplay. It trusts the temporary certificate in a new browser profile and creates a local controller grant. The second case explicitly stops the kiosk while media is active. On exit it removes the override and grant and stops the unit. Keep the test VM offline and separate from employee images. Never expose its debugging ports. The script prints measurements and exits with an error on missing media, missing release, failed transforms or unexpected device state.
+
+## Check hang-up with the managed viewer
+
+Use the same isolated lab. Keep the current `launcher/launch.html` and `launcher/capture.py` beside the test tree. Run from the kiosk checkout in the guest. The runner requires a fresh unassigned machine and refuses the installed employee launcher. After setting up the viewer null sink, run the following.
+
+```sh
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/check --managed
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/check --managed --motion
+```
+
+This mode uses the actual capture monitor and employee page. The test browser intercepts its own initial page navigation and serves the checkout locally. It supplies a synthetic begin response with the temporary local Selkies grant. The test status response carries the observed guest quiet signal to the page at its ordinary poll cadence. The guest Chromium, viewer iframe, Selkies WebSocket, audio sink, WebRTC peers, Jitsi transforms and media permissions run normally. No production service or login is redirected.
+
+Require a healthy viewer check before hang-up and another from the replacement frame. Keep references to both tracks across the iframe change. Both must end, the kiosk must remain alive and the new frame must deny camera and microphone in its effective policy. A denied request counts separately from a live track. Any additional track fails the test even if subsequently closed. This exercises the release path independently of the broker, Directory and a visit. Use the [two-person demo](#two-person-visit-on-the-local-demo) for those.
+
+### Offline Proxmox lab
+
+Use a fresh unassigned clone of the stopped template. Remove the NIC before first boot and disable automatic startup. Verify only `lo` appears in the guest. The first boot can wait two minutes for networking. Transfer the signed package set and pinned fixture via read-only media using the guest agent. Compare checksums before installation. Keep the existing web root separately, install the fixture as the only web root and use the current guest scripts. Do not enroll this clone.
+
+On the isolated Arm64 image, loopback alone stalled ICE gathering. A dummy interface and a virtual Ethernet pair without a default route each left the connection in the new state with zero frames. The offline wrapper creates two local Ethernet endpoints in this guest and a temporary default route to an unassigned address on the pair. There is no uplink. The wrapper removes the pair and route on exit. It refuses any guest that already has another interface. The runner reports offer and answer candidate counts and bounds the wait for gathering. It never prints candidate addresses or session descriptions.
+
+```sh
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/offline
+xvfb-run -a -s '-screen 0 1280x720x24' tests/media/offline --managed --motion
+```
+
+After each run verify the kiosk is stopped and its permissions override, grant, temporary start script, capture helper, runtime profile and test sockets are gone. Keep the harness and aggregate results. Power off the isolated clone and retain it separately from any deployable image. Check the local certificate expiry before reusing it.
 
 ## Arm64 observations
 
