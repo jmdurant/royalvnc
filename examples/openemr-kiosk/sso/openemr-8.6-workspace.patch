@@ -1,0 +1,480 @@
+diff --git a/src/Common/Auth/AuthUtils.php b/src/Common/Auth/AuthUtils.php
+index a4f1b31..e5725e2 100644
+--- a/src/Common/Auth/AuthUtils.php
++++ b/src/Common/Auth/AuthUtils.php
+@@ -1316,6 +1316,28 @@ class AuthUtils
+         return false;
+     }
+
++    /** The Google subject was verified separately. Never create a core login session. */
++    public function desktopStaff(array $binding): ?string
++    {
++        $rows = QueryUtils::fetchRecordsNoLog(
++            "SELECT u.id, u.uuid, u.username, u.active, u.google_signin_email FROM users u
++                JOIN users_secure s ON BINARY s.username = u.username AND s.id = u.id
++                WHERE u.google_signin_email = ? AND s.password <> '' LIMIT 2",
++            [$binding['staff_email']]
++        );
++        if (count($rows) !== 1 || (int) $rows[0]['id'] !== $binding['staff_id']
++            || (int) $rows[0]['active'] !== 1 || empty($rows[0]['username']) || empty($rows[0]['uuid'])
++            || UuidRegistry::uuidToString($rows[0]['uuid']) !== $binding['uuid']
++            || $rows[0]['google_signin_email'] !== $binding['staff_email']) {
++            return null;
++        }
++        $name = $rows[0]['username'];
++        $groups = AclExtended::aclGetGroupTitles($name);
++        return is_array($groups) && $groups !== [] && !empty((new UserService())->getAuthGroupForUser($name))
++            && !$this->isLoginIpBlocked($name) && $this->checkLoginFailedCounter($name)['pass']
++            && !$this->isMfaChallengeBlocked($name, collectIpAddresses()['ip']) ? $name : null;
++    }
++
+     /**
+      * Whether logins from the caller's IP address are blocked, by hand or by
+      * its failed-login count, as confirmPassword() checks. Logs a refusal as a
+diff --git a/src/Common/Auth/DesktopGoogle.php b/src/Common/Auth/DesktopGoogle.php
+new file mode 100644
+index 0000000..28f9c42
+--- /dev/null
++++ b/src/Common/Auth/DesktopGoogle.php
+@@ -0,0 +1,134 @@
++<?php
++
++declare(strict_types=1);
++
++namespace OpenEMR\Common\Auth;
++
++use Google\Client;
++use OpenEMR\Common\Auth\OpenIDConnect\Entities\ClientEntity;
++use UnexpectedValueException;
++
++/** Opt-in, per-client staff policy. A login hint is never proof of identity. */
++final class DesktopGoogle
++{
++    public const START = '/workspace-authorize';
++    public const CALLBACK = '/workspace-return';
++    public const SESSION = 'workspace_pending';
++
++    public function __construct(
++        private readonly string $audience,
++        #[\SensitiveParameter] private readonly string $secret,
++        private readonly string $issuer,
++        private readonly string $client,
++        private readonly array $binding,
++    ) {
++        foreach (['callback', 'google_id', 'email', 'staff_email', 'hd', 'uuid'] as $key) {
++            if (!is_string($binding[$key] ?? null) || $binding[$key] === '') {
++                throw new UnexpectedValueException();
++            }
++        }
++        if ($audience === '' || $secret === '' || $client === ''
++            || !filter_var($issuer, FILTER_VALIDATE_URL) || !str_starts_with($issuer, 'https://')
++            || !str_ends_with($issuer, '/oauth2/default')
++            || !preg_match('~^https://[a-z0-9.-]+/workspace/callback$~D', $binding['callback'])
++            || !preg_match('/^[0-9]{1,40}$/D', $binding['google_id'])
++            || !filter_var($binding['email'], FILTER_VALIDATE_EMAIL)
++            || !filter_var($binding['staff_email'], FILTER_VALIDATE_EMAIL)
++            || !filter_var($binding['hd'], FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
++            || !is_int($binding['staff_id'] ?? null) || $binding['staff_id'] < 1
++            || !preg_match('/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $binding['uuid'])) {
++            throw new UnexpectedValueException();
++        }
++    }
++
++    public function accepts(ClientEntity $client, string $redirect, array $scopes): bool
++    {
++        if (!$client->isEnabled() || !$client->isConfidential() || $client->getClientRole() !== 'user'
++            || $client->getIdentifier() !== $this->client || $redirect !== $this->binding['callback']
++            || (array) $client->getRedirectUri() !== [$redirect]
++            || $client->getGrantTypes() !== ['authorization_code']
++            || !in_array('openid', $scopes, true) || !in_array('api:oemr', $scopes, true)
++            || array_diff($scopes, $client->getScopes()) || array_diff($client->getScopes(), $scopes)) {
++            return false;
++        }
++        foreach ($scopes as $scope) {
++            if (!in_array($scope, ['openid', 'api:oemr', 'api:port', 'api:fhir'], true)
++                && !preg_match('~^user/[A-Za-z0-9_-]+\.(read|write)$~D', $scope)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    public static function response(string $callback, string $redirect): string
++    {
++        [$base, $query] = array_pad(explode('?', $redirect, 2), 2, '');
++        if ($base !== $callback || $query === '' || str_contains($query, '#') || strlen($query) > 24576) {
++            throw new UnexpectedValueException();
++        }
++        return $base . '#' . $query;
++    }
++
++    private function google(): Client
++    {
++        return new Client([
++            'client_id' => $this->audience, 'client_secret' => $this->secret,
++            'redirect_uri' => $this->issuer . self::CALLBACK,
++        ]);
++    }
++
++    public function begin(int $now): array
++    {
++        $google = $this->google();
++        $google->setPrompt('none');
++        $google->setLoginHint($this->binding['google_id']);
++        $google->setState($state = bin2hex(random_bytes(32)));
++        $nonce = bin2hex(random_bytes(32));
++        $verifier = $google->getOAuth2Service()->generateCodeVerifier();
++        $url = $google->createAuthUrl(['openid', 'email'], ['nonce' => $nonce]);
++        return [$url, compact('state', 'nonce', 'verifier') + [
++            'expires' => $now + 180, 'client' => $this->client, 'binding' => $this->binding,
++            'issuer' => $this->issuer, 'audience' => $this->audience,
++        ]];
++    }
++
++    public function check(array $pending, int $now): void
++    {
++        if ($pending['expires'] <= $now || $pending['binding'] !== $this->binding
++            || $pending['client'] !== $this->client || $pending['issuer'] !== $this->issuer
++            || $pending['audience'] !== $this->audience) {
++            throw new UnexpectedValueException();
++        }
++    }
++
++    public function finish(array $pending, string $state, #[\SensitiveParameter] string $code, int $now): void
++    {
++        $this->check($pending, $now);
++        if (empty($pending['state']) || !hash_equals($pending['state'], $state)
++            || $code === '' || strlen($code) > 4096) {
++            throw new UnexpectedValueException();
++        }
++        $google = $this->google();
++        $result = $google->fetchAccessTokenWithAuthCode($code, $pending['verifier']);
++        if (empty($result['id_token']) || isset($result['error'])) {
++            throw new UnexpectedValueException();
++        }
++        $this->checkClaims($pending, $google->verifyIdToken($result['id_token']), $now);
++    }
++
++    /** Accept only the result of Google Client's signature verification. */
++    public function checkClaims(array $pending, #[\SensitiveParameter] array $claims, int $now): void
++    {
++        $this->check($pending, $now);
++        if (!in_array($claims['iss'] ?? null, ['https://accounts.google.com', 'accounts.google.com'], true)
++            || ($claims['aud'] ?? null) !== $this->audience
++            || (isset($claims['azp']) && $claims['azp'] !== $this->audience)
++            || ($claims['email_verified'] ?? false) !== true || ($claims['hd'] ?? null) !== $this->binding['hd']
++            || ($claims['email'] ?? null) !== $this->binding['email']
++            || ($claims['sub'] ?? null) !== $this->binding['google_id']
++            || !is_int($claims['exp'] ?? null) || $claims['exp'] <= $now
++            || empty($pending['nonce']) || !hash_equals($pending['nonce'], $claims['nonce'] ?? '')) {
++            throw new UnexpectedValueException();
++        }
++    }
++}
+diff --git a/src/RestControllers/AuthorizationController.php b/src/RestControllers/AuthorizationController.php
+index fd40ce6..3803ff1 100644
+--- a/src/RestControllers/AuthorizationController.php
++++ b/src/RestControllers/AuthorizationController.php
+@@ -40,6 +40,7 @@ use Nyholm\Psr7Server\ServerRequestCreator;
+ use OpenEMR\BC\ServiceContainer;
+ use OpenEMR\Common\Auth\AuthEvent;
+ use OpenEMR\Common\Auth\AuthUtils;
++use OpenEMR\Common\Auth\DesktopGoogle;
+ use OpenEMR\Common\Auth\MfaUtils;
+ use OpenEMR\Common\Auth\OAuth2KeyConfig;
+ use OpenEMR\Common\Auth\OAuth2KeyException;
+@@ -832,6 +833,13 @@ class AuthorizationController implements LoggerAwareInterface
+             $authRequest = $server->validateAuthorizationRequest($request);
+             $logger->debug("AuthorizationController->oauthAuthorizationFlow() auth request validated, csrf,scopes,client_id setup");
+
++            if ($session->has(DesktopGoogle::SESSION) || $session->has('desktop_staff')
++                || $httpRequest->getRequestPathWithoutSite() === DesktopGoogle::START) {
++                $session->remove(DesktopGoogle::SESSION);
++                $session->remove('desktop_staff');
++                $session->remove('user_id');
++                $session->remove('claims');
++            }
+             $session->set('csrf', $authRequest->getState());
+             $session->set('scopes', $request->getQueryParams()['scope']);
+             $session->set('client_id', $request->getQueryParams()['client_id']);
+@@ -849,6 +857,26 @@ class AuthorizationController implements LoggerAwareInterface
+                 'AuthorizationController->oauthAuthorizationFlow() session updated',
+                 OAuthLogContext::forSession($this->session),
+             );
++            $desktop = $httpRequest->getRequestPathWithoutSite() === DesktopGoogle::START;
++            try {
++                $binding = $this->desktopBinding();
++                if ($desktop || $binding !== null) {
++                    if (!$desktop || !$binding || !$httpRequest->isMethod('GET') || !$this->providerForm
++                        || $httpRequest->getQueryParam('response_mode') !== 'fragment'
++                        || !$authRequest->getState() || !$authRequest->getCodeChallenge()
++                        || $authRequest->getCodeChallengeMethod() !== 'S256' || $session->get('launch') !== null) {
++                        return $this->desktopDenied();
++                    }
++                    $session->set('oauth2_in_progress', true);
++                    $this->serializeUserSession($authRequest, $session);
++                    [$url, $pending] = $this->desktopPolicy($binding)->begin($this->clock->now()->getTimestamp());
++                    $session->set(DesktopGoogle::SESSION, $pending);
++                    return $response->withStatus(303)->withHeader('Location', $url)
++                        ->withHeader('Referrer-Policy', 'no-referrer')->withHeader('Cache-Control', 'no-store');
++                }
++            } catch (Throwable) {
++                return $this->desktopDenied();
++            }
+             if (!empty($session->get('launch')) && $this->shouldSkipAuthorizationFlow($authRequest)) {
+                 $userUuid = $this->getLoggedInCoreUserUuid($httpRequest);
+                 if (!empty($userUuid)) {
+@@ -1076,6 +1104,66 @@ class AuthorizationController implements LoggerAwareInterface
+         $session->set('authRequestSerial', $this->authRequestSerial);
+     }
+
++    private function desktopBinding(): ?array
++    {
++        $config = getenv('OPENEMR_DESKTOP_CLIENTS');
++        if (!$config) {
++            return null;
++        }
++        try {
++            $clients = json_decode($config, true, flags: JSON_THROW_ON_ERROR);
++        } catch (Throwable) {
++            return null;
++        }
++        $binding = $clients[$this->session->get('client_id')] ?? null;
++        return is_array($binding) ? $binding : null;
++    }
++
++    private function desktopPolicy(array $binding): DesktopGoogle
++    {
++        $id = $this->session->get('client_id');
++        $client = $this->getClientRepository()->getClientEntity($id);
++        $policy = new DesktopGoogle(
++            $this->globalsBag->getString('google_signin_client_id'), (string) getenv('OPENEMR_DESKTOP_GOOGLE_SECRET'),
++            $this->authBaseFullUrl, $id, $binding
++        );
++        if ($this->siteId !== 'default' || !$this->globalsBag->getBoolean('google_signin_enabled')
++            || !$this->session->get('oauth2_in_progress') || !$client instanceof ClientEntity
++            || !$policy->accepts($client, $this->session->get('redirect_uri'), explode(' ', $this->session->get('scopes')))) {
++            throw new \UnexpectedValueException();
++        }
++        return $policy;
++    }
++
++    private function desktopDenied(): ResponseInterface
++    {
++        $this->session->invalidate();
++        EventAuditLogger::getInstance()->newEvent('api', '', '', 0, 'Workspace staff sign-in refused');
++        return $this->createServerResponse()->withStatus(403)
++            ->withHeader('Cache-Control', 'no-store')->withHeader('Referrer-Policy', 'no-referrer');
++    }
++
++    public function desktopReturn(HttpRestRequest $request): ResponseInterface
++    {
++        $pending = $this->session->remove(DesktopGoogle::SESSION);
++        try {
++            if (!$request->isMethod('GET') || $request->query->has('error') || !is_array($pending)) {
++                return $this->desktopDenied();
++            }
++            $policy = $this->desktopPolicy($this->desktopBinding());
++            $policy->finish($pending, $request->query->getString('state'), $request->query->getString('code'),
++                $this->clock->now()->getTimestamp());
++            unset($pending['nonce'], $pending['state'], $pending['verifier']);
++            $pending['step'] = 'google';
++            $this->session->migrate(true);
++            $this->session->set(DesktopGoogle::SESSION, $pending);
++            return $this->createServerResponse()->withStatus(303)->withHeader('Location', $this->authBaseUrl . '/provider/login')
++                ->withHeader('Cache-Control', 'no-store')->withHeader('Referrer-Policy', 'no-referrer');
++        } catch (Throwable) {
++            return $this->desktopDenied();
++        }
++    }
++
+     /**
+      * @param HttpRestRequest $request
+      * @return ResponseInterface
+@@ -1117,12 +1205,38 @@ class AuthorizationController implements LoggerAwareInterface
+             ,'client' => $client
+             ,'csrfToken' => CsrfUtils::collectCsrfToken($session, 'oauth2')
+         ];
+-        if (empty($request->request->get('username')) && empty($request->request->get('password'))) {
++        $pending = $session->get(DesktopGoogle::SESSION);
++        $workspace = is_array($pending);
++        if ($workspace) {
++            try {
++                $binding = $this->desktopBinding();
++                $this->desktopPolicy($binding)->check($pending, $this->clock->now()->getTimestamp());
++                $initial = ($pending['step'] ?? '') === 'google' && $request->isMethod('GET');
++                $continuation = ($pending['step'] ?? '') === 'mfa' && $request->isMethod('POST')
++                    && $request->request->get('user_role') === 'api'
++                    && CsrfUtils::verifyCsrfToken($request->request->getString('csrf_token_form'), $session, 'oauth2');
++                $name = (new AuthUtils('api'))->desktopStaff($binding);
++                if ((!$initial && !$continuation) || !$name || $request->request->has('password')
++                    || $request->request->has('username') || ($initial && $request->request->count() !== 0)) {
++                    return $this->desktopDenied();
++                }
++                $request->request->set('user_role', 'api');
++                $this->userId = $binding['staff_id'];
++                $loginTwigVars['desktop'] = true;
++                $pending['step'] = 'mfa';
++                $session->set(DesktopGoogle::SESSION, $pending);
++            } catch (Throwable) {
++                return $this->desktopDenied();
++            }
++        } elseif ($this->desktopBinding() !== null) {
++            return $this->desktopDenied();
++        }
++        if (!$workspace && empty($request->request->get('username')) && empty($request->request->get('password'))) {
+             $this->logger->debug("AuthorizationController->userLogin() presenting blank login form");
+             return $this->renderTwigPage('oauth2/authorize/login', 'oauth2/oauth2-login.html.twig', $loginTwigVars);
+         }
+-        $continueLogin = false;
+-        if ($request->request->has('user_role')) {
++        $continueLogin = $workspace;
++        if (!$workspace && $request->request->has('user_role')) {
+             // The login form is rendered server-side with user_role set to
+             // 'api' (staff) or 'portal-api' (patient). Only those two
+             // values reach a legitimate MFA-aware branch downstream; any
+@@ -1171,6 +1285,9 @@ class AuthorizationController implements LoggerAwareInterface
+         //Require MFA if turned on
+         try {
+             $mfa = new MfaUtils($this->userId);
++            if ($workspace && !$mfa->isMfaRequired() && ($continuation || $this->globalsBag->getBoolean('force_mfa'))) {
++                return $this->desktopDenied();
++            }
+             $mfaToken = $mfa->tokenFromRequest($request->request->get('mfa_type'));
+             $mfaType = $mfa->getType();
+             $TOTP = MfaUtils::TOTP;
+@@ -1236,7 +1353,13 @@ class AuthorizationController implements LoggerAwareInterface
+             return $this->renderTwigPage('oauth2/authorize/login', 'oauth2/oauth2-login.html.twig', $loginTwigVars);
+         }
+
+-        // Password and (if enrolled) MFA are both validated at this point.
++        if ($workspace) {
++            $session->remove(DesktopGoogle::SESSION);
++            $pending['mfa'] = $mfa->isMfaRequired();
++            $session->set('desktop_staff', $pending);
++            EventAuditLogger::getInstance()->newEvent('api', $name, '', 1, 'Workspace Google staff authentication');
++        }
++        // First factor and any required MFA have succeeded.
+         // Bind the OAuth session to the authenticated user now — deferred
+         // from verifyLogin() so the identity is only established once the
+         // full authentication sequence has completed.
+@@ -1246,7 +1369,7 @@ class AuthorizationController implements LoggerAwareInterface
+         $request->request->remove('username');
+         $request->request->remove('password');
+         $request->overrideGlobals(); // override the globals with the cleared out request so we don't have the username/password in the request sequence
+-        $session->set('persist_login', $request->request->has('persist_login') ? 1 : 0);
++        $session->set('persist_login', !$workspace && $request->request->has('persist_login') ? 1 : 0);
+         $sessionUserId = $session->get('user_id');
+         if (!is_string($sessionUserId) || $sessionUserId === '') {
+             $this->logger->error(
+@@ -1278,7 +1401,9 @@ class AuthorizationController implements LoggerAwareInterface
+             'redirect' => $redirect]
+         );
+
+-        return $this->createServerResponse()->withStatus(Response::HTTP_TEMPORARY_REDIRECT)->withHeader("Location", $redirect);
++        return $this->createServerResponse()
++            ->withStatus($workspace ? Response::HTTP_SEE_OTHER : Response::HTTP_TEMPORARY_REDIRECT)
++            ->withHeader("Location", $redirect);
+     }
+
+     /**
+@@ -1611,6 +1736,21 @@ class AuthorizationController implements LoggerAwareInterface
+                 ['statusCode' => Response::HTTP_BAD_REQUEST]
+             );
+         }
++        $staff = $this->session->get('desktop_staff');
++        if ($staff !== null || $this->desktopBinding() !== null) {
++            try {
++                $binding = $this->desktopBinding();
++                $this->desktopPolicy($binding)->check($staff, $this->clock->now()->getTimestamp());
++                if ($staff['mfa'] !== (new MfaUtils($binding['staff_id']))->isMfaRequired()
++                    || (!$staff['mfa'] && $this->globalsBag->getBoolean('force_mfa'))
++                    || $this->session->get('user_id') !== $binding['uuid']
++                    || !(new AuthUtils('api'))->desktopStaff($binding)) {
++                    return $this->desktopDenied();
++                }
++            } catch (Throwable) {
++                return $this->desktopDenied();
++            }
++        }
+         // Both consent-form controls carry the form's CSRF token; check it before acting on either.
+         // Read through all() so an array value is rejected here instead of InputBag::get() throwing.
+         $csrfToken = $request->request->all()['csrf_token_form'] ?? null;
+@@ -1653,6 +1793,7 @@ class AuthorizationController implements LoggerAwareInterface
+             $this->session->remove('authRequestSerial');
+             $this->authRequestSerial = '';
+             $this->session->remove('claims');
++            $this->session->remove('desktop_staff');
+             $csrf_private_key = $this->session->get('csrf_private_key'); // switcheroo so this does not end up in the session cache
+             $this->session->remove('csrf_private_key');
+             $session_cache = json_encode($this->session->all(), JSON_THROW_ON_ERROR);
+@@ -1676,6 +1817,12 @@ class AuthorizationController implements LoggerAwareInterface
+                 $this->logger->error("AuthorizationController::authorizeUser() failed to save trusted user session");
+                 throw OAuthServerException::serverError("Failed authorization due to internal server error.");
+             }
++            if ($staff !== null) {
++                // The full provider code can exceed the proxy request-line limit.
++                // Use the reviewed callback, never a destination supplied by the browser.
++                $result = $result->withHeader('Location', DesktopGoogle::response($binding['callback'], $redirect))
++                    ->withHeader('Cache-Control', 'no-store')->withHeader('Referrer-Policy', 'no-referrer');
++            }
+             // Return the HTTP redirect response. Redirect is to client callback.
+             $this->logger->debug("AuthorizationController->authorizeUser() sending server response");
+             $this->session->invalidate();
+diff --git a/src/RestControllers/Subscriber/OAuth2AuthorizationListener.php b/src/RestControllers/Subscriber/OAuth2AuthorizationListener.php
+index a0dedd0..ee2033f 100644
+--- a/src/RestControllers/Subscriber/OAuth2AuthorizationListener.php
++++ b/src/RestControllers/Subscriber/OAuth2AuthorizationListener.php
+@@ -5,6 +5,7 @@ namespace OpenEMR\RestControllers\Subscriber;
+ // TODO: Would it be better to call these route guards?
+ use League\OAuth2\Server\Exception\OAuthServerException;
+ use OpenEMR\BC\ServiceContainer;
++use OpenEMR\Common\Auth\DesktopGoogle;
+ use OpenEMR\Common\Auth\OpenIDConnect\Repositories\ClaimRepository;
+ use OpenEMR\Common\Csrf\CsrfUtils;
+ use OpenEMR\Common\Http\HttpRestRequest;
+@@ -137,7 +138,10 @@ class OAuth2AuthorizationListener implements EventSubscriberInterface
+             return $oauth2DiscoverController->getDiscoveryResponse($request);
+         }
+
+-        if (str_contains($end_point, '/authorize')) {
++        if ($end_point === DesktopGoogle::CALLBACK) {
++            return $this->convertPsrResponse($authServer->desktopReturn($request));
++        }
++        if ($end_point === DesktopGoogle::START || str_contains($end_point, '/authorize')) {
+             // session is destroyed (when throws exception) within below function
+             return $this->convertPsrResponse($authServer->oauthAuthorizationFlow($request));
+         }
+diff --git a/templates/oauth2/oauth2-login.html.twig b/templates/oauth2/oauth2-login.html.twig
+index e08c8e7..82c4c09 100644
+--- a/templates/oauth2/oauth2-login.html.twig
++++ b/templates/oauth2/oauth2-login.html.twig
+@@ -71,6 +71,7 @@
+                 </div>
+                 {% endif %}
+
++                {% if not desktop|default(false) %}
+                 {% if enforce_signin_email %}
+                 <div class="form-group">
+                     <input class="form-control" type="hidden" value="{{ user.email|attr }}">
+@@ -82,6 +83,7 @@
+                 <div class="form-group">
+                     <input class="form-control" type="hidden" name="password" value="{{ user.password|attr }}">
+                 </div>
++                {% endif %}
+                 <input class="form-control" type="hidden" name="mfa_type" value="TOTP">
+             {% endif %}
+             <hr />
+@@ -95,10 +97,12 @@
+                             {% endif %}
+                         {% endif %}
+                     </div>
++                    {% if not desktop|default(false) %}
+                     <div class="form-check-inline float-right">
+                         <input class="form-check-input" type="checkbox" name="persist_login" id="persist_login" value="1">
+                         <label for="persist_login" class="form-check-label">{{ "Remember Me"|xlt  }}</label>
+                     </div>
++                    {% endif %}
+                 </div>
+             </div>
+         </form>

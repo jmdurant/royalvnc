@@ -28,11 +28,23 @@ if [[ $DOD_URL == http://127.0.0.1:8765/* ]]; then
         echo "Expected a static lab build without symlinks in /srv/dod-web" >&2
         exit 1
     }
+    mount=${DOD_URL#http://127.0.0.1:8765}
+    if [[ -f /srv/dod-web${mount}.dod-handoff ]]; then
+        [[ ${DOD_HANDOFF:-0} == 1 ]] || exit 1
+    elif [[ ${DOD_HANDOFF:-0} == 1 ]]; then
+        echo "Use stage-provider-web --handoff for this desktop" >&2
+        exit 1
+    fi
     python3 -m http.server 8765 --bind 127.0.0.1 --directory /srv/dod-web &
     web_pid=$!
     curl --noproxy '*' --retry-connrefused --retry 3 --retry-delay 1 \
         --fail --silent --max-time 3 --output /dev/null "$DOD_URL"
     kill -0 "$web_pid"
+fi
+
+if [[ ${DOD_HANDOFF:-0} == 1 ]]; then
+    [[ $DOD_MEDIA == browser && $DOD_URL == http://127.0.0.1:8765/* && ${DOD_WATCH_CAPTURE:-} == 1 ]] || exit 1
+    DOD_URL+='?workspace=1'
 fi
 
 # Prevent clients from spawning a replacement audio daemon during shutdown.

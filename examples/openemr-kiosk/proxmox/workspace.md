@@ -1,6 +1,6 @@
 # One sign-in URL for assigned OpenEMR desktops
 
-Give testers one bookmark, such as `https://workspace.nb.example.invalid/`. After NetBird sign-in, the browser goes to the signed-in tester's assigned hostname. **Open desktop** starts that tester's VM if necessary, waits for the guest launcher, then opens or resumes the session. The tester still signs in to OpenEMR separately. A browser that can already reach the proxy needs no additional software. For the [private mobile pilot](../access/README.md#mobile-connectivity), connect NetBird first. No VNC viewer or DesktopOnDemand installation is needed.
+Give testers one bookmark, such as `https://workspace.nb.example.invalid/`. After NetBird sign-in, the browser goes to the signed-in tester's assigned hostname. **Open desktop** starts that tester's VM if necessary, waits for the guest launcher, then opens or resumes the session. The default guest still asks for OpenEMR sign-in. The [opt-in SSO pilot](../sso/README.md) uses the employee browser and disables resume for authenticated desktops. A browser that can already reach the proxy needs no additional software. For the [private mobile pilot](../access/README.md#mobile-connectivity), connect NetBird first. No VNC viewer or DesktopOnDemand installation is needed.
 
 [See the browser after reconnecting to VM 2101](assigned-workspace.png). The username is test input. No login was submitted.
 

@@ -11,6 +11,10 @@ fi
     --forwarded-allow-ips='' --header-map refuse --timeout 35 \
     --certfile "$CREDENTIALS_DIRECTORY/server.crt" --keyfile "$CREDENTIALS_DIRECTORY/server.key" \
     launcher:application &
-# systemd owns the whole cgroup. Both processes must remain alive.
+if [[ ${DOD_HANDOFF:-0} == 1 ]]; then
+    /usr/bin/python3 -m gunicorn --bind 127.0.0.1:8766 --workers 1 --worker-class sync \
+        --forwarded-allow-ips='' --header-map refuse --timeout 20 launcher:desktop &
+fi
+# systemd owns the whole cgroup. All processes must remain alive.
 wait -n || true
 exit 1

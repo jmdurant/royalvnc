@@ -11,6 +11,8 @@ This is an opt-in pilot for synthetic users. The [existing NetBird browser setup
 
 A missing binding or unknown policy denies access in directory mode. For the mobile pilot, use `google` for every protected assignment and leave the optional role service uninstalled.
 
+The [optional assigned desktop integration](../sso/README.md) uses the current Directory ID as an additional binding. The private, volatile approval file now records this identifier alongside the mode. Protect it as account data. Replace the broker before the reader when upgrading an existing pilot. The ordinary login still accepts prior mode-only approvals. Desktop sign-in requires a fresh approval with an ID.
+
 ## Mobile connectivity
 
 **Use NetBird as the only VPN** on the phone, management peer and guests. The browser displays the desktop through Selkies. Google Workspace supplies the employee identity. Keep the existing browser SSO and OpenEMR login. There is no Defguard enrollment, server, token or role check in this trial.

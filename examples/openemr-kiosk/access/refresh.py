@@ -96,7 +96,7 @@ def decisions(desks, bindings, google):
             and re.fullmatch("[0-9]{1,40}", uid)
             and google_permits(google(uid), uid, email)
         ):
-            approved[key] = mode
+            approved[key] = {"mode": mode, "google_id": uid}
     return approved
 
 

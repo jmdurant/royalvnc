@@ -20,7 +20,7 @@ class BasePath(HTMLParser):
             self.paths.append(dict(attrs).get("href"))
 
 
-def stage(source, destination, package, server, client):
+def stage(source, destination, package, server, client, handoff=False):
     if source.is_symlink() or not source.is_dir():
         raise ValueError("Select one web output directory")
     source = source.resolve()
@@ -32,12 +32,12 @@ def stage(source, destination, package, server, client):
     url = urlsplit(server)
     if (url.scheme != "https" or not url.hostname or url.username is not None
             or url.query or url.fragment or not client.strip() or not package.strip()):
-        raise ValueError("Supply the HTTPS OpenEMR installation URL, package and public web client ID")
+        raise ValueError("Supply the HTTPS OpenEMR installation URL, package and web client ID")
     if (config.get("IS_PATIENT_APP") is not False or config.get("PACKAGE_NAME") != package
             or config.get("ALLOW_URL_MODIFICATION") is not False
             or config.get("OPENEMR_URL") != server or config.get("OAUTH_CLIENT_ID") != client
             or config.get("OAUTH_CLIENT_SECRET") != "" or config.get("ALLOW_GOOGLE_SIGNIN") is not True):
-        raise ValueError("Expected the selected locked provider Workspace build and public web client")
+        raise ValueError("Expected the selected locked provider Workspace build and web client")
     mount = config.get("WEB_BASE_PATH")
     if not isinstance(mount, str) or not re.fullmatch(r"/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*", mount):
         raise ValueError("Missing or invalid Customizer web path")
@@ -50,9 +50,22 @@ def stage(source, destination, package, server, client):
         file = source / name
         if not file.is_file() or file.stat().st_size == 0:
             raise ValueError(f"Incomplete release, missing {name}")
+    # Google runs in the employee browser. Never load third-party scripts into
+    # a disposable guest document that can redeem the desktop grant.
+    if handoff and config.get("ENABLE_FIREBASE") is not False:
+        raise ValueError("Select the provider profile with Firebase disabled")
     destination.mkdir()
     try:
-        shutil.copytree(source, destination / mount.strip("/"), dirs_exist_ok=True)
+        folder = destination / mount.strip("/")
+        shutil.copytree(source, folder, dirs_exist_ok=True)
+        if handoff:
+            page_file = folder / "index.html"
+            html = page_file.read_text()
+            if html.count("<head>") != 1:
+                raise ValueError("Expected a Flutter release entry page")
+            page_file.write_text(html.replace("<head>", """<head>
+  <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'wasm-unsafe-eval' blob:; object-src 'none'; base-uri 'self'; worker-src 'self' blob:">"""))
+            (folder / ".dod-handoff").write_text("provider-v1\n")
     except BaseException:
         shutil.rmtree(destination)
         raise
@@ -65,7 +78,8 @@ if __name__ == "__main__":
     parser.add_argument("destination", type=Path)
     parser.add_argument("--package", required=True)
     parser.add_argument("--server", required=True)
-    parser.add_argument("--client", required=True, help="Public OpenEMR provider web client ID")
+    parser.add_argument("--client", required=True, help="OpenEMR provider client ID only")
+    parser.add_argument("--handoff", action="store_true", help="Stage an isolated workspace SSO build")
     args = parser.parse_args()
     try:
         print("DOD_URL=" + stage(**vars(args)))

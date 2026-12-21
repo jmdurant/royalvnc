@@ -148,6 +148,27 @@ The Mac built **Developmental On Demand App Provider** with Flutter 3.50.3 using
 
 **What remains.** Stock OpenEMR [rejects public dynamic registration for user scopes](https://github.com/openemr/openemr/blob/cd29625c2d7140a6c722d5f7e950b1b5c98db302/src/RestControllers/AuthorizationController.php#L350-L357). Confirm a supported staff web client and exact redirect before live testing. The earlier NetBird login ran outside the guest. Repeat in guest Chromium with a synthetic provider and a denied user, then check MFA, consent, callback handling, authorized API access, logout and revocation. This run provides no evidence of automatic sign-in from NetBird.
 
+## Assigned desktop SSO
+
+**2026-12-20, local component checks only.** Flutter `5ef22a94` on `codex/kiosk-wasm`, Customizer `ci/profiles/desktop_on_demand_provider_web.json`, Flutter 3.50.3, synthetic `demo-provider` client and `https://clinic.invalid/openemr`. The [setup and rollback guide](sso/README.md) describes the private settings and remaining live checks.
+
+| Check | Observed result |
+| --- | --- |
+| Broker, launcher, staging and regression suite | 93 Python tests passed. Six simultaneous claims led to one exchange. Wrong proxy, Google ID, staff UUID, audience, grant, browser, session or scope failed. Revoking access or ending the lease during exchange withheld the response. A second viewer could not reopen an active SSO desktop. |
+| OpenEMR | The experimental patch applied and reversed cleanly against the relevant unmodified files from `v8_6_0`. Four patched PHP files passed syntax checks. The 44 offline policy and Twig checks used the real Google client URL builder, synthetic claims and a real ClientEntity. They did not verify a live Google token or run the controller against a database. |
+| Browser callback | The test authorization code with the provider manifest produced an 8,160-byte request line. Gunicorn 27.0.1 rejected a larger test line with 414. With a synthetic redirect, Chrome, the real broker WSGI code and normal Gunicorn limits, the callback instead posted 8,605 bytes to the same origin, then the test viewer bound the session. The proxy, identity service, VM readiness and screen stream were fixtures. |
+| Flutter | 62 tests passed, one skipped. Analyzer reported an existing Material import deprecation. Fresh Chrome profiles exercised the staged release under `/staff/`. Denial made one request and stopped. The approved synthetic token reached the provider dashboard with the expected UUID on Wasm and also saved the UUID with the JavaScript fallback forced. The scoped page blocked Google scripts in the VM. The ordinary release retained the Google availability check. External network calls were blocked. |
+
+Run the kiosk checks here, and follow the [OpenEMR test steps](sso/README.md#prepare-a-disposable-server). For Chrome use `puppeteer-core` on the Node search path and `CHROME_BIN` pointing to Chrome. The browser harness uses dedicated loopback ports 8765 and 8766 and requires the synthetic release staged with `--handoff` at `/tmp/dod-web/staff`.
+
+```sh
+uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests \
+  python -B -m unittest discover -s tests
+node tests/desktop-login.cjs /tmp/dod-web/staff "$project/assets/config/oauth-client-profiles.json"
+```
+
+**Still open.** No changes were installed on the live demo, NetBird, Google Workspace or the saved VM image. The pilot Google primary email differs from the OpenEMR staff link. Verify that the identities belong to the same synthetic employee or provision a matching test pair. Confirm Google consent in the same browser, real OpenEMR MFA and consent, a provider API read, audit attribution, offboarding, token revocation, media and actual mobile connections.
+
 ## Next tests for an employee pilot
 
 Before admitting a desktop, follow the [maintenance checks](MAINTENANCE.md#first-check-on-debian-13). A saved test image can fall behind current security updates.

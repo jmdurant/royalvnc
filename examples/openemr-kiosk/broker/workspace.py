@@ -6,6 +6,7 @@ import logging
 import os
 from pathlib import Path
 from threading import Lock
+from urllib.parse import parse_qs
 
 from access import policy
 from ec2.desktop import EC2
@@ -13,6 +14,7 @@ from maintenance.identity import asset
 from proxmox.desktop import Proxmox
 
 from .assignment import VPN, directory, hostname
+from .handoff import Handoff
 
 
 class Workspace:
@@ -26,7 +28,11 @@ class Workspace:
         assignments=None,
         *,
         protected=False,
+        handoff=None,
     ):
+        if handoff and not protected:
+            raise ValueError("Desktop sign-in requires a live directory")
+        self.handoff = handoff
         self.entry = hostname(entry)
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
@@ -55,11 +61,11 @@ class Workspace:
             return self.providers[desk.provider].ready(desk, wake)
 
     def __call__(self, env, start_response):
-        def reply(status, body=b"", extra=()):
+        def reply(status, body=b"", extra=(), mime="text/html"):
             start_response(
                 status,
                 [
-                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Content-Type", mime + "; charset=utf-8"),
                     ("Content-Length", str(len(body))),
                     ("Cache-Control", "no-store"),
                     ("Referrer-Policy", "no-referrer"),
@@ -79,7 +85,7 @@ class Workspace:
             return [body]
 
         path = env["PATH_INFO"]
-        if path == "/guest-access":
+        if path in ("/guest-access", "/guest-handoff"):
             # Direct requests on the management tunnel only. No identity headers
             # or user-selected account, and no ability to wake a VM.
             desk = self.guests.get(env.get("HTTP_X_DOD_ASSET"))
@@ -114,6 +120,42 @@ class Workspace:
             return reply("403 Forbidden")
         if path == "/guest-access":
             return reply("204 No Content")
+        if path in ("/signin", "/callback", "/complete", "/approved", "/bind", "/guest-handoff"):
+            if not self.handoff:
+                return reply("403 Forbidden")
+            if path != "/guest-handoff":
+                if entry or (path == "/callback" and env["REQUEST_METHOD"] != "GET"):
+                    return reply("403 Forbidden")
+                if path != "/callback" and (
+                    env["REQUEST_METHOD"] != "POST" or env.get("HTTP_X_DOD_REQUEST") != "1"
+                    or env.get("HTTP_ORIGIN") != "https://" + desk.host
+                ):
+                    return reply("403 Forbidden")
+            try:
+                if path == "/complete":
+                    size = int(env.get("CONTENT_LENGTH", 0))
+                    if (not 0 < size <= 24576 or env.get("QUERY_STRING")
+                            or env.get("CONTENT_TYPE") != "application/x-www-form-urlencoded"):
+                        return reply("403 Forbidden")
+                    env["dod.response"] = parse_qs(
+                        env["wsgi.input"].read(size).decode("ascii"),
+                        strict_parsing=True, keep_blank_values=True, max_num_fields=3,
+                    )
+                key = asset(desk)
+                if self.holds is not None and (self.holds / key).exists():
+                    return reply("409 Conflict")
+                uid = policy.subject(key)
+                status, body, extra = self.handoff.handle(desk, uid, env)
+                if (not uid or policy.subject(key) != uid
+                        or directory(self.assignments, self.entry).get(desk.email) != desk
+                        or (self.holds is not None and (self.holds / key).exists())):
+                    return reply("403 Forbidden")
+                mime = {"/guest-handoff": "application/json", "/callback": "text/html"}
+                return reply(status, body, extra, mime.get(path, "text/plain"))
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, http.client.HTTPException):
+                if path == "/callback":
+                    return reply("403 Forbidden", b"Workspace sign-in was not completed. Reopen your workspace.")
+                return reply("403 Forbidden")
         if env["REQUEST_METHOD"] == "GET" and path == "/":
             if entry:
                 return reply(
@@ -173,6 +215,8 @@ def create():
         Path(os.environ["DOD_ASSIGNMENTS"]).parent / "maintenance",
         Path(os.environ["DOD_ASSIGNMENTS"]),
         protected=mode == "directory",
+        handoff=Handoff.configured(os.environ["CREDENTIALS_DIRECTORY"])
+        if os.environ.get("DOD_HANDOFF") == "1" else None,
     )
     # The private receipt disappears when systemd stops this invocation.
     if os.environ.get("RUNTIME_DIRECTORY") and os.environ.get("INVOCATION_ID"):

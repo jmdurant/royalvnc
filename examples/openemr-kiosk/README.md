@@ -20,6 +20,8 @@ The [optional Google Workspace checks](access/README.md) can withdraw access fro
 
 ## Desktop providers
 
+For the [assigned desktop SSO experiment](sso/README.md), complete OpenEMR authorization in the employee's browser and deliver an access token once to the assigned provider guest. This requires the OpenEMR 8.6 demo patch and the matching Flutter build. It stays off for the ordinary login and media labs. [Test results and limits](TESTING.md#assigned-desktop-sso).
+
 The [shared broker](ec2/README.md) can wake preassigned Proxmox and AWS Graviton desktops from the same sign-in page. Existing Proxmox commands still work. You can run the broker tests without AWS credentials. An administrator provisions and assigns each VM ahead of time. VMs stay on by default. For dedicated guests with working wake-up, administrators can [enable idle shutdown](launcher/README.md#optional-idle-shutdown).
 
 The [local WebRTC media test](tests/media/README.md) sends synthetic video and audio through Selkies and Jitsi's browser transforms. See the [two- and four-VM measurements](tests/media/README.md#concurrent-sessions-on-arm64) for CPU, memory, traffic and session isolation. The viewer microphone stayed active for about ten seconds after the guest stopped requesting it. Choose **End session** to stop the whole desktop and verify device indicators.

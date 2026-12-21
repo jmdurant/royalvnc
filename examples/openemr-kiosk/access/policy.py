@@ -30,8 +30,19 @@ def decision(snapshot, key):
     return None
 
 
+def subject(key):
+    record = decision(SNAPSHOT, key)
+    if isinstance(record, dict) and _permitted(key, record.get("mode")):
+        return record.get("google_id")
+    return None
+
+
 def allowed(key):
-    mode = decision(SNAPSHOT, key)
+    record = decision(SNAPSHOT, key)
+    return _permitted(key, record.get("mode") if isinstance(record, dict) else record)
+
+
+def _permitted(key, mode):
     if mode == "google":
         return True
     return mode == "google+defguard" and decision(DEFGUARD, key) is True

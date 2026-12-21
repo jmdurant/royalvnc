@@ -18,6 +18,26 @@ class AccessCheck:
         self.key = key
         self.context = ssl.create_default_context(cafile=str(ca))
 
+    def claim(self, session, server, client_id):
+        connection = http.client.HTTPSConnection(
+            self.manager, 8445, context=self.context, timeout=7
+        )
+        try:
+            connection.request("POST", "/guest-handoff", body=b"", headers={
+                "X-DOD-Asset": self.key, "X-DOD-Session": session,
+                "X-DOD-Server": server, "X-DOD-Client": client_id,
+            })
+            response = connection.getresponse()
+            if response.status == 200 and response.getheader("Content-Type") == "application/json; charset=utf-8":
+                data = response.read(131073)
+                if 0 < len(data) <= 131072:
+                    return 200, data
+            return (425 if response.status == 425 else 403), b""
+        except (OSError, http.client.HTTPException):
+            return 403, b""
+        finally:
+            connection.close()
+
     def __call__(self):
         connection = http.client.HTTPSConnection(
             self.manager, 8445, context=self.context, timeout=2

@@ -42,6 +42,11 @@ def access_policy():
 
 
 ACCESS = access_policy()
+HANDOFF = os.environ.get("DOD_HANDOFF") == "1"
+if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"
+                or not re.fullmatch(r"http://127[.]0[.]0[.]1:8765/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*",
+                                    os.environ.get("DOD_URL", ""))):
+    raise ValueError("Desktop sign-in requires directory access and a local provider build")
 
 
 def permitted():
@@ -73,6 +78,10 @@ def active_session():
 
 
 class Maintenance(Exception):
+    pass
+
+
+class Occupied(Exception):
     pass
 
 
@@ -133,6 +142,9 @@ def launch():
         if session and (not remaining or not controller(session)):
             systemctl("stop")
             session = None
+        # A NetBird header alone cannot reopen an authenticated clinical session.
+        if HANDOFF and session:
+            raise Occupied()
         resumed = bool(session)
         if not session:
             systemctl("start")
@@ -159,7 +171,10 @@ def launch():
         if current != session or not remaining or not token:
             raise RuntimeError("Desktop changed during launch")
         renew(session)
+        if HANDOFF and not resumed:
+            (idle.LOCK / "handoff").write_text(json.dumps([session, time.monotonic() + 25]))
         grant = {
+            "handoff": HANDOFF,
             "token": token, "session": session, "remaining": remaining,
             "resumed": resumed, "lastRelease": last_release(),
         }
@@ -167,9 +182,9 @@ def launch():
 
 
 def application(env, start_response):
-    def reply(status, body=b"", mime="text/plain"):
+    def reply(status, body=b"", mime="text/plain", extra=()):
         start_response(status, [
-            ("Content-Type", mime + "; charset=utf-8"), ("Content-Length", str(len(body))),
+            *extra, ("Content-Type", mime + "; charset=utf-8"), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
             ("X-Content-Type-Options", "nosniff"),
             ("Permissions-Policy", "camera=(self), microphone=(self)"),
@@ -199,6 +214,12 @@ def application(env, start_response):
                 raise Maintenance()
             if (STATE / "powering-off").exists():
                 return reply("503 Service Unavailable")
+            if HANDOFF:
+                with launch_lock():
+                    session, left = active_session()
+                    if session and left and controller(session):
+                        raise Occupied()
+                    return reply("204 No Content", extra=[("X-DOD-Signin", "1")])
             return reply("204 No Content")
         if path == "/begin":
             return reply("200 OK", launch(), "application/json")
@@ -219,6 +240,8 @@ def application(env, start_response):
                 status = {"remaining": remaining, "lastRelease": last_release()}
                 renew(session)
             return reply("200 OK", json.dumps(status).encode(), "application/json")
+    except Occupied:
+        return reply("423 Locked")
     except Revoked:
         return reply("403 Forbidden")
     except Maintenance:
@@ -226,6 +249,66 @@ def application(env, start_response):
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return reply("503 Service Unavailable", b"Desktop unavailable.")
     return reply("404 Not Found")
+
+
+def eligible(session):
+    current, left = active_session()
+    return (current == session and left > 0 and not MAINTENANCE.exists()
+            and not (STATE / "powering-off").exists() and controller(session) and permitted())
+
+
+def desktop(env, start_response):
+    """Separate listener. Never dispatch this handler from the proxy application."""
+    origin = "http://127.0.0.1:8765"
+
+    def reply(status, data=b""):
+        start_response(status, [
+            ("Content-Type", "application/json"), ("Content-Length", str(len(data))),
+            ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+            ("Access-Control-Allow-Origin", origin), ("Access-Control-Allow-Methods", "POST"),
+            ("Access-Control-Allow-Headers", "X-DOD-Request, Content-Type"),
+        ])
+        return [data]
+
+    if (not HANDOFF or ACCESS is None or env.get("REMOTE_ADDR") != "127.0.0.1"
+            or env.get("HTTP_HOST") != "127.0.0.1:8766" or env.get("HTTP_ORIGIN") != origin
+            or env["PATH_INFO"] != os.environ["DOD_URL"][len(origin):] + "session"
+            or env.get("QUERY_STRING") or "HTTP_X_NETBIRD_USER" in env):
+        return reply("403 Forbidden")
+    if env["REQUEST_METHOD"] == "OPTIONS":
+        return reply("204 No Content")
+    if (env["REQUEST_METHOD"] != "POST" or env.get("HTTP_X_DOD_REQUEST") != "1"
+            or env.get("CONTENT_TYPE") != "application/json"):
+        return reply("403 Forbidden")
+    try:
+        size = int(env.get("CONTENT_LENGTH", 0))
+        if not 0 < size <= 2048:
+            return reply("403 Forbidden")
+        args = json.loads(env["wsgi.input"].read(size))
+        if (not isinstance(args, dict) or args.keys() != {"client_id", "server"}
+                or not all(isinstance(v, str) and v.isascii() and v.isprintable() for v in args.values())):
+            return reply("403 Forbidden")
+        marker = idle.LOCK / "handoff"
+        with launch_lock():
+            current, left = active_session()
+            if not current or not left or not controller(current):
+                return reply("403 Forbidden")
+            if not marker.exists():
+                return reply("425 Too Early")
+            session, deadline = json.loads(marker.read_bytes())
+            if session != current:
+                return reply("425 Too Early")
+            if not 0 < deadline - time.monotonic() <= 25 or not eligible(session):
+                return reply("403 Forbidden")
+            status, data = ACCESS.claim(session, args["server"], args["client_id"])
+            if status == 425:
+                return reply("425 Too Early")
+            marker.unlink()
+            if status == 200 and time.monotonic() < deadline and eligible(session):
+                return reply("200 OK", data)
+    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return reply("403 Forbidden")
 
 
 if __name__ == "__main__":

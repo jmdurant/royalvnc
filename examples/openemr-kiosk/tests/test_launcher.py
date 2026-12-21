@@ -1,13 +1,14 @@
 """Exercise managed browser access with synthetic grants and a monotonic clock."""
 
 import importlib
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_workspace import LOCAL, request
 
@@ -149,6 +150,57 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(
             [args for args, _ in self.control.call_args_list], [("stop",), ("start",)]
         )
+
+    def handoff(self, **changes):
+        body = b'{"server":"https://clinic.invalid","client_id":"web"}'
+        env = {"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8766",
+                   "PATH_INFO": "/staff/session", "REQUEST_METHOD": "POST",
+                   "HTTP_ORIGIN": "http://127.0.0.1:8765", "CONTENT_TYPE": "application/json",
+                   "CONTENT_LENGTH": str(len(body)), "HTTP_X_DOD_REQUEST": "1"}
+        env["wsgi.input"] = io.BytesIO(body)
+        reply = Mock()
+        result, = self.app.desktop(dict(env, **changes), reply)
+        return int(reply.call_args.args[0].split()[0]), result
+
+    def enable_handoff(self):
+        access = Mock(return_value=True)
+        access.claim.return_value = 200, b"approved"
+        self.enterContext(patch.multiple(self.app, ACCESS=access, HANDOFF=True))
+        self.enterContext(patch.dict(os.environ, DOD_URL="http://127.0.0.1:8765/staff/"))
+        (idle.LOCK / "handoff").write_text(json.dumps(["visit", 125]))
+        return access
+
+    def test_authenticated_desktop_rejects_a_second_viewer(self):
+        self.enable_handoff()
+        for path in ("/ready", "/begin"):
+            self.assertEqual(request(self.app.application, LOCAL, path)[0], 423)
+        self.control.assert_not_called()
+        self.assertEqual(self.status()[0], 200)
+        self.session.return_value = (None, 0)
+        status, headers, _ = request(self.app.application, LOCAL, "/ready")
+        self.assertEqual((status, headers["X-DOD-Signin"]), (204, "1"))
+
+    def test_only_managed_local_origin_can_claim_once(self):
+        self.assertEqual(self.handoff(), (403, b""))
+        access = self.enable_handoff()
+        for change in ({"HTTP_ORIGIN": "null"}, {"REMOTE_ADDR": LOCAL.proxy},
+                       {"PATH_INFO": "/session"}, {"REQUEST_METHOD": "GET"},
+                       {"HTTP_HOST": "other:8766"}, {"HTTP_X_DOD_REQUEST": ""}):
+            self.assertEqual(self.handoff(**change), (403, b""))
+        access.claim.assert_not_called()
+        self.assertEqual(self.handoff(), (200, b"approved"))
+        self.assertEqual(self.handoff(), (425, b""))
+        access.claim.assert_called_once_with("visit", "https://clinic.invalid", "web")
+
+    def test_ended_lease_and_stop_during_exchange(self):
+        access = self.enable_handoff()
+        self.clock.return_value = 131
+        self.assertEqual(self.handoff(), (403, b""))
+        access.claim.assert_not_called()
+        self.clock.return_value = 101
+        self.session.side_effect = [("visit", 60), ("visit", 60), (None, 0)]
+        self.assertEqual(self.handoff(), (403, b""))
+        access.claim.assert_called_once()
 
     def test_only_regular_file_signals_release(self):
         signal = self.app.QUIET

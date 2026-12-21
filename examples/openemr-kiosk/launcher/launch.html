@@ -35,6 +35,7 @@ const request = async (action, prefix='/open', signal) => {
         signal,
         headers:{'X-DOD-Request':'1', 'X-DOD-Session':session || ''}
     });
+    if (response.status === 423) throw new DOMException('Occupied', 'Occupied');
     if (response.status === 409) throw new DOMException('Maintenance', 'Maintenance');
     return response;
 };
@@ -54,7 +55,7 @@ async function prepare() {
     notice.textContent = 'Connecting to your desktop…';
     while (!signal.aborted) {
         const response = await request('ready', '/open', signal);
-        if (response.status === 204) return;
+        if (response.status === 204) return response.headers.get('X-DOD-Signin') === '1';
         if (![502, 503, 504].includes(response.status)) throw Error();
         await new Promise(resolve => setTimeout(resolve, 3000));
     }
@@ -142,11 +143,24 @@ get('#begin').onclick = async () => {
     get('#begin').disabled = true;
     get('#notice').textContent = 'Opening your desktop…';
     try {
-        if (workspace) await prepare();
+        if (workspace && await prepare()) {
+            if ((await request('approved', '/workspace')).status !== 204) {
+                const signIn = await request('signin', '/workspace');
+                if (signIn.status !== 200) throw Error();
+                const url = new URL(await signIn.text());
+                if (url.protocol !== 'https:' || !url.pathname.endsWith('/oauth2/default/workspace-authorize')) throw Error();
+                get('#notice').textContent = 'Checking your Google Workspace sign-in with OpenEMR…';
+                location.assign(url.href);
+                return;
+            }
+        }
         const response = await request('begin');
         if (!response.ok) throw Error();
         const grant = await response.json();
         session = grant.session;
+        if (grant.handoff && !grant.resumed) {
+            if (!workspace || (await request('bind', '/workspace')).status !== 204) throw Error();
+        }
         token = grant.token;
         lastRelease = grant.lastRelease;
         updateDeadline(grant.remaining);
@@ -156,7 +170,9 @@ get('#begin').onclick = async () => {
         get('nav').hidden = false;
         display(!grant.resumed);
     } catch (error) {
-        reset(error.name === 'Maintenance'
+        reset(error.name === 'Occupied'
+            ? 'This desktop is already open. End the other session or wait 30 seconds after disconnecting.'
+            : error.name === 'Maintenance'
             ? 'This desktop is being updated. Try again after the maintenance window.'
             : error.name === 'TimeoutError'
             ? 'Your computer is taking longer than expected. Try again or contact your administrator.'
@@ -181,5 +197,11 @@ get('#end').onclick = async () => {
     }
 };
 window.addEventListener('pagehide', () => reset('Open the desktop to reconnect.'));
+if (workspace && location.hash === '#approved') {
+    history.replaceState(null, '', location.pathname);
+    request('approved', '/workspace').then(response => {
+        if (response.status === 204) get('#begin').click();
+    }).catch(() => reset('Reopen your workspace to sign in.'));
+}
 </script>
 </html>

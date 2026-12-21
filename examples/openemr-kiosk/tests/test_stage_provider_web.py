@@ -42,6 +42,17 @@ class ProviderOutput(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_stage()
 
+    def test_handoff_restricts_scripts_only_in_staged_output(self):
+        self.settings["ENABLE_FIREBASE"] = False
+        (self.source / "assets/assets/config.json").write_text(json.dumps(self.settings))
+        html = '<head><base href="/team/staff/"></head>'
+        (self.source / "index.html").write_text(html)
+        stage(self.source, self.output, self.package, self.server, self.client, handoff=True)
+        folder = self.output / "team/staff"
+        self.assertTrue((folder / ".dod-handoff").is_file())
+        self.assertIn("script-src 'self'", (folder / "index.html").read_text())
+        self.assertEqual((self.source / "index.html").read_text(), html)
+
     def test_root_mount(self):
         self.assertEqual(self.run_stage("/", WEB_BASE_PATH="/"), "http://127.0.0.1:8765/")
         self.assertTrue((self.output / "index.html").is_file())

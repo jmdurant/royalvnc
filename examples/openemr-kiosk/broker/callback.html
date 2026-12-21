@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenEMR sign-in</title>
+<p role="status">Finishing your OpenEMR sign-in…</p>
+<script>
+(async () => {
+    const result = location.hash.slice(1);
+    history.replaceState(null, '', location.pathname);
+    try {
+        if (!result || result.length > 24576) throw Error();
+        const response = await fetch('/workspace/complete', {
+            method:'POST', redirect:'error', cache:'no-store',
+            headers:{'X-DOD-Request':'1', 'Content-Type':'application/x-www-form-urlencoded'},
+            body:result, signal:AbortSignal.timeout(10000)
+        });
+        if (response.status !== 204) throw Error();
+        location.replace('/workspace#approved');
+    } catch {
+        document.querySelector('p').textContent =
+            'Sign-in could not be confirmed. Reopen your workspace to try again.';
+    }
+})();
+</script>
+</html>
