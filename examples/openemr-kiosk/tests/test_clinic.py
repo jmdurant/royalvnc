@@ -8,13 +8,17 @@ import tempfile
 import threading
 import time
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
+from uuid import uuid4
 
+from access import policy
 from broker.handoff import challenge
+from maintenance.identity import asset
 from pilot import clinic, deployment, manager
+from proxmox.desktop import ProxmoxDesktop
 
 
 class ClinicTest(unittest.TestCase):
@@ -399,6 +403,65 @@ class ClinicTest(unittest.TestCase):
             self.assertIsNone(app.bearer)
             self.assertIsNone(app.session)
             run.assert_called_once()
+
+    def test_manager_selects_only_the_pinned_assignment_from_directory(self):
+        assignments = self.directory / "assignments"
+        assignments.mkdir()
+        desk = ProxmoxDesktop(
+            "employee@example.invalid",
+            self.cfg.assigned("desktop"),
+            "100.80.0.2",
+            "100.80.0.1",
+            self.cfg.node,
+            self.cfg.vmid,
+            str(uuid4()),
+        )
+        other = replace(
+            desk,
+            host="other.example.invalid",
+            email="other@example.invalid",
+            peer="100.80.0.3",
+            vmid=desk.vmid + 1,
+            uuid=str(uuid4()),
+        )
+        for item in (desk, other):
+            (assignments / f"{item.vmid}.json").write_text(json.dumps(asdict(item)))
+        fixture = {"uuid": str(uuid4()), "staffEmail": desk.email}
+        row = {
+            "google_id": "123",
+            "client_id": self.cfg.provider_client,
+            "uuid": fixture["uuid"],
+        }
+        (self.directory / "clinic.json").write_text(
+            json.dumps(
+                {"server": self.cfg.origin("clinic"), "bindings": {asset(desk): row}}
+            )
+        )
+        request = clinic.manager_request(fixture, "active", "a" * 64)
+        with (
+            patch.object(manager, "CONFIG", self.directory),
+            patch.object(manager.os, "uname", return_value=Mock(nodename=desk.node)),
+            patch.object(policy, "subject", return_value="123") as decision,
+            patch.object(manager, "verify_lease") as lease,
+        ):
+            for changes in (
+                {"email": "unknown@example.invalid"},
+                {"email": other.email},
+                {"email": other.email, "action": "preflight"},
+                {"uuid": str(uuid4())},
+            ):
+                with self.assertRaises(ValueError):
+                    manager.clinician(self.cfg, request | changes)
+            for uid in (None, "456"):
+                decision.return_value = uid
+                with self.assertRaises(ValueError):
+                    manager.clinician(self.cfg, request)
+            lease.assert_not_called()
+            decision.return_value = "123"
+            self.assertEqual(manager.clinician(self.cfg, request), "123")
+            lease.assert_called_once_with(
+                self.cfg, desk, asset(desk), request["digest"]
+            )
 
     def test_manager_requires_positive_reply_from_assigned_guest(self):
         digest = "a" * 64

@@ -232,14 +232,18 @@ def preflight(web=None, configure=False):
         return int(staff)
 
 
-def subject(cfg, fixture, action, digest=None):
-    app = workspace.Workspace(cfg)
-    request = {
+def manager_request(fixture, action, digest):
+    return {
         "email": fixture["staffEmail"],
         "uuid": fixture["uuid"],
         "action": action,
         "digest": digest,
     }
+
+
+def subject(cfg, fixture, action, digest=None):
+    app = workspace.Workspace(cfg)
+    request = manager_request(fixture, action, digest)
     cmd = (
         "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.manager clinic --profile-id "
         + cfg.fingerprint()

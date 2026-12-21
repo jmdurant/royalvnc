@@ -1,5 +1,19 @@
 # OpenEMR workspace test record
 
+## December 21 two-employee broker and revocation
+
+Extended the [paired clinic replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) to use the protected workspace WSGI app, Proxmox assignment records, Directory policy files, manager assignment checks and local suspension command. Browser, guest and entry requests used synthetic identities and addresses. The broker routed the shared bookmark to the matching host. Crossed hosts, accounts, guest source addresses, assets, sessions and callback data failed. Each clinician searched and had a separate audit identity.
+
+| Action after local suspension | All three broker requests denied by | Clinic cleanup observed by |
+| --- | ---: | ---: |
+| Idle until the next background check | 2.7 ms | 3.759 s |
+| Retry immediately with the existing token | 1.9 ms | 128 ms |
+| Repeat the immediate retry | 2.0 ms | 133 ms |
+
+Measured from just before writing the synthetic employee's suspension to denial of guest access, bookmark and handoff, then through cleanup. Both immediate API retries returned 403. After cleanup, stock OpenEMR rejected the original bearer and the access and refresh tables had zero unrevoked records for that client. These local observations exclude network travel, Google propagation and live desktop termination. Revocation at the clinic gateway and revocation of the underlying grant happen at different times.
+
+On both extended runs the lab also withdrew approval after PHP had returned an empty search result. The desktop received a 403 with no Bundle and no additional completion record. Restoring approval left the previous token unusable. Fresh consent and a new session worked. The second employee retained access until disabled locally. A prior test attempt combined response and receipt assertions and failed without identifying which observation differed. The harness now waits for the preceding successful receipt and checks status, content and completion separately. All 252 Python tests passed.
+
 ## December 21 shared clinic sign-in
 
 The [two-clinician replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) passed twice using the retained inputs and the five-scope provider profile. The old test chose a recipient in the test's token transport. In these runs both authorization flows and the broker's two exchanges reached one HTTP handler on one Unix socket. The handler consumed separate sign-in receipts, emitted each desktop's own consent form policy, and refused mixed callbacks, duplicate cookies and reuse of a completed sign-in cookie.

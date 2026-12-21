@@ -189,7 +189,11 @@ def clinician(cfg, request):
     """Only over the pinned SSH link. Never include this in health output."""
     from access import policy
 
-    (desk,) = directory(CONFIG / "assignments", None).values()
+    # Only select within the administrator's directory. The installed
+    # deployment must independently pin this exact host, node and VM.
+    desk = directory(CONFIG / "assignments", None).get(request["email"])
+    if not desk:
+        raise ValueError("Clinic unavailable")
     cfg.require_desk(desk)
     key = asset(desk)
     subject = policy.subject(key)
@@ -198,7 +202,6 @@ def clinician(cfg, request):
         or desk.node != os.uname().nodename
         or not re.fullmatch("[0-9]{1,40}", subject)
         or (CONFIG / "maintenance" / key).exists()
-        or request["email"] != desk.email
     ):
         raise ValueError("Clinic unavailable")
     if request.get("action") != "preflight":

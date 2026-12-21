@@ -11,13 +11,19 @@ sso/module-tests/replay-pilot --search-only "$KIT"
 sso/module-tests/replay-pilot --pair "$KIT"
 ```
 
-The pair test creates its own socket-only database. Two synthetic clinicians receive distinct staff UUIDs, OAuth registrations, callbacks and broker sessions. The installer remains separate. A single initial authorization initializes stock OAuth keys before parallel requests. Initializing the stock authentication helper once also avoids two concurrent first writes of login defaults. Keep these commissioning steps separate from employee timing.
+The pair test creates its own socket-only database. Two synthetic clinicians receive distinct staff UUIDs, OAuth registrations, callbacks, Proxmox assignment records and broker sessions. The installer remains separate. A single initial authorization initializes stock OAuth keys before parallel requests. Initializing the stock authentication helper once also avoids two concurrent first writes of login defaults. Keep these commissioning steps separate from employee timing.
 
 Both browsers and the broker use **one shared sign-in socket**. The clinic selects a registered client and exact callback, consumes a one-use manager receipt, then uses the browser cookie for the remaining consent steps. The broker sends its actual HTTP token exchange through the same listener. Duplicate clinic cookies, completed cookies and mixed client/callback pairs must fail.
 
 Each desktop has its own private API socket. The listener determines the desktop before checking its bearer. Both searches must fail on the shared socket and with the other employee's bearer. Concurrent requests on the correct sockets must return an empty Bundle with distinct timing receipts and audit identities. One event loop serializes clinic processing and checks revocation even during idle periods. Measure throughput and employee startup separately.
 
-Expect rejected client, mapping and role changes, two overlapping grants, two distinct audit identities, refusal of crossed sessions, and successful search for the second clinician after revoking the first. Local disablement must clear both token types even while the second lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
+The protected WSGI broker must resolve the shared bookmark, verify the callback form and refuse guest requests with another VM's source address or asset. The manager repeats the assignment check against two files. Expect two overlapping grants and two distinct API audit identities. Three cases exercise the first employee's access.
+
+1. End a guest lease and wait for cleanup without sending another request. A new session must require new consent. The previous bearer must fail.
+2. Withdraw the Directory approval as the PHP search returns. The broker must deny the guest and the clinic must discard the result. Republish approval and verify that the original token still fails.
+3. Write a local suspension while the Directory snapshot and guest lease remain valid. Retry immediately with the issued token. Check for denial before accepting any search data and again after renewing the Directory snapshot.
+
+Each time the second clinician must still be able to search. Disabling that OpenEMR account must clear both token types even while its lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
 
 The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. The Google HTTP response, guest state and proxy transport are fixtures. The retained single-guest controller and clinic are untouched. The single-guest installer still uses one combined socket. Before enabling more than one live desktop, provide a separate authenticated API route per VM all the way through the proxy. Never select it by a browser-supplied header or bearer. Verify two actual desktops and concurrent Google sessions separately.
 

@@ -2,22 +2,31 @@
 
 import hashlib
 import http.client
+import io
 import json
+import os
 import secrets
 import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+from uuid import uuid4
 
 import check as lab
 
+from access import policy, refresh, suspension
+from broker.assignment import directory
 from broker.handoff import Handoff
+from broker.workspace import Workspace
 from maintenance.identity import asset
-from pilot import clinic, manager
+from pilot import clinic, deployment, manager
+from proxmox.desktop import ProxmoxDesktop
 
 
 def refused(call):
@@ -34,6 +43,9 @@ def together(a, b, action):
         return left.result(), right.result()
 
 
+ENTRY = "workspace.example.invalid"
+PROXY = "100.80.0.1"
+DESKS = lab.lab / "assignments"
 SHARED = lab.lab / "signin.sock"
 HOST = "clinic.invalid"
 SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
@@ -91,18 +103,18 @@ def gateway(employees):
             poll(0.05)
 
     def subject(cfg, fixture, action, digest=None):
+        # Replace the SSH hop only. Resolve the desk again on the manager.
+        return manager.clinician(cfg, clinic.manager_request(fixture, action, digest))
+
+    def verify_guest(cfg, desk, key, digest):
         (e,) = (e for e in employees if e.adapter.cfg is cfg)
-        clinic.require(e.active and fixture is e.record)
-        if action == "claim":
-            manager.claim(e.key, digest, time.clock_gettime(time.CLOCK_BOOTTIME))
-        elif action == "active":
-            clinic.require(digest == e.digest)
-        else:
-            clinic.require(action == "check" and digest is None)
-        return e.subject
+        clinic.require(
+            e.active and e.desk == desk and key == e.key and digest == e.digest
+        )
 
     with (
         patch.object(clinic, "subject", subject),
+        patch.object(manager, "verify_lease", verify_guest),
         clinic.listeners(SHARED, assignments) as poll,
         ThreadPoolExecutor(1) as pool,
     ):
@@ -118,12 +130,21 @@ class Employee:
     def __init__(self, record, number):
         self.record = record
         self.client = record["client"]
-        self.desk = lab.Desk(urlsplit(record["callback"]).netloc)
+        self.desk = ProxmoxDesktop(
+            record["staffEmail"],
+            urlsplit(record["callback"]).netloc,
+            f"100.80.1.{number + 1}",
+            f"100.80.2.{number + 1}",
+            os.uname().nodename,
+            100 + number,
+            str(uuid4()),
+        )
+        (DESKS / f"desk-{number}.json").write_text(json.dumps(asdict(self.desk)))
         self.key = asset(self.desk)
         self.subject = str(123456789 + number)
         self.binding = {
-            "email": "employee" + str(number) + "@example.invalid",
-            "hd": "example.invalid",
+            "email": self.desk.email,
+            "hd": self.desk.email.split("@")[1],
             "staff_email": record["staffEmail"],
             "staff_id": record["staff_id"],
             "uuid": record["uuid"],
@@ -131,16 +152,23 @@ class Employee:
             "google_id": self.subject,
             "google_mfa": "google_only",
         }
+        self.new_session()
+
+    def new_session(self):
         self.session = secrets.token_hex(16)
         self.digest = hashlib.sha256(self.session.encode()).hexdigest()
         self.active = True
 
-    def attach(self, clients, broker):
-        self.broker = broker
+    def attach(self, clients, workspace):
+        self.workspace = workspace
         self.b = lab.ClinicBrowser("google_only", employee=self.record, clients=clients)
         self.adapter = self.b.adapter
         self.adapter.cfg.authority = lambda role: HOST
-        self.adapter.cfg.assignment = "https"
+        cfg = self.adapter.cfg
+        cfg.assignment = "https"
+        cfg.node, cfg.vmid = self.desk.node, self.desk.vmid
+        cfg.assigned = lambda role: self.desk.host
+        cfg.require_desk = partial(deployment.Deployment.require_desk, cfg)
         # Keep the real lease and registration checks. Only the manager's
         # remote Directory and guest state are supplied by the test.
         del self.adapter.lease
@@ -153,7 +181,7 @@ class Employee:
             "PATH_INFO": "/guest-handoff",
             "HTTP_X_DOD_SESSION": self.session,
             "HTTP_X_DOD_CLIENT": self.client,
-            "HTTP_X_DOD_SERVER": broker.server,
+            "HTTP_X_DOD_SERVER": workspace.handoff.server,
         }
 
     def browser(self, path, query=None, data=None, extra=None):
@@ -185,14 +213,48 @@ class Employee:
         return status, reply.get("Location", ""), content
 
     def handle(self, env):
-        return self.broker.handle(self.desk, self.subject, env)
+        path = env["PATH_INFO"]
+        if path in ("/guest-handoff", "/guest-access"):
+            defaults = {
+                "REQUEST_METHOD": "POST",
+                "HTTP_X_DOD_ASSET": self.key,
+                "REMOTE_ADDR": self.desk.peer,
+            }
+        else:
+            entry = path == "/"
+            defaults = {
+                "REQUEST_METHOD": "GET" if entry or path == "/callback" else "POST",
+                "HTTP_X_NETBIRD_USER": self.desk.email,
+                "REMOTE_ADDR": PROXY if entry else self.desk.proxy,
+                "HTTP_HOST": ENTRY if entry else self.desk.host,
+                "HTTP_ORIGIN": "https://" + self.desk.host,
+                "HTTP_X_DOD_REQUEST": "1",
+            }
+        env = {**defaults, **env}
+        if path == "/complete":
+            body = urlencode(env.pop("fragment"), doseq=True).encode("ascii")
+            env.update(
+                CONTENT_LENGTH=str(len(body)),
+                CONTENT_TYPE=clinic.FORM,
+                **{"wsgi.input": io.BytesIO(body)},
+            )
+        reply = []
+        (body,) = self.workspace(
+            env, lambda status, headers: reply.append((status, dict(headers)))
+        )
+        ((status, headers),) = reply
+        assert headers["Cache-Control"] == "no-store"
+        return status, body, headers
+
+    def guest_access(self):
+        return self.handle({**self.claim, "PATH_INFO": "/guest-access"})[0]
 
     def begin(self):
         rc, url, headers = self.handle({"PATH_INFO": "/signin"})
         assert rc == "200 OK"
         raw = urlsplit(url.decode()).query
         self.b.args = dict(parse_qsl(raw))
-        self.cookie = headers[0][1].split(";")[0]
+        self.cookie = headers["Set-Cookie"].split(";")[0]
         self.values = lab.consent(self.b, recent=True)
         assert not (lab.lab / (self.key + ".signin")).exists()
 
@@ -205,12 +267,16 @@ class Employee:
         )
 
     def complete(self):
+        status, body, _ = self.handle(
+            {"PATH_INFO": "/callback", "HTTP_COOKIE": self.cookie}
+        )
+        assert status == "200 OK" and b"history.replaceState" in body
         assert (
             self.handle(
                 {
                     "PATH_INFO": "/complete",
                     "HTTP_COOKIE": self.cookie,
-                    "dod.response": self.response,
+                    "fragment": self.response,
                 }
             )[0]
             == "204 No Content"
@@ -243,24 +309,25 @@ class Employee:
         )
 
     def search(self):
+        before = self.timing()
+        start = time.time_ns()
         status, _, body = self.api()
         assert status == 200 and json.loads(body)["total"] == 0
+        # The handler publishes immediately after writing the response.
+        # Observe every success before checking for a later denied request.
+        deadline = time.monotonic() + 2
+        while self.timing() == before and time.monotonic() < deadline:
+            time.sleep(0.01)
+        timing = self.timing()
+        assert timing["run"] == before["run"]
+        assert (
+            timing["total"] == before["total"] + 1
+            and start <= timing["completed_ns"] <= time.time_ns()
+        )
+        return timing["run"]
 
     def timing(self):
         return json.loads((self.folder / "search-timing.json").read_bytes())
-
-    def timed_search(self):
-        start = time.time_ns()
-        self.search()
-        # The handler publishes immediately after writing the response.
-        deadline = time.monotonic() + 2
-        while self.timing()["total"] == 0 and time.monotonic() < deadline:
-            time.sleep(0.01)
-        timing = self.timing()
-        assert (
-            timing["total"] == 1 and start <= timing["completed_ns"] <= time.time_ns()
-        )
-        return timing["run"]
 
     def native_status(self):
         return lab.Browser().send(
@@ -279,9 +346,47 @@ class Employee:
             for table in ("api_token", "api_refresh_token")
         )
 
-    def revoke(self):
-        self.active = False
+    def resume(self):
+        previous = self.auth
+        self.new_session()
+        self.claim["HTTP_X_DOD_SESSION"] = self.session
+        self.b.cookies.clear()
+        self.clinic_cookie = ""
+        self.begin()
+        self.consent()
+        self.complete()
+        with patch("http.client.HTTPSConnection", LocalHTTP):
+            self.redeem()
+        assert self.auth != previous and self.api(previous)[0] == 403
+        assert self.tokens() == (1, 1)
+        self.search()
+
+    def suspend(self):
+        # Keep a valid Directory decision and a valid VM lease throughout.
+        started = time.monotonic()
+        fd = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            assert suspension.apply("suspend", self.desk.email, fd) == "suspended"
+        finally:
+            os.close(fd)
+        assert self.active and policy.directory_subject(self.key) == self.subject
+        assert self.guest_access() == "403 Forbidden"
+        assert self.handle({"PATH_INFO": "/"})[0] == "403 Forbidden"
+        assert self.handle(self.claim)[0] == "403 Forbidden"
+        denied = time.monotonic()
+        # Retry immediately while the idle sweep would still be waiting.
+        before = self.timing()
+        status, _, body = self.api()
+        assert status == 403, status
+        assert b"Bundle" not in body
+        assert self.timing() == before
         wait_for_cleanup(self)
+        cleared = time.monotonic()
+        print(
+            f"PASS local suspension through broker checks {(denied - started) * 1000:.1f} ms, "
+            f"first API retry refused and cleanup observed after {cleared - started:.3f} s",
+            flush=True,
+        )
         assert self.tokens() == (0, 0) and self.native_status() in (401, 403)
 
 
@@ -296,6 +401,9 @@ def wait_for_cleanup(e):
 
 def run():
     assert Path("pair-lab").is_file() and not Path("retained-clinic").exists()
+    DESKS.mkdir(mode=0o700)
+    policy.SUSPENSIONS.mkdir(mode=0o700)
+    suspension.BOOT.write_text(str(uuid4()))
     records = json.loads(Path("pair.json").read_bytes())
     assert set(records) == {"workspace-test", "workspace-secondary"}
     a, b = (Employee(row, n) for n, row in enumerate(records.values()))
@@ -316,8 +424,29 @@ def run():
         {"provider": {"role": "user", "scopes": Path("scopes").read_text().split()}},
         receipts=lab.lab,
     )
+    (lab.lab / "clinic.json").write_text(
+        json.dumps({"server": broker.server, "bindings": broker.bindings})
+    )
+    suspension.BINDINGS.write_text(
+        json.dumps(
+            {
+                "bindings": {
+                    e.key: {"google_id": e.subject, "policy": "google"} for e in (a, b)
+                }
+            }
+        )
+    )
+    workspace = Workspace(
+        ENTRY,
+        PROXY,
+        directory(DESKS, ENTRY),
+        {},
+        assignments=DESKS,
+        protected=True,
+        handoff=broker,
+    )
     for e in (a, b):
-        e.attach(clients, broker)
+        e.attach(clients, workspace)
     # A wrong client, staff mapping or extra role must fail only its own
     # registration check. Roll each change back before authorizing anyone.
     for change, restore in (
@@ -363,6 +492,47 @@ def run():
 
 
 def exercise(a, b, broker):
+    def publish(*employees):
+        refresh.publish(
+            policy.SNAPSHOT,
+            policy.now(),
+            {e.key: {"google_id": e.subject, "mode": "google"} for e in employees},
+        )
+
+    publish(a, b)
+    for e, other in ((a, b), (b, a)):
+        rc, _, headers = e.handle({"PATH_INFO": "/"})
+        assert (
+            rc == "302 Found"
+            and headers["Location"] == "https://" + e.desk.host + "/workspace"
+        )
+        assert e.guest_access() == "204 No Content"
+        assert (
+            e.handle({"PATH_INFO": "/signin", "HTTP_X_NETBIRD_USER": other.desk.email})[
+                0
+            ]
+            == "403 Forbidden"
+        )
+        assert (
+            e.handle({"PATH_INFO": "/signin", "HTTP_HOST": other.desk.host})[0]
+            == "403 Forbidden"
+        )
+        assert (
+            e.handle({**e.claim, "REMOTE_ADDR": other.desk.peer})[0] == "403 Forbidden"
+        )
+        assert (
+            e.handle({**e.claim, "HTTP_X_DOD_ASSET": other.key})[0] == "403 Forbidden"
+        )
+        refused(
+            lambda e=e, other=other: clinic.subject(
+                e.adapter.cfg, other.record, "check"
+            )
+        )
+    assert not broker.pending
+    print(
+        "PASS shared workspace broker, bookmark routing, crossed identities, hosts, VM peers and assets denied",
+        flush=True,
+    )
     together(a, b, Employee.begin)
     assert a.clinic_cookie != b.clinic_cookie
     assert (
@@ -382,41 +552,29 @@ def exercise(a, b, broker):
         flush=True,
     )
     for e, other in ((a, b), (b, a)):
-        refused(
-            lambda e=e, other=other: broker.handle(
-                e.desk, other.subject, {"PATH_INFO": "/signin"}
+        for cookie, fragment in (
+            (other.cookie, e.response),
+            (e.cookie, other.response),
+        ):
+            assert (
+                e.handle(
+                    {
+                        "PATH_INFO": "/complete",
+                        "HTTP_COOKIE": cookie,
+                        "fragment": fragment,
+                    }
+                )[0]
+                == "403 Forbidden"
             )
-        )
-        refused(
-            lambda e=e, other=other: e.handle(
-                {
-                    "PATH_INFO": "/complete",
-                    "HTTP_COOKIE": other.cookie,
-                    "dod.response": e.response,
-                }
-            )
-        )
-        refused(
-            lambda e=e, other=other: e.handle(
-                {
-                    "PATH_INFO": "/complete",
-                    "HTTP_COOKIE": e.cookie,
-                    "dod.response": other.response,
-                }
-            )
-        )
     together(a, b, Employee.complete)
     for e, other in ((a, b), (b, a)):
-        refused(
-            lambda e=e, other=other: e.handle(
-                {**e.claim, "HTTP_X_DOD_SESSION": other.session}
-            )
-        )
-        refused(
-            lambda e=e, other=other: e.handle(
-                {**e.claim, "HTTP_X_DOD_CLIENT": other.client}
-            )
-        )
+        for header, wrong in (
+            ("HTTP_X_DOD_SESSION", other.session),
+            ("HTTP_X_DOD_CLIENT", other.client),
+            ("HTTP_X_DOD_ASSET", other.key),
+            ("REMOTE_ADDR", other.desk.peer),
+        ):
+            assert e.handle({**e.claim, header: wrong})[0] == "403 Forbidden"
     print(
         "PASS overlapping clinician consent, distinct sessions, wrong account, cookie, state, client and lease refused",
         flush=True,
@@ -447,7 +605,7 @@ def exercise(a, b, broker):
         "PASS shared broker exchange, crossed API tokens denied and no API on shared listener",
         flush=True,
     )
-    first, second = together(a, b, Employee.timed_search)
+    first, second = together(a, b, Employee.search)
     assert first != second
     print(
         "PASS separate completed search receipts after both successful HTTP responses",
@@ -463,7 +621,50 @@ def exercise(a, b, broker):
         "PASS simultaneous grants, one exchange per client, isolated search results and two audit identities",
         flush=True,
     )
-    a.revoke()
+    # Preserve the background-cleanup case. No requests after the guest exits.
+    a.active = False
+    wait_for_cleanup(a)
+    assert a.tokens() == (0, 0) and a.native_status() in (401, 403)
+    assert b.guest_access() == "204 No Content"
+    b.search()
+    publish(a, b)
+    a.resume()
+    print(
+        "PASS guest exit while idle, new lease and new consent, old token still denied",
+        flush=True,
+    )
+
+    # Remove only A from the local Directory snapshot after stock OpenEMR
+    # produces its answer, before the clinic handler writes to the desktop.
+    cgi = a.adapter.cgi
+
+    def withdraw_on_return(path, **kwargs):
+        response = cgi(path, **kwargs)
+        if path == clinic.SEARCH:
+            assert response[0] == 200 and json.loads(response[2])["total"] == 0
+            publish(b)
+        return response
+
+    before = a.timing()
+    with patch.object(a.adapter, "cgi", withdraw_on_return):
+        status, _, body = a.api()
+    assert status == 403, status
+    assert b"Bundle" not in body
+    assert a.timing() == before
+    assert policy.subject(a.key) is None and a.guest_access() == "403 Forbidden"
+    assert a.tokens() == (0, 0) and a.native_status() in (401, 403)
+    b.search()
+    publish(a, b)
+    assert a.api()[0] == 403
+    a.resume()
+    print(
+        "PASS Directory withdrawal during real CGI search discarded response, reapproval left previous token denied",
+        flush=True,
+    )
+    a.suspend()
+    publish(a, b)
+    assert a.guest_access() == "403 Forbidden"
+    assert b.guest_access() == "204 No Content"
     assert a.api()[0] == 403
     assert b.tokens() == (1, 1)
     b.search()
@@ -498,6 +699,13 @@ if __name__ == "__main__":
     with (
         patch.object(clinic, "LAB", lab.lab),
         patch.object(manager, "RUNTIME", lab.lab),
+        patch.object(manager, "CONFIG", lab.lab),
+        patch.object(policy, "SNAPSHOT", lab.lab / "directory.json"),
+        patch.object(policy, "SUSPENSIONS", lab.lab / "suspensions"),
+        patch.object(policy, "OWNER", os.getuid()),
+        patch.object(suspension, "BOOT", lab.lab / "boot-id"),
+        patch.object(suspension, "ASSIGNMENTS", DESKS),
+        patch.object(suspension, "BINDINGS", lab.lab / "access.json"),
         patch.object(
             time,
             "CLOCK_BOOTTIME",
