@@ -1,0 +1,17 @@
+[Unit]
+Description=Retained OpenEMR lab NetBird peer %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+Environment=SSL_CERT_FILE=/root/nb/ca.crt NB_STATE_DIR=/root/nb/state-%i
+ExecStartPre=/usr/bin/test -s /root/nb/%i.json
+ExecStart=/usr/local/bin/netbird up -F -c /root/nb/%i.json --log-level=warn --log-file=console --management-url=https://localhost:18445 --disable-dns --disable-server-routes --disable-client-routes --disable-ipv6 --allow-server-ssh=false --allow-server-vnc=false --allow-remote-jobs=false --hostname=dod02-lab-%i
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

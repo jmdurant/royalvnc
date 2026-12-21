@@ -1,0 +1,108 @@
+#!/bin/bash
+# Run on either end of the retained pilot, only with new sign-ins disabled.
+set -euo pipefail
+cd "$(dirname "$0")"
+[[ $EUID == 0 && -x /usr/local/bin/netbird && -s /root/nb/ca.crt ]]
+units=/etc/systemd/system
+umask 022
+relay() {
+    local name=$1 command=$2 after=$3 namespace=$4
+    [[ "$name" =~ ^dod-[a-z-]+$ ]]
+    cat >"$units/$name.service" <<UNIT
+[Unit]
+Description=OpenEMR private lab $name
+After=network-online.target $after
+Wants=network-online.target $after
+StartLimitIntervalSec=0
+
+[Service]
+$namespace
+ExecStart=$command
+NoNewPrivileges=true
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    enable+=("$name.service")
+}
+peer() {
+    local name=$1 after=$2 namespace=$3
+    test -s "/root/nb/$name.json"
+    install -d -m755 "$units/dod-peer@$name.service.d"
+    printf '[Unit]\nAfter=%s\nRequires=%s\n[Service]\n%s\n' "$after" "$after" "$namespace" >"$units/dod-peer@$name.service.d/dependencies.conf"
+    enable+=("dod-peer@$name.service")
+}
+enable=()
+control='/usr/bin/socat TCP4-LISTEN:18445,bind=127.0.0.1,reuseaddr,fork TCP4:10.96.91.1:18445'
+namespace=NetworkNamespacePath=/run/netns/frontend
+case "$(hostname)" in
+    lima-dod-desk02)
+        [[ -s /root/nb/broker.json && -s /root/nb/frontend.json && -s "$units/dod-lab-bridge.service" ]]
+        # Lima gives the retained machine a fresh cloud-init instance ID at boot.
+        # Only this already-initialized manager keeps its existing unique host key.
+        test -s /etc/ssh/ssh_host_ed25519_key
+        printf 'ssh_deletekeys: false\n' >/etc/cloud/cloud.cfg.d/99-dod-retain-host.cfg
+        install -m755 bridge /usr/local/sbin/dod-bridge
+        cat >"$units/dod-frontend-ns.service" <<'UNIT'
+[Unit]
+Description=Private frontend namespace for the retained pilot
+Requires=dod-lab-bridge.service
+After=dod-lab-bridge.service
+Before=dod-peer@frontend.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/dod-bridge frontend
+ExecStop=-/usr/sbin/ip netns delete frontend
+ExecStop=-/usr/sbin/ip link delete v-frontend
+UNIT
+        relay dod-bridge-control '/usr/local/sbin/dod-bridge control' dod-lab-bridge.service ''
+        relay dod-bridge-clinic '/usr/local/sbin/dod-bridge clinic' dod-lab-bridge.service ''
+        relay dod-frontend-control "$control" dod-frontend-ns.service "$namespace"
+        peer frontend dod-frontend-control.service "$namespace"
+        peer broker dod-lab-bridge.service ''
+        install -d -m755 "$units/dod-workspace.service.d"
+        cat >"$units/dod-workspace.service.d/retained.conf" <<'UNIT'
+[Unit]
+After=dod-peer@broker.service
+Wants=dod-peer@broker.service
+StartLimitIntervalSec=0
+[Service]
+EnvironmentFile=/opt/dod-workspace/access/mode
+LoadCredential=handoff.json:/run/dod-pilot/handoff.json
+LoadCredential=oauth-client-profiles.json:/etc/dod-workspace/oauth-client-profiles.json
+Environment=DOD_HANDOFF=1
+UNIT
+        # Only an empty policy may be synthesized on boot. No approval or signed-in snapshot.
+        cat >/etc/tmpfiles.d/dod-pilot.conf <<'TMP'
+d /run/dod-pilot 0700 root root -
+f /run/dod-pilot/handoff.json 0600 root root - {"server":"https://localhost:18449","bindings":{}}
+TMP
+        systemd-tmpfiles --create /etc/tmpfiles.d/dod-pilot.conf
+        grep -qx 'DOD_ACCESS=directory' /opt/dod-workspace/access/mode
+        grep -qx 'DOD_ACCESS=directory' /etc/dod-workspace/config
+        grep -qx 'DOD_HANDOFF=1' /etc/dod-workspace/config
+        grep -qx 'LISTEN_IP="127.0.0.1"' /etc/default/pveproxy
+        ! systemctl is-active --quiet lima-guestagent.service || exit 1
+        enable+=(dod-workspace.service pveproxy.service pvedaemon.service)
+        ;;
+    dod-2102)
+        [[ -s /root/nb/guests.json && -s /etc/dod-kiosk/asset ]]
+        ! systemctl is-active --quiet dod-kiosk.service || exit 1
+        grep -qx 'DOD_ACCESS=directory' /etc/dod-kiosk/config
+        grep -qx 'DOD_HANDOFF=1' /etc/dod-kiosk/config
+        relay dod-guest-control "$control" '' ''
+        relay dod-guest-clinic '/usr/bin/socat TCP4-LISTEN:18449,bind=127.0.0.1,reuseaddr,fork TCP4:10.96.91.1:18449' '' ''
+        peer guests dod-guest-control.service ''
+        install -d -m755 "$units/dod-launch.service.d"
+        printf '[Unit]\nAfter=dod-peer@guests.service\nWants=dod-peer@guests.service\nStartLimitIntervalSec=0\n' >"$units/dod-launch.service.d/network.conf"
+        enable+=(dod-launch.service dod-idle.timer)
+        ;;
+    *) echo 'Unexpected machine' >&2; exit 1 ;;
+esac
+install -m644 peer.service "$units/dod-peer@.service"
+systemctl daemon-reload
+systemctl enable "${enable[@]}"

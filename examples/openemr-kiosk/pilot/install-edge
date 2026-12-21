@@ -1,0 +1,25 @@
+#!/bin/bash
+# On Alienware. Mount exactly the DNS token. No shared Caddy data, TLS keys or configs.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+: "${DOD_DNS_FILE:?Choose the private Cloudflare DNS API token path}"
+[[ -f $DOD_DNS_FILE && ! -L $DOD_DNS_FILE && -O $DOD_DNS_FILE && $(stat -c %a "$DOD_DNS_FILE") == 600 ]]
+ip=$(tailscale ip -4)
+python3 - "$ip" <<'PY'
+import ipaddress,sys
+if ipaddress.ip_address(sys.argv[1]) not in ipaddress.ip_network('100.64.0.0/10'):
+    sys.exit("The edge requires the VPN address")
+PY
+image=$(docker image inspect "${DOD_CADDY_IMAGE:-practice-local-caddy}" --format '{{.Id}}')
+[[ $image =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ $DOD_DNS_FILE =~ ^/[-A-Za-z0-9_./]+$ ]]
+mkdir -p private/data
+chmod 700 private private/data
+printf 'DOD_CADDY_IMAGE=%s\nDOD_PRIVATE_IP=%s\nDOD_DNS_FILE=%s\nDOD_UID=%s\nDOD_GID=%s\n' \
+    "$image" "$ip" "$DOD_DNS_FILE" "$(id -u)" "$(id -g)" >private/edge.env
+compose=(docker compose --env-file private/edge.env -f edge-compose.yaml)
+"${compose[@]}" config --quiet
+"${compose[@]}" run --rm --no-deps --entrypoint /bin/sh tls -ec \
+    'export CLOUDFLARE_API_TOKEN="$(cat /run/secrets/dns)"; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile' >/dev/null
+"${compose[@]}" up -d --no-build --force-recreate

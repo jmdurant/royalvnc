@@ -1,0 +1,35 @@
+name: dod-private-edge
+services:
+  tls:
+    image: ${DOD_CADDY_IMAGE:?Set a pinned image ID containing dns.providers.cloudflare}
+    pull_policy: never
+    network_mode: host
+    user: "${DOD_UID}:${DOD_GID}"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 192m
+    pids_limit: 96
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./private/data:/data
+      - ${DOD_DNS_FILE:?DNS credential file required}:/run/secrets/dns:ro
+    tmpfs:
+      - /tmp:mode=1777,nosuid,nodev,noexec
+    environment:
+      XDG_CONFIG_HOME: /tmp
+      XDG_DATA_HOME: /data
+      DOD_PRIVATE_IP: ${DOD_PRIVATE_IP:?Expected a private tunnel address}
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        export CLOUDFLARE_API_TOKEN="$$(cat /run/secrets/dns)"
+        test -n "$$CLOUDFLARE_API_TOKEN"
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+    logging:
+      driver: local
+      options:
+        max-size: 2m
+        max-file: "2"

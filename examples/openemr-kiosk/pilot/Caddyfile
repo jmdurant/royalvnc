@@ -1,0 +1,33 @@
+{
+    admin off
+    persist_config off
+    auto_https disable_redirects
+    acme_ca https://acme-v02.api.letsencrypt.org/directory
+    servers {
+        protocols h1 h2
+    }
+    log default {
+        level WARN
+    }
+}
+
+https://workspace.dod.vr2fit.com:19443, https://desk02.dod.vr2fit.com:19443, https://clinic.dod.vr2fit.com:19443, https://login.dod.vr2fit.com:19443 {
+    bind {$DOD_PRIVATE_IP}
+    # The local resolver caches negative TXT replies. The CA validates DNS-01 directly.
+    tls {
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+        propagation_delay 35s
+        propagation_timeout -1
+    }
+    header {
+        Cache-Control no-store
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+    }
+    @probe {
+        path /_pilot/tls
+        method GET HEAD
+    }
+    respond @probe 204
+    respond "OpenEMR workspace is offline. Please try again later." 503
+}

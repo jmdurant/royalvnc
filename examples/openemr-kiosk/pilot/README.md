@@ -1,0 +1,34 @@
+# Retained OpenEMR pilot on the Mac
+
+This is the operator setup for the existing synthetic Desk 02 lab. Keep the private VM disk and the guest. The December 21 kit is the fallback for rebuilding a lost machine. A routine restart should never restore an archive or enroll the same peers again.
+
+## Use the existing setup
+
+The user login agent runs from `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. It starts the existing `dod-desk02` Lima VM after macOS login, retries the SSH connections under launchd and writes a health report every 30 seconds. The Mac needs Tailscale, the existing SSH permissions to Alienware and the local Lima disk. The source checkout can be on a detached drive. FileVault unlock and a Mac login remain necessary.
+
+Run from the local application folder or use the installed launcher. The check returns nonzero if any required dependency is unavailable. A stopped guest is a normal idle state. A check never wakes it.
+
+```sh
+cd "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
+python3 -B workspace.py check
+python3 -B workspace.py start
+python3 -B workspace.py stop
+```
+
+The operator controls apply only to the commissioned VM 2102. They compare its name, node and UUID to the existing assignment before acting. The start path reuses the broker's VM-scoped API token. Stop runs the guest idle check under the launcher lock, refuses a busy guest and never forces a shutdown. The guest's own idle timer checks for 15 minutes of continuous inactivity, absence of logins, grants and browser state. It can sleep between appointments. Use the [provisioning CLI](../proxmox/README.md) for a **new** assignment. It refuses to overwrite a VM. The bridge in this pilot has a single guest lease. Expand it before adding another guest.
+
+The installed bookmark is `OpenEMR Workspace.webloc`. Its target is `https://workspace.dod.vr2fit.com:19443/`. The initial private edge serves a 503 offline response and the TLS probe only. A healthy certificate does not imply that employee access is enabled. Do not enable a launch route until the issuer, assigned proxy, Directory reader and clinic are ready.
+
+## Reinstall the supervisor
+
+From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.
+
+The manager host key is pinned in the private `desk02/manager_hosts` file under the alias `dod-desk02`. Verify it against the VM console before first use. Do not trust a replacement automatically. Lima must use plain mode, no host mounts and no automatic port forwarding. With the GUI login agent running, both Proxmox API listeners should be loopback-only inside Linux. Check that ports 85 and 8006 are absent on the Mac. Only the controller and synthetic clinic use explicit loopback forwards. The manager and guest trust the controller certificate independently.
+
+## Retain the services
+
+Run `install-network` from this directory on the already enrolled guest and manager with access drained. It preserves each existing peer's root-only `/root/nb/` configuration and state. The manager requires `dod-lab-bridge.service`, private bridge vmbr91, a verified loopback-only pveproxy configuration and no Lima guest agent. Use the original assignment, manager credentials, guest launcher and pinned controller certificate. Install `manager.py` as `/opt/dod-workspace/pilot/manager.py` beside the broker packages. The example uses an isolated, privilege-separated wake credential restricted to VM 2102 without a scheduled expiry. Rotate or revoke it on reassignment or compromise. The only boot default for the broker is an empty binding. No reusable Google grant is stored by these scripts.
+
+On Alienware, set `DOD_DNS_FILE` to the private Cloudflare DNS token file. `python3 -B dns.py` checks the four dedicated DNS-only records against the host's VPN address. With `DOD_CREATE_DNS=yes` it creates missing names and refuses to replace existing records. Run `install-edge` from a dedicated directory with the Caddyfile and Compose file. It uses the local Caddy image with the Cloudflare DNS plugin, an independent container and private certificate data. No shared practice configuration or public listener is required. DNS-01 validation is performed by Let's Encrypt. The edge listens on the private VPN address on 19443. The public names disclose that VPN address. Keep keys and generated data outside Git.
+
+Confirm all four names resolve to the expected VPN address and `/_pilot/tls` returns 204 without certificate exceptions. The [test record](../TESTING.md) distinguishes the Mac service restart, the guest's network readiness and a real signed-in employee session.
