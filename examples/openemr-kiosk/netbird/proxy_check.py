@@ -49,7 +49,7 @@ def service_specs(peers, groups):
         service("workspace", "DOD users", [target("broker", 8445, "/")]),
         service(
             "desk",
-            "DOD desk 01",
+            pilot.profile().provider_group,
             [
                 target("broker", 8445, "/workspace"),
                 target("guests", 8444, "/open"),
@@ -62,7 +62,7 @@ def service_specs(peers, groups):
 # Run on the mobile peer with the test CA. Never follow a redirect or print state.
 CHECK = r"""
 import http.client,re,ssl,sys,socket,urllib.parse
-ip,host,path,method=sys.argv[1:]
+ip,host,path,method,issuer=sys.argv[1:]
 tls=ssl.create_default_context(cafile='/trust.crt')
 with socket.create_connection((ip,443),timeout=6) as raw:
     with tls.wrap_socket(raw,server_hostname=host) as sock:
@@ -81,12 +81,12 @@ with socket.create_connection((ip,443),timeout=6) as raw:
         expected = {
             'client_id': ['netbird-dashboard'],
             'response_type': ['code'],
-            'redirect_uri': ['https://localhost:18445/api/reverse-proxy/callback'],
+            'redirect_uri': [issuer+'/api/reverse-proxy/callback'],
             'scope': ['openid profile email'],
             'code_challenge_method': ['S256'],
         }
         if (reply.status != 302 or location.scheme != 'https'
-                or location.netloc != 'localhost:18445' or location.path != '/oauth2/auth'
+                or location.netloc != urllib.parse.urlsplit(issuer).netloc or location.path != '/oauth2/auth'
                 or location.fragment or set(params) != set(expected) | {'state','code_challenge'}
                 or any(params.get(k) != v for k,v in expected.items())
                 or len(params['state']) != 1 or not params['state'][0]
@@ -171,7 +171,7 @@ def check(docker, names, addresses, groups, folder, label):
                 "-e",
                 "NB_PROXY_TOKEN",
                 "-e",
-                "NB_PROXY_MANAGEMENT_ADDRESS=" + pilot.ORIGIN,
+                "NB_PROXY_MANAGEMENT_ADDRESS=" + pilot.local_origin(),
                 "-e",
                 "NB_PROXY_DOMAIN=" + DOMAIN,
                 "-e",
@@ -247,6 +247,7 @@ def check(docker, names, addresses, groups, folder, label):
                     spec["domain"],
                     path,
                     method,
+                    pilot.local_origin(),
                     timeout=90,
                 )
                 if result != "sign-in required":

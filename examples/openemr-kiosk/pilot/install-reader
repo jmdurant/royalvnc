@@ -2,7 +2,13 @@
 # On the retained Proxmox host, from a trusted staging copy of the kiosk tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ $EUID == 0 && $(hostname) == lima-dod-desk02 ]]
+[[ $EUID == 0 && -f deployment.json && ! -L deployment.json ]]
+install -m600 deployment.json checked.json
+[[ $(python3 -B pilot/deployment.py role checked.json) == manager ]]
+profile=/etc/dod-workspace/deployment.json
+if [[ -e $profile || -L $profile ]]; then
+    [[ ! -L $profile ]] && cmp -s checked.json "$profile" || { echo 'Different deployed profile. Drain and recommission explicitly.' >&2; exit 1; }
+fi
 dest=/opt/dod-workspace
 units=/etc/systemd/system
 conf=/etc/dod-access
@@ -17,7 +23,23 @@ case "${1:-}" in
             useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin dod-access
         fi
         install -d -m755 "$dest/pilot"
-        install -m644 pilot/manager.py "$dest/pilot/"
+        python3 -B - <<'PYTHON'
+import json
+from pathlib import Path
+from pilot import deployment
+cfg = deployment.load(Path("checked.json"), owner=0)
+root = Path("/etc/dod-workspace")
+(assignment,) = (root / "assignments").glob("*.json")
+desk = json.loads(assignment.read_bytes())
+if (desk["vmid"], desk["node"], desk["host"]) != (cfg.vmid, cfg.node, cfg.assigned("desktop")) or (
+    "DOD_ENTRY_HOST=" + cfg.assigned("workspace") not in (root / "config").read_text().splitlines()
+):
+    raise SystemExit("Assignment does not match profile. No changes made.")
+PYTHON
+        install -m640 -g dod-workspace checked.json "$profile"
+        install -m644 pilot/{manager,deployment}.py "$dest/pilot/"
+        install -m644 broker/{assignment,workspace}.py "$dest/broker/"
+        (cd "$dest" && python3 -B -m pilot.manager check >/dev/null)
         install -m644 access/{refresh,pilot_login,renewable}.py "$dest/access/"
         install -m644 access/dod-access.{service,timer} "$units/"
         install -Dm644 pilot/reader.conf "$units/dod-access.service.d/renewable.conf"

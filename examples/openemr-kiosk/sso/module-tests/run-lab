@@ -9,6 +9,13 @@ for tool in php php-cgi composer openssl python3 mariadb mariadbd mariadb-instal
 done
 if [ "$(id -u)" = 0 ]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
 live=0
+retained=0
+if [ "${1:-}" = --prepare-clinic ]; then
+    retained=1
+    shift
+    [[ "${DOD_LAB_EMAIL:-}" && "$#" -ge 3 ]]
+    set -- --assigned "$@"
+fi
 if [ "${1:-}" = --live-google ]; then
     live=1
     shift
@@ -18,10 +25,10 @@ assigned=0
 if [ "${1:-}" = --assigned ]; then
     live=1
     assigned=1
-    case "${DOD_LAB_DESK:-01}" in
-        01|02) ;;
-        *) echo 'Expected DOD_LAB_DESK=01 or 02' >&2; exit 2 ;;
-    esac
+    mode=loopback
+    if [ "$retained" = 1 ]; then mode=clinic; fi
+    : "${DOD_LAB_EMAIL:?Set the approved test identity}"
+    plan=$(python3 -B "$here/../../pilot/deployment.py" "$mode")
 fi
 if [ "${1:-}" = --flutter-guest ] || [ "$assigned" = 1 ]; then
     flutter=1
@@ -44,7 +51,14 @@ for source in "$@"; do
     modules+=("$(cd "$source" && pwd -P)")
 done
 
-lab_path=$(mktemp -d /tmp/dod-sso.XXXXXXXX)
+if [ "$retained" = 1 ]; then
+    lab_path="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/clinic"
+    [[ -d "$(dirname "$lab_path")" && ! -L "$(dirname "$lab_path")" ]]
+    [[ $(printf %s "$lab_path/mysql.sock" | wc -c) -lt 103 ]]
+    mkdir -m700 "$lab_path" || { echo 'Existing clinic retained. Refusing to reseed.' >&2; exit 1; }
+else
+    lab_path=$(mktemp -d /tmp/dod-sso.XXXXXXXX)
+fi
 cd "$lab_path"
 export LAB=$(pwd -P)
 socket="$LAB/mysql.sock"
@@ -59,7 +73,7 @@ cleanup() {
         wait "$db_pid" || true
     fi
     cd /
-    rm -rf -- "$lab_path"
+    if [ "$retained" = 0 ]; then rm -rf -- "$lab_path"; fi
 }
 phase=setup
 trap cleanup EXIT
@@ -88,10 +102,14 @@ unset OPENEMR_ENABLE_INSTALLER_AUTO
 test "$(db -N -e 'select username from users where id=1')" = labclinician
 touch isolated-lab
 if [ "$assigned" = 1 ]; then
-    printf '%s\n' "${DOD_LAB_DESK:-01}" >assigned-desktop
+    printf '%s\n' "$plan" >assigned-desktop
+    if [ "$retained" = 1 ]; then touch retained-clinic; fi
 fi
-cp "$here/seed.php" "$here/transport.php" .
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem 2>/dev/null
+cp "$here/seed.php" .
+if [ "$retained" = 0 ]; then
+    cp "$here/transport.php" .
+    openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem 2>/dev/null
+fi
 db <<'SQL'
 UPDATE globals SET gl_value=1 WHERE gl_name IN ('rest_api','rest_fhir_api','rest_portal_api','google_signin_enabled');
 UPDATE globals SET gl_value=0 WHERE gl_name='oauth_ehr_launch_authorization_flow_skip';
@@ -166,6 +184,15 @@ UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id
 JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id
 WHERE a.value='labclinician' AND a.section_value='users';
 SQL
+    if [ "$retained" = 1 ]; then
+        lab_php seed.php >seed.log 2>&1
+        test "$(db -N -e 'SELECT COUNT(*) FROM patient_data')" = 0
+        test "$(db -N -e 'SELECT COUNT(*) FROM login_mfa_registrations')" = 0
+        test "$(db -N -e 'SELECT COUNT(*) FROM oauth_clients WHERE is_enabled=1')" = 1
+        touch clinic-ready
+        echo 'PASS prepared private clinic, empty patient table and one assigned OAuth client'
+        exit 0
+    fi
     lab_php seed.php >seed.log 2>&1
     db -e "DELETE FROM login_mfa_registrations WHERE user_id=1"
     openssl req -newkey rsa:2048 -nodes -x509 -days 1 -keyout loop.key -out loop.crt \

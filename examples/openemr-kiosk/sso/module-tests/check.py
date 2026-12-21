@@ -36,7 +36,8 @@ if (
 fixture = json.loads(Path("fixture.json").read_text())
 prefix = "/openemr" if Path("mounted").exists() else ""
 callback = fixture["callback"]
-client = "workspace-test"
+client = fixture["client"]
+assert re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,79}", client)
 ordinary_audience = "123456789-main.apps.googleusercontent.com"
 desk_audience = "123456789-desktop.apps.googleusercontent.com"
 binding = {

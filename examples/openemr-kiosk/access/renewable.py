@@ -93,8 +93,9 @@ def preflight():
         raise ValueError("Refusing to replace existing credentials")
     desks = directory(ASSIGNMENTS, None)
     (desk,) = desks.values()
-    if desk.provider != "proxmox" or desk.vmid != 2102:
-        raise ValueError("Unexpected assignment")
+    from pilot import deployment
+
+    deployment.load(deployment.MANAGER, owner=0).require_desk(desk)
     return desk
 
 

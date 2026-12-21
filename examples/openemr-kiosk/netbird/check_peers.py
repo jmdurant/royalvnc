@@ -67,7 +67,7 @@ def start(name, keypath, label):
         "-e",
         "NB_SETUP_KEY_FILE=/enroll",
         "-e",
-        "NB_MANAGEMENT_URL=" + pilot.ORIGIN,
+        "NB_MANAGEMENT_URL=" + pilot.local_origin(),
         "-e",
         "NB_DISABLE_DNS=true",
         "-e",
@@ -80,7 +80,7 @@ def start(name, keypath, label):
         "/bin/sh",
         IMAGE,
         "-ec",
-        "nc -lk -s 127.0.0.1 -p 18445 -e /usr/bin/nc edge 18445 & exec /usr/local/bin/netbird-entrypoint.sh",
+        f"nc -lk -s 127.0.0.1 -p {pilot.profile().controller_port} -e /usr/bin/nc edge {pilot.profile().controller_port} & exec /usr/local/bin/netbird-entrypoint.sh",
         timeout=90,
     )
 

@@ -1,4 +1,4 @@
-# Dedicated, empty Desk 02 manager. This template does not provision PVE or keys.
+# Dedicated, empty lab manager. This template does not provision PVE or keys.
 minimumLimaVersion: 2.0.0
 vmType: vz
 arch: aarch64

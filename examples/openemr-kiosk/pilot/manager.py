@@ -10,11 +10,12 @@ from pathlib import Path
 
 from broker.assignment import directory
 from maintenance.identity import asset
+from pilot import deployment
 from proxmox.desktop import Proxmox, clone_uuid
 from proxmox.provision import PVE
 
 CONFIG = Path("/etc/dod-workspace")
-ID = 2102
+
 # Use the same lock and activity checks as the installed idle timer. A power
 # request must not race an incoming launch. No forced power-off fallback.
 STOP = """
@@ -35,14 +36,11 @@ with idle.launch_lock():
 """
 
 
-def target():
+def target(cfg):
     (desk,) = directory(CONFIG / "assignments", None).values()
-    if (
-        desk.provider != "proxmox"
-        or desk.vmid != ID
-        or desk.node != os.uname().nodename
-    ):
-        raise ValueError("Unexpected assigned desktop")
+    cfg.require_desk(desk)
+    if desk.node != os.uname().nodename:
+        raise ValueError("Unexpected manager")
     pve = PVE.from_file("localhost", CONFIG / "pve-ca.pem", CONFIG / "wake.token")
     if clone_uuid(pve, desk.node, desk.vmid) != desk.uuid:
         raise ValueError("VM identity mismatch")
@@ -84,7 +82,7 @@ def shutdown(provider, desk):
     raise TimeoutError("Shutdown pending")
 
 
-def inspect(provider, desk):
+def inspect(provider, desk, cfg):
     # No credential material, user information or IP addresses in health output.
     status = provider.api.request("GET", desk.path + "/status/current")["status"]
 
@@ -117,8 +115,12 @@ def inspect(provider, desk):
         "manager": True,
         "template": provider.api.host == "localhost"
         and "template: 1"
-        in subprocess.check_output(["qm", "config", "9200"], text=True).splitlines()
-        and subprocess.check_output(["qm", "status", "9200"], text=True).strip()
+        in subprocess.check_output(
+            ["qm", "config", str(cfg.template)], text=True
+        ).splitlines()
+        and subprocess.check_output(
+            ["qm", "status", str(cfg.template)], text=True
+        ).strip()
         == "status: stopped",
         "broker": up("dod-workspace") and Path("/run/dod-workspace/loaded").is_file(),
         "frontend": up("dod-peer@frontend"),
@@ -142,7 +144,7 @@ def inspect(provider, desk):
                 "/root/nb/ca.crt",
                 "-o",
                 "/dev/null",
-                "https://localhost:18445/",
+                cfg.controller_origin + "/",
             ],
             stderr=subprocess.DEVNULL,
             check=False,
@@ -160,19 +162,25 @@ def inspect(provider, desk):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["check", "start", "stop"])
+    parser.add_argument("--profile-id")
     args = parser.parse_args()
-    provider, desk = target()
+    cfg = deployment.load(deployment.MANAGER, owner=0)
+    if args.profile_id is not None and args.profile_id != cfg.fingerprint():
+        raise ValueError("Manager and supervisor profiles differ")
+    provider, desk = target(cfg)
     if args.action == "check":
-        print(json.dumps(inspect(provider, desk)))
+        print(json.dumps(inspect(provider, desk, cfg)))
         return
     if args.action == "stop":
         shutdown(provider, desk)
-        print("Desk 02 stopped.")
+        print(f"{cfg.desktop} stopped.")
         return
     start = time.monotonic()
     while time.monotonic() - start < 150:
         if provider.ready(desk, True):
-            print(f"Desk 02 guest tunnel ready after {time.monotonic() - start:.1f}s.")
+            print(
+                f"{cfg.desktop} guest tunnel ready after {time.monotonic() - start:.1f}s."
+            )
             return
         time.sleep(1)
     raise TimeoutError("Desktop startup timed out")

@@ -18,17 +18,22 @@ from urllib.parse import parse_qs, urlsplit
 import assigned
 from check import Browser, Desk, Handoff, asset, callback, client, db, fixture
 
-HOST = "localhost:18449"
+ASSIGNED = Path("assigned-desktop").is_file()
+PORT = 18449  # The original, stand-alone Flutter regression fixture.
+if ASSIGNED:
+    origin = json.loads(Path("assigned-desktop").read_bytes())["clinic"]
+    PORT = urlsplit(origin).port
+    if not PORT or origin != f"https://localhost:{PORT}":
+        raise ValueError("Expected loopback clinic")
+HOST = f"localhost:{PORT}"
 ORIGIN = "https://" + HOST
 BASE = "/oauth2/default/"
 RETURN = BASE + "workspace-return"
-DEMO_RETURN = "https://clinic.dod.vr2fit.com:19443" + RETURN
 CONFIRM = BASE + "workspace-confirm"
 CONSENT = BASE + "scope-authorize-confirm"
 POST = BASE + "device/code"
 COOKIE = "__Host-dod-lab"
 HERE = Path(__file__).resolve().parent
-ASSIGNED = Path("assigned-desktop").is_file()
 FLUTTER = Path("flutter-guest").is_file()
 GUEST_ORIGIN = "http://127.0.0.1:8765"
 START = "/start/" + secrets.token_urlsafe(32)
@@ -52,9 +57,12 @@ def load_client(path):
         raise ValueError("Expected private Google web JSON")
     web = json.loads(path.read_bytes())["web"]
     local = ORIGIN + RETURN
+    allowed = [[local]]
+    if ASSIGNED:
+        extra = json.loads(Path("assigned-desktop").read_bytes())["google_return"]
+        allowed.extend(([local, extra], [extra, local]))
     if (
-        web["redirect_uris"]
-        not in ([local], [local, DEMO_RETURN], [DEMO_RETURN, local])
+        web["redirect_uris"] not in allowed
         or web.get("javascript_origins")
         or not re.fullmatch(
             r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", web["client_id"]
@@ -79,7 +87,7 @@ def identify(data):
             "zend.exception_ignore_args=1",
             str(HERE / "identify.php"),
         ],
-        input=json.dumps(data).encode(),
+        input=json.dumps(dict(data, redirect_uri=ORIGIN + RETURN)).encode(),
         check=False,
         capture_output=True,
         timeout=30,
@@ -119,7 +127,7 @@ class Session:
             data=data,
             extra={
                 "SERVER_NAME": "localhost",
-                "SERVER_PORT": "18449",
+                "SERVER_PORT": str(PORT),
                 "HTTP_HOST": HOST,
                 "OPENEMR_DESKTOP_GOOGLE_CLIENT_ID": self.credentials["client_id"],
                 "OPENEMR_DESKTOP_GOOGLE_SECRET": self.credentials["client_secret"],
@@ -213,7 +221,7 @@ class Session:
             }, "Expected the Flutter search and administrative denial"
             assert (
                 db(
-                    "SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='workspace-test' "
+                    f"SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='{client}' "
                     "AND method='GET' AND request_url LIKE '%/fhir/Patient?%name=labtest%'"
                 )
                 == "1"
@@ -243,7 +251,11 @@ class Session:
         assert rc == "200 OK" and json.loads(body)["access_token"]
         assert self.broker.handle(self.desk, self.subject, env)[0] == "425 Too Early"
         # Always exercise the anonymous denial and clinician audit before delivery.
-        local = {"SERVER_NAME": "localhost", "SERVER_PORT": "18449", "HTTP_HOST": HOST}
+        local = {
+            "SERVER_NAME": "localhost",
+            "SERVER_PORT": str(PORT),
+            "HTTP_HOST": HOST,
+        }
         assert Browser().send("fhir/Patient", query={"_count": 1}, extra=local)[0] in (
             401,
             403,
@@ -255,7 +267,7 @@ class Session:
         assert status == 200 and json.loads(bundle)["total"] == 0
         assert (
             db(
-                "SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='workspace-test' AND method='GET' AND request_url LIKE '%/fhir/Patient?%'"
+                f"SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='{client}' AND method='GET' AND request_url LIKE '%/fhir/Patient?%'"
             )
             == "1"
         )
@@ -265,7 +277,7 @@ class Session:
         )
         assert (
             db(
-                "SELECT COUNT(*) FROM oauth_trusted_user WHERE client_id='workspace-test' AND persist_login=0"
+                f"SELECT COUNT(*) FROM oauth_trusted_user WHERE client_id='{client}' AND persist_login=0"
             )
             == "1"
         )
@@ -357,7 +369,7 @@ class Handler(BaseHTTPRequestHandler):
                 query={k: one(params, k) for k in params},
                 extra={
                     "SERVER_NAME": "localhost",
-                    "SERVER_PORT": "18449",
+                    "SERVER_PORT": str(PORT),
                     "HTTP_HOST": HOST,
                     "HTTP_AUTHORIZATION": auth[0],
                 },
@@ -459,7 +471,7 @@ class Handler(BaseHTTPRequestHandler):
                     data=form,
                     extra={
                         "SERVER_NAME": "localhost",
-                        "SERVER_PORT": "18449",
+                        "SERVER_PORT": str(PORT),
                         "HTTP_HOST": HOST,
                     },
                 )
@@ -708,9 +720,7 @@ def run():
             == "1"
         )
         assert (
-            db(
-                "SELECT redirect_uri FROM oauth_clients WHERE client_id='workspace-test'"
-            )
+            db(f"SELECT redirect_uri FROM oauth_clients WHERE client_id='{client}'")
             == callback
         )
     web = load_client(Path(os.environ["DOD_LAB_GOOGLE_WEB"]))
@@ -726,7 +736,7 @@ def run():
     db(
         f"UPDATE globals SET gl_value='{project}-main.apps.googleusercontent.com' WHERE gl_name='google_signin_client_id'"
     )
-    with Server(("127.0.0.1", 18449), Handler) as server:
+    with Server(("127.0.0.1", PORT), Handler) as server:
         server.web = web
         server.email = email
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

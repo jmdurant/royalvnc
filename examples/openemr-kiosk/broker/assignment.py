@@ -4,17 +4,27 @@ import ipaddress
 import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
+PROFILE = Path("/etc/dod-workspace/deployment.json")
+GUEST_PROFILE = Path("/usr/local/lib/dod-kiosk/deployment.json")
 VPN = ipaddress.IPv4Network("100.64.0.0/10")
 
 
-def hostname(value):
-    # Keep the port in the exact Host and Origin checks for the loopback lab.
-    if value in (
-        "workspace.dod.localhost:18443",
-        "desk.dod.localhost:18443",
-        "desk02.dod.localhost:18443",
-    ):
+def hostname(value, role=None):
+    # Only an installed, administrator-owned profile can allow a custom port.
+    # The regular broker still accepts ordinary DNS names without any profile.
+    for profile in (PROFILE, GUEST_PROFILE):
+        try:
+            profile.lstat()
+        except FileNotFoundError:
+            continue
+        from pilot.deployment import load
+
+        cfg = load(profile, owner=0)
+        roles = ("desktop", "workspace") if role is None else (role,)
+        if not isinstance(value, str) or value not in {cfg.assigned(r) for r in roles}:
+            raise ValueError("Origin differs from the installed deployment")
         return value
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
     if (
@@ -34,7 +44,7 @@ class Assignment:
     proxy: str
 
     def __post_init__(self):
-        hostname(self.host)
+        hostname(self.host, "desktop")
         if not re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+", self.email):
             raise ValueError("Expected one exact SSO email")
         if self.peer == self.proxy or any(

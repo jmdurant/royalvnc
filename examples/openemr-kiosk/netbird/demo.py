@@ -16,10 +16,10 @@ import connector_redirect
 
 import pilot
 
+os.environ["DOD_CONTROLLER_PORT"] = str(pilot.profile().controller_port)
 CONFIG = pilot.PRIVATE / "config.yaml"
 BACKUP = pilot.PRIVATE / "before-demo-issuer"
 DISCOVERY = "/oauth2/.well-known/openid-configuration"
-HOST = "login.dod.vr2fit.com"
 PYTHON = (
     "python@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f"
 )
@@ -28,7 +28,9 @@ PYTHON = (
 def external(path, *, public, redirect=False):
     if not public or not path.startswith("/oauth2/"):
         raise ValueError("Only a public authorization request is permitted")
-    conn = http.client.HTTPSConnection(HOST, 19443, timeout=8)
+    conn = http.client.HTTPSConnection(
+        pilot.profile().host("login"), pilot.profile().https_port, timeout=8
+    )
     try:
         conn.request("GET", path)
         result = conn.getresponse()
@@ -52,7 +54,7 @@ def check():
     code, doc = external(DISCOVERY, public=True)
     if code != 200 or json.loads(doc).get("issuer") != origin + "/oauth2":
         raise ValueError("Private edge issuer mismatch")
-    if origin == pilot.DEMO_ORIGIN:
+    if origin == pilot.demo_origin():
         pilot.check_connector(provider, origin, external)
     else:
         pilot.check_connector(provider, origin, pilot.request_local)
@@ -66,6 +68,8 @@ def callback(target):
             "client_id"
         ],
         "target": target,
+        "demo": pilot.demo_callback(),
+        "local": pilot.local_issuer() + "/callback",
         "connector": (BACKUP / "connector").read_text(),
     }
     if subprocess.check_output(
@@ -111,8 +115,15 @@ def rehearsal(backup, provider):
             original = database.execute(
                 "select * from connector order by id"
             ).fetchall()
-            for dest in (connector_redirect.DEMO, connector_redirect.LOCAL):
-                if not connector_redirect.update(database, provider, client, dest):
+            for dest in (pilot.demo_callback(), pilot.local_issuer() + "/callback"):
+                if not connector_redirect.update(
+                    database,
+                    provider,
+                    client,
+                    dest,
+                    demo=pilot.demo_callback(),
+                    local=pilot.local_issuer() + "/callback",
+                ):
                     raise ValueError("Unexpected callback before migration")
             if (
                 database.execute("select * from connector order by id").fetchall()
@@ -128,13 +139,13 @@ def configure(source, origin):
     data = pilot.check_private(source)
     server = data["server"]
     if server["listenAddress"] != "127.0.0.1:8080" or origin not in (
-        pilot.ORIGIN,
-        pilot.DEMO_ORIGIN,
+        pilot.local_origin(),
+        pilot.demo_origin(),
     ):
         raise ValueError("Unexpected controller listener or origin")
     # NetBird derives Signal, STUN and relay from exposedAddress. All three
     # retained peers reach the private controller on their own loopback.
-    server["exposedAddress"] = pilot.ORIGIN
+    server["exposedAddress"] = pilot.local_origin()
     server["auth"]["issuer"] = origin + "/oauth2"
     with tempfile.NamedTemporaryFile(dir=pilot.PRIVATE, mode="w", delete=False) as f:
         json.dump(data, f)
@@ -167,13 +178,7 @@ def retain():
     ).splitlines()
     if owners != ["dod-netbird-pilot"] * 3:
         raise ValueError("Unexpected Docker project")
-    path = pilot.ROOT / ".env"
-    setting = "DOD_RESTART=unless-stopped\n"
-    if path.is_symlink() or path.exists() and path.read_text() != setting:
-        raise ValueError("Will not replace an existing Compose environment")
-    if not path.exists():
-        with path.open("x") as f:
-            f.write(setting)
+    pilot.configure(retain=True)
     pilot.compose("config", "--quiet")
     subprocess.run(
         ["docker", "update", "--restart=unless-stopped", *ids],
@@ -190,7 +195,7 @@ def retain():
 
 
 def migrate():
-    if pilot.configured_origin() != pilot.ORIGIN or BACKUP.exists():
+    if pilot.configured_origin() != pilot.local_origin() or BACKUP.exists():
         raise ValueError("Migration already attempted. Use check or restore.")
     source = pilot.ROOT / "connector_redirect.py"
     if source.is_symlink() or source.stat().st_mode & 0o777 != 0o644:
@@ -224,7 +229,7 @@ def migrate():
         raise ValueError("Drain proxy services first")
     peers = pilot.api("/api/peers")
     if len(peers) != 3 or {p["name"] for p in peers} != {
-        "dod02-lab-" + r for r in ("broker", "frontend", "guests")
+        pilot.profile().peer_prefix + "-" + r for r in ("broker", "frontend", "guests")
     }:
         raise ValueError("Unexpected pilot peers")
     if any(p["connected"] != (not p["name"].endswith("guests")) for p in peers):
@@ -261,8 +266,8 @@ def migrate():
             )
         rehearsal(BACKUP, provider)
         (BACKUP / "verified").touch(exist_ok=False)
-        callback(connector_redirect.DEMO)
-        configure(CONFIG, pilot.DEMO_ORIGIN)
+        callback(pilot.demo_callback())
+        configure(CONFIG, pilot.demo_origin())
         up()
         check()
         for _ in range(30):
@@ -283,8 +288,8 @@ def migrate():
 def restore():
     pilot.compose("stop", "management")
     if (BACKUP / "verified").is_file():
-        callback(connector_redirect.LOCAL)
-    configure(BACKUP / "config.yaml", pilot.ORIGIN)
+        callback(pilot.local_issuer() + "/callback")
+    configure(BACKUP / "config.yaml", pilot.local_origin())
     up()
     check()
 

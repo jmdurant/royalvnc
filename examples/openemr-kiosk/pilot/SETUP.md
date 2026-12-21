@@ -1,6 +1,6 @@
 # Commission a retained OpenEMR workspace
 
-Use this runbook for the private, synthetic Desk 02 pilot. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
+Use this runbook for a private, synthetic pilot. The names, addresses, IDs and ports below illustrate the December 21 installation. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
 
 **Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The live NetBird issuer and Google redirect now use the private login name. The clinic and authenticated proxy routes still need deployment and validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
 
@@ -25,17 +25,55 @@ Use this runbook for the private, synthetic Desk 02 pilot. Start in `examples/op
 | Proxmox manager | Debian 13 Arm64, KVM, signed Proxmox VE management and QEMU packages, private bridge, Python, Gunicorn, socat, dnsmasq, SSH, NetBird | `test -c /dev/kvm`, `pveversion`, `qm list`, `ss -lnt` |
 | Synthetic clinic and provider app | [Module lab tools](../TESTING.md#repeat-the-module-lab), cached Composer dependencies, stock OpenEMR archive, 15 module inputs and matching provider build | Verify the sealed kit below. Use only an empty synthetic clinic. |
 
-The Mac supervisor expects `/opt/homebrew/bin/limactl`, `/usr/local/bin/tailscale`, `/usr/bin/python3`, the Tailscale host named `james-alienware-aurora-r12` and remote user `james`. Review [workspace.py](workspace.py) when porting. SSH needs both forwarding directions and noninteractive access. Keep the infrastructure link separate from the employee's NetBird authorization. The pilot does not depend on Defguard.
+The Mac supervisor expects `/opt/homebrew/bin/limactl`, `/usr/local/bin/tailscale`, `/usr/bin/python3`, a pinned Tailscale SSH host and its remote user. The [profile](deployment.example.json) selects them. SSH needs both forwarding directions and noninteractive access. Keep the infrastructure link separate from the employee's NetBird authorization. The pilot does not depend on Defguard.
+
+## Configure a site
+
+Choose a private, owner-controlled copy of the [example profile](deployment.example.json). One profile describes one retained installation with a single isolated VM and one DHCP lease. A second site can use other names, ports, groups and VM IDs without source changes. An additional employee on the same manager still needs a separate assignment and capacity. Never clone a signed-in VM or reuse its keys.
+
+From the kiosk directory on the Mac, create the profile once. The example describes the existing loopback assignment. On a new private HTTPS site choose `"assignment": "https"` before generating any configuration. Keep the existing installation in `loopback` until its coordinated cutover.
+
+```sh
+umask 077
+export BASE="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
+mkdir -p "$BASE"
+if [ ! -e "$BASE/deployment.json" ]; then
+    install -m 600 pilot/deployment.example.json "$BASE/deployment.json"
+fi
+# Review and edit only the private copy.
+python3 -B pilot/deployment.py plan
+```
+
+| Settings | What changes |
+| --- | --- |
+| `zone`, `domain`, `workspace`, `login`, `clinic`, `desktop`, `https_port` | Cloudflare zone, service names, Caddy listeners, browser issuer, bookmark, checks and OAuth destinations. The domain must be in the selected zone. Port 443 has no explicit suffix in URLs. |
+| `manager`, `vmid`, `template`, `controller`, `ssh_user` | Lima machine, assigned clone, template, controller Tailscale hostname and SSH user. The private folder and the pinned guest SSH alias use the desktop label. |
+| `provider_group`, `tester_group`, `peer_prefix` | Exact NetBird desktop group checks and names of the three enrolled peers. Preserve the distinct infrastructure roles and verify actual user memberships separately. |
+| `assignment`, `loopback_domain`, `loopback_port`, `controller_port`, `clinic_port`, `directory_port` | Select the current assignment authority and internal forwards. Keep the controller reachable on loopback even with the private HTTPS browser issuer. The Directory callback stays on 127.0.0.1. |
+| `bridge`, `gateway`, `guest_ip`, `frontend_ip` | Private Proxmox bridge, one guest lease, namespace and relay limits. Use three distinct addresses on an unused private /24. |
+| `provider_client` | The OpenEMR provider registration ID. Match the actual Build Customizer output. The generated build supplies the package and web base path. |
+
+Use `plan` to review the DNS names, bookmark, three Google client callbacks, optional regression redirects, OpenEMR redirect and expected app URL. It makes no external changes. Use `python3 -B pilot/deployment.py plan /path/to/deployment.json` for a candidate copy. The profile contains no email, password, key, token, clinician ID or Google client secret. Supply the tester address separately and pin the real Directory and OpenEMR identities.
+
+Copy that same validated file as `deployment.json` to each private NetBird and edge directory together with [deployment.py](deployment.py). The controller account must own it. On both Linux VM hosts put the file in the trusted staging tree under `pilot/`, owned by root with mode 0600. Extract staged archives with `--no-same-owner`. The deployed manager profile is `/etc/dod-workspace/deployment.json`. The guest reads a root-controlled nonsecret copy beside its launcher. A changed profile on the Mac causes power commands to fail until the manager matches. Never substitute data from a browser request.
+
+### Changing sites or assignments
+
+1. Preserve the old profile, clinic, deployment files, signed-off kit and enrolled keys. Drain logins and stop the assigned session. Preview the new plan. Check for name collisions and retain the old records until rollback has been exercised.
+2. Register exact Google callbacks with the right projects and the desktop callback with the OpenEMR confidential client. Verify the controller issuer, DNS, certificates and employee group. No wildcard or automatic callback approval is used.
+3. Use Build Customizer with the expected provider URL and client. Verify the released path and app settings with [check-provider](check-provider). Keep the loopback build for regression. Update the broker assignment and guest identity together. A changed asset fingerprint requires a new approval. Preserve the original Google grant separately.
+4. Recommission the drained services with the matching profile. Update scripts reject different deployed profiles, guest identities and live credentials. Reinstall the supervisor, recheck the Directory policy, launch, verify the callback, test revocation and measure a full dashboard login before opening access. Restore the whole matching set to roll back.
 
 ### Preserve the inputs first
 
 ```sh
 umask 077
 export BASE="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
-export DESK="$BASE/desk02"
+export DESK="$BASE/$(python3 -B -c 'from pilot.deployment import load; print(load().desktop)')"
 export KIT="$BASE/kits/2026-12-21"
 mkdir -p "$DESK"
 sso/module-tests/replay-pilot --check "$KIT"
+python3 -B pilot/check-provider "$KIT"
 limactl validate pilot/manager.yaml
 ```
 
@@ -43,7 +81,7 @@ Obtain the private [baseline kit](../PILOT-PLAN.md#keep-the-harness-between-runs
 
 ## Register the Google clients
 
-In Google Cloud choose the project, then **Google Auth Platform → Clients → Web application**. Verify the name and client ID against the matching private JSON. Leave JavaScript origins empty. Add the exact URIs below, save, reopen and compare the list. Include the port and preserve case. The original loopback URIs keep the regression harness usable. Do not add a trailing slash, wildcard or a different client's callback.
+Use the values from `plan`. The table records the current installation. In Google Cloud choose the project, then **Google Auth Platform → Clients → Web application**. Verify the name and client ID against the matching private JSON. Leave JavaScript origins empty. Add the exact URIs below, save, reopen and compare the list. Include the port and preserve case. The original loopback URIs keep the regression harness usable. Do not add a trailing slash, wildcard or a different client's callback.
 
 | Client | Existing project | Authorized redirect URIs |
 | --- | --- | --- |
@@ -75,7 +113,7 @@ Use mode 0700 directories and owner-only 0600 files. Keep all credentials, accou
 
 1. On Alienware use the [empty NetBird lab procedure](../netbird/README.md#bring-up-an-empty-lab) once. Pin the server version in Compose. The tested version was 0.85.2. Complete the empty-lab policy tests **before** enrolling real peers. Keep the private state and Docker volume. Never re-bootstrap an occupied controller. Keep the control API on loopback 18445.
 2. [Register the dedicated Google connector](../netbird/README.md#optional-google-sign-in), verify the primary email and explicitly approve the tester. Require exactly the regular user role, `DOD users` and `DOD desk 02` memberships. Leave the negative control blocked. On an existing installation use [check-assignment](../netbird/README.md#check-a-second-tester) with the three primary addresses set privately. Check the expected peers and services separately.
-3. Copy `pilot/{Caddyfile,edge-compose.yaml,dns.py,install-edge}` into a dedicated `~/dod-private-edge/` directory. On Alienware set `DOD_DNS_FILE` to the absolute private DNS token path and `DOD_CADDY_IMAGE` to the reviewed local image reference. The installer pins the resolved image ID. Use the following commands in that directory.
+3. Copy `pilot/{Caddyfile,edge-compose.yaml,deployment.py,dns.py,install-edge}` and the private `deployment.json` into a dedicated `~/dod-private-edge/` directory. On Alienware set `DOD_DNS_FILE` to the absolute private DNS token path and `DOD_CADDY_IMAGE` to the reviewed local image reference. The installer pins the resolved image ID. Use the following commands in that directory.
 
 ```sh
 python3 -B dns.py
@@ -88,10 +126,18 @@ docker compose --env-file private/edge.env -f edge-compose.yaml ps
 The check refuses conflicting records. The DNS-only records disclose the private IP. Caddy obtains Let's Encrypt certificates by DNS-01 and binds the private VPN address on port 19443. Verify from the Mac with its default trust store. Never accept a certificate warning.
 
 ```sh
-for name in workspace login clinic desk02; do
-  curl -q --noproxy '*' --max-time 8 -sS -o /dev/null -w "$name %{http_code}\n" \
-    "https://$name.dod.vr2fit.com:19443/_pilot/tls"
-done
+python3 -B - <<'PYTHON'
+from pilot.deployment import load, ROLES
+import subprocess
+cfg = load()
+for role in ROLES:
+    url = cfg.origin(role) + "/_pilot/tls"
+    status = subprocess.check_output(["curl", "-q", "--noproxy", "*", "--max-time", "8",
+                                     "-sS", "-o", "/dev/null", "-w", "%{http_code}", url], text=True)
+    print(role, status)
+    if status != "204":
+        raise SystemExit(1)
+PYTHON
 ```
 
 Require four 204 responses. A 503 on the home page means the private edge is still offline for employees. The controller and broker use separately pinned private certificates. Check those independently.
@@ -101,12 +147,13 @@ Require four 204 responses. A 503 on the home page means the private edge is sti
 Do this once on the retained controller after the guest has been commissioned, with VM 2102 stopped and no proxy services configured. A working controller already advertising the demo issuer needs only the verification steps. Keep the NetBird server at the pinned 0.85.2 release for this migration. The procedure depends on that release's embedded Dex schema.
 
 1. Install the private edge first. It requires the controller running on localhost, its trusted leaf in `~/dod-netbird-pilot/private/tls.crt` and the dedicated Docker network. The installer pins a certificate-only copy and reads the Docker subnet. Verify that only the NetBird edge and dashboard are attached. The controller shares the edge network namespace. Re-run the installer after changing the network or renewing its certificate.
-2. Place `netbird/{demo.py,connector_redirect.py,pilot.py,compose.yaml}` in the private Alienware pilot directory. Use Python 3.11+ with SQLite deserialize support, Compose and the exact pinned Python and Caddy images. Inspect the issuer and account assignments first. The helper requires the existing Google client and all three expected peers. The two management peers must be online.
+2. Place `netbird/{demo.py,connector_redirect.py,pilot.py,compose.yaml,Caddyfile.in}`, `pilot/deployment.py` and the private `deployment.json` in the private Alienware pilot directory. Use Python 3.11+ with SQLite deserialize support, Compose and the exact pinned Python and Caddy images. Inspect the issuer and account assignments first. The helper requires the existing Google client and all three expected peers. The two management peers must be online.
 3. Run in `~/dod-netbird-pilot` on Alienware. On a fresh host, pull the pinned helper image once. The installer runs it without a network.
 
 ```sh
 umask 077
 chmod 644 connector_redirect.py
+python3 -B pilot.py configure
 docker pull python@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
 python3 -B demo.py check
 # One-time switch from the localhost issuer only
@@ -127,12 +174,23 @@ Skip this entire section for a working manager. These are operator steps for an 
 
 1. Confirm `limactl list` has no existing `dod-desk02`. Use `limactl start --name=dod-desk02 pilot/manager.yaml`. The file pins the Debian 13 Arm64 image digest, VZ nested virtualization, 4 vCPUs, 5 GiB RAM, a 36 GiB virtual disk, no host mounts, plain mode and ignored automatic port forwards. If the image ages out, verify the replacement against the Debian release before updating the template.
 2. Work through the console or `limactl shell --workdir=/tmp dod-desk02`. Give the manager a unique hostname `lima-dod-desk02` resolving to its own non-loopback address. Use a dedicated single-node Proxmox installation. The tested manager used Debian 13.7, the 6.12 cloud Arm64 kernel, signed trixie PVE packages and `pve-manager` 9.3.1. Confirm `/dev/kvm`, storage `local` accepting images, and loopback-only listeners on 85 and 8006. Set `LISTEN_IP="127.0.0.1"` in `/etc/default/pveproxy`. Keep Lima automatic guest forwarding off. Check the Mac has no listeners for those APIs.
-3. In a trusted copy of the kiosk directory on the manager, install [the bridge unit](dod-lab-bridge.service) with `sudo install -m644 pilot/dod-lab-bridge.service /etc/systemd/system/`, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dod-lab-bridge.service`. Require IPv4 forwarding off. The isolated `vmbr91` uses 10.96.91.1/24, one lease at .28, no gateway and a frontend namespace at .51. Expand and isolate the address plan before adding another employee.
+3. In a trusted copy of the kiosk directory on the manager, render [the bridge unit](dod-lab-bridge.service.in) from the root-owned profile with `sudo python3 -B pilot/deployment.py bridge pilot/deployment.json | sudo tee /etc/systemd/system/dod-lab-bridge.service >/dev/null` on the empty manager, then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dod-lab-bridge.service`. Require IPv4 forwarding off. The isolated `vmbr91` uses 10.96.91.1/24, one lease at .28, no gateway and a frontend namespace at .51. Expand and isolate the address plan before adding another employee.
 4. Transfer the verified VMA and digest to the manager. [Restore template 9200](../proxmox/README.md#restore-the-local-lab-artifact), verify `template: 1`, keep it stopped and [provision a full clone](../proxmox/README.md#provision-a-guest) using node `lima-dod-desk02`, host `localhost`, VMID 2102 and a fresh SSH public key. Run the read-only check first. Use a dedicated, short-lived provisioning token for the one-time `--apply` step. Check guest agent, cloud-init, unique VM UUID and host keys, `dod-2102`, two cores, 2048 MiB, `onboot: 0`. Pin the guest SSH alias `desk02`.
 5. Enroll independent NetBird identities for the manager (`DOD broker`), namespace (`DOD frontend`) and guest (`DOD guests`). Use single-use keys and preserve the resulting root-only configurations in `/root/nb/{broker,frontend,guests}.json` on their respective hosts. Install the matching Linux Arm64 NetBird binary in `/usr/local/bin` and the verified controller certificate as `/root/nb/ca.crt`. The SSH supervisor forwards 18445 to the controller and 18449 to the synthetic clinic. The [bridge helper](bridge) restricts clinic access to the guest address. Never bridge the test network to the LAN.
-6. Issue separate peer server certificates with the correct tunnel IP in each SAN. Keep the private CA key on the manager. Pin the intended server CA on the clients. [Bind the clone and install the broker and guest](../proxmox/workspace.md#bind-a-clone). Confirm the actual proxy source in a live request before enabling employee traffic. The retained wake token has only `VM.Audit`, `VM.GuestAgent.Audit`, `VM.PowerMgmt` on `/vms/2102` with separated privileges, no scheduled expiry, and no clone rights.
+6. Before creating an assignment with a custom port, run `sudo pilot/install-profile` on both hosts from the trusted kiosk tree. This checks each hostname against the profile. The broker installer grants its service group read access to the manager profile. Run the bind and installation commands from the same staged tree, including the profile loader. Issue separate peer server certificates with the correct tunnel IP in each SAN. Keep the private CA key on the manager. Pin the intended server CA on the clients. [Bind the clone and install the broker and guest](../proxmox/workspace.md#bind-a-clone). Confirm the actual proxy source in a live request before enabling employee traffic. The retained wake token has only `VM.Audit`, `VM.GuestAgent.Audit`, `VM.PowerMgmt` on `/vms/2102` with separated privileges, no scheduled expiry, and no clone rights.
 7. Deploy the chosen [provider release](../sso/module-tests/README.md#build-and-stage-the-app) at the generated path. The baseline uses `/staff/` and the synthetic loopback clinic. Install the matching profile and [handoff checks](../sso/README.md#broker-and-guest). Set `DOD_ACCESS=directory` and `DOD_HANDOFF=1` on both hosts. In a trusted checkout, install `access/mode` in `/opt/dod-workspace/access/mode` on the manager and run `sudo access/install guest` on the guest with its manager address, CA and assignment hash present.
 8. While drained, run `sudo pilot/install-network` on both enrolled hosts. It enables the required units for boot. Verify the manager key via the local VM console and place the public key under alias `dod-desk02` in `$DESK/manager_hosts`. [Install and load the Mac login agent](README.md#reinstall-the-supervisor). Check the broker loads an empty binding on boot. Check the guest denies access while unapproved.
+
+## Prepare and check the retained clinic
+
+Use the verified kit, cached dependencies, PHP and MariaDB tools in the [module lab prerequisites](../TESTING.md#repeat-the-module-lab). Set `DOD_LAB_EMAIL` privately to the approved synthetic user's primary address. On the Mac run the first command only for an empty installation.
+
+```sh
+sso/module-tests/replay-pilot --prepare-clinic "$KIT"
+pilot/check-clinic
+```
+
+The installer creates `$BASE/clinic` once with a socket-only database, stock OpenEMR, the workspace SSO module and one confidential client for the configured HTTPS callback. It refuses to overwrite any existing clinic. The offline check starts only this database, validates registration and scope, matches the synthetic clinician's UUID and email and stops the database. It does not authorize a session. A successful check still requires browser and broker routing, matching assignment and independent live Google verification. Do not rerun setup to fix a mismatch. Keep the original database for review.
 
 ## Install the Directory reader
 
@@ -178,3 +236,18 @@ Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
 - Reboot the Mac, sign in to macOS and open the trusted workspace bookmark. Require ordinary browser trust, Google MFA, the assigned dashboard, an audited empty search and a denied privileged read. Repeat after logout, timeout and revocation.
 - Record five warm and five cold runs. For warm measurements time authentication completion through the first usable keyboard-driven Flutter action. Report prompts separately. The target is under 30 seconds and has yet to be measured on this route.
 - Continue the [employee, security, telehealth and scale checks](../PILOT-PLAN.md#test-in-this-order). Rehearse a rebuild on a separate clean machine before relying on this procedure for recovery.
+
+## Repeat the configuration checks
+
+Run these from the kiosk checkout. The unit tests use temporary profiles, including a second site with unrelated DNS names, port 443 and another VM. The PHP check exercises callback parsing without a web server. The module replay exercises authorization, exact client registration, consent and token exchange against a disposable database. It leaves the retained clinic and VM untouched.
+
+```sh
+uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests python -B -m unittest discover -s tests
+php sso/module-tests/check-callback.php
+sso/module-tests/replay-pilot --current "$KIT"
+python3 -B pilot/check-provider "$KIT"
+pilot/check-clinic
+python3 -B pilot/workspace.py check
+```
+
+The last two commands target the installed site. Run the offline clinic check with its database stopped. The workspace command checks live infrastructure. Expect a nonzero result during a partial cutover. Both `callback_matches_assignment` and `clinic_binding` must be true before attempting the employee login. The browser exercise remains a separate acceptance step.

@@ -6,12 +6,15 @@ import sqlite3
 import sys
 from contextlib import closing
 
-LOCAL = "https://localhost:18445/oauth2/callback"
-DEMO = "https://login.dod.vr2fit.com:19443/oauth2/callback"
 
-
-def update(db, connector, client_id, target):
-    if target not in (LOCAL, DEMO) or not re.fullmatch("google-[a-z0-9]+", connector):
+def update(db, connector, client_id, target, *, demo, local):
+    if not re.fullmatch(r"https://localhost:[1-9][0-9]{3,4}/oauth2/callback", local):
+        raise ValueError("Expected the controller callback")
+    if not re.fullmatch(
+        r"https://[a-z0-9.-]+\.[a-z]{2,63}(?::[1-9][0-9]{0,4})?/oauth2/callback", demo
+    ):
+        raise ValueError("Expected the approved login callback")
+    if target not in (local, demo) or not re.fullmatch("google-[a-z0-9]+", connector):
         raise ValueError("Unexpected target")
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -28,7 +31,7 @@ def update(db, connector, client_id, target):
             set(info) != {"clientID", "clientSecret", "redirectURI"}
             or info["clientID"] != client_id
             or not info["clientSecret"]
-            or info["redirectURI"] not in (LOCAL, DEMO)
+            or info["redirectURI"] not in (local, demo)
         ):
             raise ValueError("Unexpected Google settings")
         old = info["redirectURI"].encode()

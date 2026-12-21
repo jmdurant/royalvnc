@@ -5,7 +5,7 @@
 		protocols h1 h2
 	}
 }
-https://localhost:18445 {
+https://localhost:@CONTROLLER_PORT@ {
 	tls /tls.crt /tls.key
 	@grpc header Content-Type application/grpc*
 	reverse_proxy @grpc h2c://127.0.0.1:8080

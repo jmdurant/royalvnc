@@ -2,7 +2,7 @@
 
 **For a new installation or recovery**, use the [commissioning runbook](SETUP.md). It lists the three Google clients, exact redirect URIs, host prerequisites, private files, deployment order, tests and known gaps. Use the commands below for daily operation.
 
-This is the operator setup for the existing synthetic Desk 02 lab. Keep the private VM disk and the guest. The December 21 kit is the fallback for rebuilding a lost machine. A routine restart should never restore an archive or enroll the same peers again.
+The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints, ports and VM. The values below describe the current synthetic lab. Run `python3 -B deployment.py plan` to review the installed settings. Keep the private VM disk and the guest. The December 21 kit is the fallback for rebuilding a lost machine. A routine restart should never restore an archive or enroll the same peers again.
 
 ## Use the existing setup
 
@@ -29,7 +29,7 @@ The manager host key is pinned in the private `desk02/manager_hosts` file under 
 
 ## Retain the services
 
-Run `install-network` from this directory on the already enrolled guest and manager with access drained. It preserves each existing peer's root-only `/root/nb/` configuration and state. The manager requires [dod-lab-bridge.service](dod-lab-bridge.service), private bridge vmbr91, a verified loopback-only pveproxy configuration and no Lima guest agent. The privilege-separated wake token is restricted to VM 2102 with no scheduled expiry. Rotate or revoke it on reassignment or compromise. The [reader installer](SETUP.md#install-the-directory-reader) installs the manager controls and an independent, renewable read-only Directory check. The clinic binding starts empty. A positive Directory decision alone cannot open a desktop.
+Run `install-network` from this directory on the already enrolled guest and manager with access drained. It preserves each existing peer's root-only `/root/nb/` configuration and state. The manager requires [the generated bridge unit](dod-lab-bridge.service.in), private bridge vmbr91, a verified loopback-only pveproxy configuration and no Lima guest agent. The privilege-separated wake token is restricted to VM 2102 with no scheduled expiry. Rotate or revoke it on reassignment or compromise. The [reader installer](SETUP.md#install-the-directory-reader) installs the manager controls and an independent, renewable read-only Directory check. The clinic binding starts empty. A positive Directory decision alone cannot open a desktop.
 
 On Alienware, set `DOD_DNS_FILE` to the private Cloudflare DNS token file. `python3 -B dns.py` checks the four dedicated DNS-only records against the host's VPN address. With `DOD_CREATE_DNS=yes` it creates missing names and refuses to replace existing records. Run `install-edge` from a dedicated directory with the Caddyfile and Compose file. It uses the local Caddy image with the Cloudflare DNS plugin, an independent container and private certificate data. No shared practice configuration or public listener is required. DNS-01 validation is performed by Let's Encrypt. The edge listens on the private VPN address on 19443. The public names disclose that VPN address. Keep keys and generated data outside Git.
 

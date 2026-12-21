@@ -7,6 +7,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from deployment import ROLES, load
+
+cfg = load(Path(__file__).with_name("deployment.json"))
 ip = subprocess.check_output(["tailscale", "ip", "-4"], text=True).strip()
 if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10"):
     raise SystemExit("Bad private IP")
@@ -34,13 +37,11 @@ def cf(path, payload=None):
     return data["result"]
 
 
-(zone,) = cf("zones?name=vr2fit.com")
-if zone["name"] != "vr2fit.com" or zone["status"] != "active":
+(zone,) = cf("zones?name=" + cfg.zone)
+if zone["name"] != cfg.zone or zone["status"] != "active":
     raise SystemExit("Expected active zone")
 path = "zones/" + zone["id"] + "/dns_records"
-names = [
-    label + ".dod.vr2fit.com" for label in ("workspace", "login", "clinic", "desk02")
-]
+names = [cfg.host(role) for role in ROLES]
 
 
 def check(name):

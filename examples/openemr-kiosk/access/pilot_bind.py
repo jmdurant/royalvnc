@@ -17,7 +17,6 @@ from . import pilot
 
 CONFIG = Path("/etc/dod-workspace")
 RUNTIME = Path("/run/dod-pilot")
-SERVER = "https://localhost:18449"
 
 
 def assignment(desks, request, guest_asset, cert):
@@ -25,7 +24,6 @@ def assignment(desks, request, guest_asset, cert):
     key = asset(desk)
     if (
         desk.provider != "proxmox"
-        or (desk.vmid, desk.host) != (2102, "desk02.dod.localhost:18443")
         or desk.email != request["email"]
         or Handoff.callback(desk) != request["callback"]
         or guest_asset != key
@@ -35,13 +33,13 @@ def assignment(desks, request, guest_asset, cert):
     return key
 
 
-def binding(desks, key, data, profile):
+def binding(desks, key, data, profile, cfg):
     grant = data["grant"]
     config = {
-        "server": SERVER,
+        "server": cfg.local_clinic,
         "bindings": {
             key: {
-                "client_id": "workspace-test",
+                "client_id": cfg.provider_client,
                 "uuid": data["uuid"],
                 "secret": data["secret"],
                 "google_id": grant["google_id"],
@@ -67,13 +65,20 @@ def save(name, data):
 
 def install(request):
     desks = directory(CONFIG / "assignments", None)
+    from pilot import deployment
+
+    cfg = deployment.load(deployment.MANAGER, owner=0)
+    (desk,) = desks.values()
+    cfg.require_desk(desk)
+    if cfg.assignment != "loopback":
+        raise ValueError("Only for an isolated loopback assignment")
     guest_asset = subprocess.check_output(
         [
             "ssh",
             "-n",
             "-o",
             "BatchMode=yes",
-            "desk02",
+            cfg.desktop,
             "sudo -n cat /etc/dod-kiosk/asset",
         ],
         timeout=8,
@@ -85,7 +90,7 @@ def install(request):
     if (RUNTIME / "pilot.json").exists() or json.loads(
         (RUNTIME / "handoff.json").read_bytes()
     ) != {
-        "server": SERVER,
+        "server": cfg.local_clinic,
         "bindings": {},
     }:
         raise ValueError("Refusing to replace a live grant")
@@ -106,6 +111,7 @@ def install(request):
         key,
         request,
         json.loads((CONFIG / "oauth-client-profiles.json").read_bytes()),
+        cfg,
     )
     save("pilot.json", request["grant"])
     try:

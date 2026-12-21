@@ -31,11 +31,25 @@ PAGE = Path(__file__).with_name("launch.html").read_bytes()
 HOST = os.environ["DOD_LAUNCH_HOST"]
 ASSIGNEE = os.environ["DOD_ASSIGNEE"]
 PROXY = str(ipaddress.IPv4Address(os.environ["DOD_PROXY_IP"]))
-if (
-    (HOST not in ("desk.dod.localhost:18443", "desk02.dod.localhost:18443")
-     and not re.fullmatch(r"[a-z0-9.-]+", HOST))
-    or not re.fullmatch(r"[^,\s@]+@[^,\s@]+", ASSIGNEE)
-):
+
+
+def launcher_host(host):
+    profile = Path(__file__).with_name("deployment.json")
+    try:
+        profile.lstat()
+    except FileNotFoundError:
+        label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        return len(host) <= 253 and re.fullmatch(rf"{label}(?:\.{label})*\.[a-z]{{2,63}}", host)
+    if __package__:
+        from pilot.deployment import load
+    else:
+        from deployment import load
+
+    cfg = load(profile, owner=0)
+    return host == cfg.assigned("desktop") and socket.gethostname() == cfg.guest
+
+
+if not launcher_host(HOST) or not re.fullmatch(r"[^,\s@]+@[^,\s@]+", ASSIGNEE):
     raise ValueError("Specify one launcher hostname and one assigned email")
 if not ipaddress.IPv4Address(PROXY) in ipaddress.IPv4Network("100.64.0.0/10"):
     raise ValueError("Expected the proxy's NetBird tunnel IPv4 address")

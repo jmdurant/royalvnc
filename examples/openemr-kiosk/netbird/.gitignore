@@ -4,3 +4,5 @@ private/
 *.key
 *.pem
 *.crt
+/Caddyfile
+/.env.next

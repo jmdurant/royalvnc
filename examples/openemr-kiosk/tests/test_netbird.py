@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from netbird import check_peers, pilot
+from pilot import deployment
 
 
 def google_client():
@@ -28,7 +29,11 @@ def google_client():
 
 class PilotTests(unittest.TestCase):
     def setUp(self):
-        self.groups = {name: "id-" + name for name in pilot.GROUPS | {"All"}}
+        cfg = deployment.load(
+            Path(__file__).resolve().parents[1] / "pilot/deployment.example.json"
+        )
+        self.enterContext(patch.object(pilot, "profile", return_value=cfg))
+        self.groups = {name: "id-" + name for name in pilot.required_groups() | {"All"}}
         self.settings = {
             "embedded_idp_enabled": True,
             "extra": {"user_approval_required": True},
@@ -185,15 +190,15 @@ class PilotTests(unittest.TestCase):
 
     def device_responses(self, status=400, **token):
         self.data["/oauth2/.well-known/openid-configuration"] = {
-            "device_authorization_endpoint": pilot.ISSUER + "/device/code",
-            "token_endpoint": pilot.ISSUER + "/token",
+            "device_authorization_endpoint": pilot.local_issuer() + "/device/code",
+            "token_endpoint": pilot.local_issuer() + "/token",
         }
         return [
             (
                 200,
                 json.dumps(
                     {
-                        "verification_uri": pilot.ISSUER + "/device",
+                        "verification_uri": pilot.local_issuer() + "/device",
                         "user_code": "user-fixture",
                         "device_code": "device-fixture",
                         "expires_in": 300,
@@ -368,7 +373,9 @@ class PilotTests(unittest.TestCase):
         pilot.google_request(doc)
         redirects.reverse()
         pilot.google_request(doc)
-        redirects[0] = "https://clinic.dod.vr2fit.com:19443/oauth2/default/workspace-return"
+        redirects[0] = (
+            "https://clinic.dod.vr2fit.com:19443/oauth2/default/workspace-return"
+        )
         with self.assertRaises(ValueError):
             pilot.google_request(doc)
 
@@ -392,7 +399,7 @@ class PilotTests(unittest.TestCase):
         page = b'<a href="/oauth2/auth/g1?req=fixture&amp;id=1">Google Workspace</a>'
         params = {
             "client_id": client_id,
-            "redirect_uri": pilot.ISSUER + "/callback",
+            "redirect_uri": pilot.local_issuer() + "/callback",
             "scope": "openid email profile",
             "state": "fixture",
             "response_type": "code",
@@ -420,7 +427,12 @@ class PilotTests(unittest.TestCase):
         for change in (
             {"host": "accounts.google.com.invalid"},
             {"client_id": "different"},
-            {"redirect_uri": [pilot.ISSUER + "/callback", "https://elsewhere.invalid"]},
+            {
+                "redirect_uri": [
+                    pilot.local_issuer() + "/callback",
+                    "https://elsewhere.invalid",
+                ]
+            },
             {"scope": "openid email profile extra"},
             {"state": ""},
             {"response_type": "token"},

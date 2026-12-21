@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--desk02) ;;
-    *) echo "Usage: $0 --check|--module|--current|--desk02 [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -38,11 +38,14 @@ driver="$here/run-lab"
 case "$1" in
     --module) driver=./baseline/sso/module-tests/run-lab; set -- ;;
     --current) set -- ;;
-    --desk02)
+    --prepare-clinic)
+        : "${DOD_LAB_EMAIL:?Set the primary tester address}"
+        set -- --prepare-clinic
+        ;;
+    --assigned)
         : "${DOD_LAB_EMAIL:?Set the primary tester address}"
         : "${DOD_LAB_GOOGLE_WEB:?Set the private clinic Google client path}"
         [[ "$DOD_LAB_GOOGLE_WEB" == /* && -r "$DOD_LAB_GOOGLE_WEB" ]] || exit 2
-        export DOD_LAB_DESK=02
         set -- --assigned
         ;;
 esac

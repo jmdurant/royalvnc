@@ -33,7 +33,7 @@ class Workspace:
         if handoff and not protected:
             raise ValueError("Desktop sign-in requires a live directory")
         self.handoff = handoff
-        self.entry = hostname(entry)
+        self.entry = hostname(entry, "workspace")
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
         self.proxy = proxy

@@ -9,7 +9,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pilot.workspace import MACHINE, manager_ssh
+from pilot import deployment
+from pilot.workspace import Workspace
+
+app = Workspace(deployment.load())
 
 FILES = (
     "access/refresh.py",
@@ -18,6 +21,9 @@ FILES = (
     "access/dod-access.service",
     "access/dod-access.timer",
     "pilot/manager.py",
+    "pilot/deployment.py",
+    "broker/workspace.py",
+    "broker/assignment.py",
     "pilot/reader.conf",
     "pilot/install-reader",
 )
@@ -27,6 +33,7 @@ if sys.argv[1:] not in (["prepare"], ["enable"]):
 
 archive = io.BytesIO()
 with tarfile.open(fileobj=archive, mode="w") as package:
+    package.add(deployment.MAC, arcname="deployment.json", recursive=False)
     for name in FILES:
         path = ROOT / name
         if path.is_symlink() or not path.is_file():
@@ -41,7 +48,7 @@ cd "$stage"
 tar -xf -
 sudo -n bash pilot/install-reader """
 result = subprocess.run(
-    manager_ssh() + ["lima-" + MACHINE, command + sys.argv[1]],
+    app.manager_ssh() + [app.cfg.node, command + sys.argv[1]],
     input=archive.getvalue(),
     timeout=60,
     check=False,

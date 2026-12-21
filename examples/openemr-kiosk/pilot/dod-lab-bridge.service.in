@@ -1,0 +1,14 @@
+[Unit]
+Description=Private lab bridge without uplink
+Before=pve-guests.service
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/ip link add @BRIDGE@ type bridge
+ExecStartPre=/usr/sbin/ip address add @GATEWAY@/24 dev @BRIDGE@
+ExecStartPre=/usr/sbin/ip link set @BRIDGE@ up
+ExecStart=/usr/sbin/dnsmasq -k --conf-file=/dev/null --interface=@BRIDGE@ --bind-interfaces --except-interface=lo --dhcp-range=@GUEST@,@GUEST@,255.255.255.0,4h --dhcp-option=3 --dhcp-option=6,@GATEWAY@ --dhcp-authoritative --dhcp-leasefile=/run/dod-dhcp.leases
+ExecStopPost=-/usr/sbin/ip link del @BRIDGE@
+[Install]
+WantedBy=multi-user.target

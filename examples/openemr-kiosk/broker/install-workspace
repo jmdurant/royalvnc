@@ -15,6 +15,9 @@ PY
 )
 private=("$config"/{config,server.crt,server.key})
 readable=("$config"/assignments/*.json)
+if [[ -e $config/deployment.json ]]; then
+    readable+=("$config/deployment.json")
+fi
 if [[ $kinds == *proxmox* ]]; then
     private+=("$config/wake.token")
     readable+=("$config/pve-ca.pem")
@@ -40,6 +43,9 @@ install -d -m 755 "$dest" "$dest"/{broker,proxmox,ec2,launcher,maintenance,acces
 install -m 644 access/{__init__,policy}.py "$dest/access/"
 install -m 644 maintenance/{__init__,identity}.py "$dest/maintenance/"
 install -m 644 endpoint.py "$dest/"
+if [[ -e $config/deployment.json ]]; then
+    install -Dm644 pilot/deployment.py "$dest/pilot/deployment.py"
+fi
 install -m 644 launcher/launch.html "$dest/launcher/"
 install -m 644 broker/callback.html "$dest/broker/"
 install -m 644 broker/{__init__,workspace,assignment,handoff}.py "$dest/broker/"

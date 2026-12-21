@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator-side setup for the one-user Desk 02 lab. No credentials in arguments."""
+"""Operator-side setup for the one-user loopback lab. No credentials in arguments."""
 
 import hashlib
 import json
@@ -11,40 +11,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from access import pilot_login
+from pilot import deployment
+from pilot.workspace import Workspace
 
 
 def manager(folder, data):
-    pin = folder / "manager_hosts"
+    app = Workspace(deployment.load())
     if (
-        not pin.is_file()
-        or pin.is_symlink()
-        or '"' in str(pin)
-        or pin.stat().st_uid != os.getuid()
-        or pin.stat().st_mode & 0o022
+        folder != app.desk
         or folder.stat().st_uid != os.getuid()
         or folder.stat().st_mode & 0o077
     ):
-        raise ValueError("Supply the verified SSH host key for the manager")
+        raise ValueError("Expected the private assigned desktop folder")
     result = subprocess.run(
-        [
-            "ssh",
-            "-F",
-            str(Path.home() / ".lima/dod-desk02/ssh.config"),
-            "-o",
-            f'UserKnownHostsFile="{pin}"',
-            "-o",
-            "HostKeyAlias=dod-desk02",
-            "-o",
-            "NoHostAuthenticationForLocalhost=no",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "ControlPath=none",
-            "-o",
-            "BatchMode=yes",
-            "lima-dod-desk02",
+        app.manager_ssh()
+        + [
+            app.cfg.node,
             "cd /opt/dod-workspace && sudo -n python3 -B -m access.pilot_bind",
         ],
         input=json.dumps(data).encode(),
@@ -57,6 +39,7 @@ def manager(folder, data):
 
 def main():
     os.umask(0o077)
+    cfg = deployment.load()
     _, mode, directory, private = sys.argv
     lab = Path(directory).resolve(strict=True)
     folder = Path(private).resolve(strict=True)
@@ -68,29 +51,35 @@ def main():
         or lab.stat().st_mode & 0o077
         or not (lab / "isolated-lab").is_file()
         or not (lab / "mysql.sock").is_socket()
-        or (lab / "assigned-desktop").read_text().strip() != "02"
+        or cfg.assignment != "loopback"
+        or json.loads((lab / "assigned-desktop").read_bytes())["callback"]
+        != cfg.callback(True)
         or (lab / "provider-id").exists()
     ):
-        raise ValueError("Expected a fresh assigned Desk 02 clinic")
+        raise ValueError("Expected a fresh assigned loopback clinic")
     fixture = json.loads((lab / "fixture.json").read_bytes())
+    if fixture["client"] != cfg.provider_client:
+        raise ValueError("Unexpected OpenEMR client")
     data = {
         "email": fixture["staffEmail"],
         "callback": fixture["callback"],
         "certificate": hashlib.sha256((lab / "loop.crt").read_bytes()).hexdigest(),
     }
-    if data["email"] != os.environ["DOD_LAB_EMAIL"]:
+    if data["email"] != os.environ["DOD_LAB_EMAIL"] or data["callback"] != cfg.callback(
+        True
+    ):
         raise ValueError("Tester mismatch")
     key = manager(folder, data)
     if not re.fullmatch("[a-f0-9]{64}", key):
         raise ValueError("Manager preflight failed")
     print(
-        "PASS Desk 02 guest, manager, clinic certificate, callback and address match.",
+        "PASS loopback guest, manager, clinic certificate, callback and address match.",
         flush=True,
     )
     if mode == "--check":
         return
-    web = pilot_login.client(folder / "directory.json")
-    grant = pilot_login.read(web, data["email"], key)
+    web = pilot_login.client(folder / "directory.json", cfg.directory_port)
+    grant = pilot_login.read(web, data["email"], key, cfg.directory_port)
     print(
         "PASS primary email, active account, MFA enrollment and enforcement.",
         flush=True,
@@ -115,7 +104,7 @@ if __name__ == "__main__":
         main()
     except Exception as exc:  # noqa: BLE001 - keep OAuth data out of diagnostics
         sys.exit(
-            "Desk 02 setup stopped ("
+            "loopback setup stopped ("
             + type(exc).__name__
             + "). Check the private lab and grant."
         )

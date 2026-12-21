@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Check a sealed provider archive against the deployment and its Customizer input."""
+
+import argparse
+import json
+import re
+import tarfile
+from pathlib import Path
+
+from deployment import load
+
+
+def verify(kit, cfg):
+    source = json.loads((kit / "desktop_on_demand_provider_web.json").read_bytes())
+    mount = source["webBasePath"]
+    if (
+        not re.fullmatch(r"/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*", mount)
+        or source["appType"] != "provider"
+        or source["allowGoogleSignIn"] is not True
+        or source["lockUrl"] is not True
+    ):
+        raise ValueError("Expected a locked provider Customizer profile")
+    prefix = mount.lstrip("/")
+    with tarfile.open(kit / "web.tgz", "r:gz") as archive:
+
+        def read(name):
+            (item,) = [m for m in archive if m.name == prefix + name]
+            if not item.isfile() or not 0 < item.size <= 1048576:
+                raise ValueError("Unexpected web artifact")
+            return archive.extractfile(item).read().decode()
+
+        config = json.loads(read("assets/assets/config.json"))
+        page = read("index.html")
+        handoff = read(".dod-handoff")
+    if (
+        handoff != "provider-v1\n"
+        or config["WEB_BASE_PATH"] != mount
+        or config["PACKAGE_NAME"] != source["packageName"]
+        or config["IS_PATIENT_APP"] is not False
+        or config["ALLOW_GOOGLE_SIGNIN"] is not True
+        or config["ALLOW_URL_MODIFICATION"] is not False
+        or config["ENABLE_FIREBASE"] is not False
+        or config["OAUTH_CLIENT_SECRET"] != ""
+        or config["OAUTH_CLIENT_ID"] != cfg.provider_client
+        or config["OPENEMR_URL"] != cfg.plan()["provider_url"]
+        or page.count(f'<base href="{mount}">') != 1
+        or 'http-equiv="Content-Security-Policy"' not in page
+    ):
+        raise ValueError(
+            "Provider release differs from the assignment or Customizer profile"
+        )
+    print("Provider build matches the selected assignment and Customizer path", mount)
+    if config["OPENEMR_URL"] != cfg.origin("clinic"):
+        print("The provider still targets the loopback clinic. HTTPS cutover pending.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("kit", type=Path)
+    args = parser.parse_args()
+    verify(args.kit, load())

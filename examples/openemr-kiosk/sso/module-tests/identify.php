@@ -14,9 +14,12 @@ require 'openemr/vendor/autoload.php';
 require 'openemr/interface/modules/custom_modules/oe-module-workspace-sso/src/GoogleMfa.php';
 try {
     $data = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+    if (!preg_match('~^https://localhost:[1-9][0-9]{3,4}/oauth2/default/workspace-return$~D', $data['redirect_uri'])) {
+        exit(1);
+    }
     $google = new Client([
         'client_id' => $data['client_id'], 'client_secret' => $data['client_secret'],
-        'redirect_uri' => 'https://localhost:18449/oauth2/default/workspace-return',
+        'redirect_uri' => $data['redirect_uri'],
     ]);
     if (!isset($data['code'])) {
         $google->setLoginHint($data['email']);

@@ -3,6 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [[ $EUID == 0 && -x /usr/local/bin/netbird && -s /root/nb/ca.crt ]]
+role=$(python3 -B deployment.py role deployment.json)
+network=$(python3 -B deployment.py network deployment.json)
+read -r bridge gateway guest frontend subnet controller clinic prefix <<<"$network"
 units=/etc/systemd/system
 umask 022
 relay() {
@@ -35,11 +38,13 @@ peer() {
     enable+=("dod-peer@$name.service")
 }
 enable=()
-control='/usr/bin/socat TCP4-LISTEN:18445,bind=127.0.0.1,reuseaddr,fork TCP4:10.96.91.1:18445'
+control="/usr/bin/socat TCP4-LISTEN:$controller,bind=127.0.0.1,reuseaddr,fork TCP4:$gateway:$controller"
 namespace=NetworkNamespacePath=/run/netns/frontend
-case "$(hostname)" in
-    lima-dod-desk02)
+case "$role" in
+    manager)
+        python3 -B deployment.py bridge deployment.json | cmp - "$units/dod-lab-bridge.service"
         [[ -s /root/nb/broker.json && -s /root/nb/frontend.json && -s "$units/dod-lab-bridge.service" ]]
+        ./install-profile
         # Lima gives the retained machine a fresh cloud-init instance ID at boot.
         # Only this already-initialized manager keeps its existing unique host key.
         test -s /etc/ssh/ssh_host_ed25519_key
@@ -77,9 +82,9 @@ LoadCredential=oauth-client-profiles.json:/etc/dod-workspace/oauth-client-profil
 Environment=DOD_HANDOFF=1
 UNIT
         # Only an empty policy may be synthesized on boot. No approval or signed-in snapshot.
-        cat >/etc/tmpfiles.d/dod-pilot.conf <<'TMP'
+        cat >/etc/tmpfiles.d/dod-pilot.conf <<TMP
 d /run/dod-pilot 0700 root root -
-f /run/dod-pilot/handoff.json 0600 root root - {"server":"https://localhost:18449","bindings":{}}
+f /run/dod-pilot/handoff.json 0600 root root - {"server":"https://localhost:$clinic","bindings":{}}
 TMP
         systemd-tmpfiles --create /etc/tmpfiles.d/dod-pilot.conf
         grep -qx 'DOD_ACCESS=directory' /opt/dod-workspace/access/mode
@@ -89,13 +94,17 @@ TMP
         ! systemctl is-active --quiet lima-guestagent.service || exit 1
         enable+=(dod-workspace.service pveproxy.service pvedaemon.service)
         ;;
-    dod-2102)
+    guest)
         [[ -s /root/nb/guests.json && -s /etc/dod-kiosk/asset ]]
         ! systemctl is-active --quiet dod-kiosk.service || exit 1
         grep -qx 'DOD_ACCESS=directory' /etc/dod-kiosk/config
         grep -qx 'DOD_HANDOFF=1' /etc/dod-kiosk/config
+        expected=$(python3 -B deployment.py plan deployment.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["assignment"])')
+        grep -Fxq "DOD_LAUNCH_HOST=$expected" /etc/dod-kiosk/launcher
+        ./install-profile
+        install -m644 ../launcher/launcher.py /usr/local/lib/dod-kiosk/launcher.py
         relay dod-guest-control "$control" '' ''
-        relay dod-guest-clinic '/usr/bin/socat TCP4-LISTEN:18449,bind=127.0.0.1,reuseaddr,fork TCP4:10.96.91.1:18449' '' ''
+        relay dod-guest-clinic "/usr/bin/socat TCP4-LISTEN:$clinic,bind=127.0.0.1,reuseaddr,fork TCP4:$gateway:$clinic" '' ''
         peer guests dod-guest-control.service ''
         install -d -m755 "$units/dod-launch.service.d"
         printf '[Unit]\nAfter=dod-peer@guests.service\nWants=dod-peer@guests.service\nStartLimitIntervalSec=0\n' >"$units/dod-launch.service.d/network.conf"
@@ -103,6 +112,6 @@ TMP
         ;;
     *) echo 'Unexpected machine' >&2; exit 1 ;;
 esac
-install -m644 peer.service "$units/dod-peer@.service"
+sed "s/@PEER_PREFIX@/$prefix/g;s/@CONTROLLER_PORT@/$controller/g" peer.service >"$units/dod-peer@.service"
 systemctl daemon-reload
 systemctl enable "${enable[@]}"

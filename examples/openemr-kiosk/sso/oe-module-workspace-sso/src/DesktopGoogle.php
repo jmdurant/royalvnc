@@ -49,7 +49,7 @@ final class DesktopGoogle
         if ($audience === '' || $secret === '' || $client === ''
             || !filter_var($issuer, FILTER_VALIDATE_URL) || !str_starts_with($issuer, 'https://')
             || !str_ends_with($issuer, '/oauth2/default')
-            || !preg_match('~^https://(?:[a-z0-9.-]+|desk(?:02)?\.dod\.localhost:18443)/workspace/callback$~D', $binding['callback'])
+            || !self::validCallback($binding['callback'])
             || !preg_match('/^[0-9]{1,40}$/D', $binding['google_id'])
             || !filter_var($binding['email'], FILTER_VALIDATE_EMAIL)
             || !filter_var($binding['staff_email'], FILTER_VALIDATE_EMAIL)
@@ -58,6 +58,17 @@ final class DesktopGoogle
             || !preg_match('/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/D', $binding['uuid'])) {
             throw new UnexpectedValueException();
         }
+    }
+
+    // The administrator binding and the client's single registered redirect
+    // must also match byte for byte in accepts(), including the optional port.
+    private static function validCallback(string $url): bool
+    {
+        if (!preg_match('~^https://([a-z0-9.-]+\.[a-z]{2,63})(?::([1-9][0-9]{0,4}))?/workspace/callback$~D', $url, $parts)) {
+            return false;
+        }
+        return filter_var($parts[1], FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false
+            && (!isset($parts[2]) || (int) $parts[2] <= 65535);
     }
 
     public function accepts(ClientEntity $client, string $redirect, array $scopes): bool

@@ -16,14 +16,67 @@ import time
 import urllib.parse
 from pathlib import Path
 
+if __package__:
+    from pilot import deployment
+else:
+    import deployment
+
 ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / "private"
-ORIGIN = "https://localhost:18445"
-ISSUER = ORIGIN + "/oauth2"
-DEMO_ORIGIN = "https://login.dod.vr2fit.com:19443"
-DEMO_CALLBACK = DEMO_ORIGIN + "/oauth2/callback"
+
 OWNER = "recovery@pilot.invalid"
 PROVIDERS = "/api/identity-providers"
+
+
+def profile():
+    cfg = deployment.load(ROOT / "deployment.json")
+    if {cfg.tester_group, cfg.provider_group} & (BASE_GROUPS | {"All"}):
+        raise ValueError("Desktop group must be separate")
+    return cfg
+
+
+def local_origin():
+    return profile().controller_origin
+
+
+def local_issuer():
+    return local_origin() + "/oauth2"
+
+
+def demo_origin():
+    return profile().origin("login")
+
+
+def demo_callback():
+    return profile().plan()["google"]["netbird"]
+
+
+def configure(*, retain=False):
+    """Generate Compose inputs only for an empty or matching installation."""
+    port = profile().controller_port
+    path = ROOT / ".env"
+    old = "DOD_RESTART=unless-stopped\n"
+    port_setting = f"DOD_CONTROLLER_PORT={port}\n"
+    if path.is_symlink():
+        raise ValueError("Unexpected Compose environment")
+    current = path.read_text() if path.exists() else ""
+    if current not in ("", old, port_setting, port_setting + old):
+        raise ValueError("Unexpected Compose environment or different controller port")
+    site = ROOT / "Caddyfile"
+    contents = (
+        (ROOT / "Caddyfile.in").read_text().replace("@CONTROLLER_PORT@", str(port))
+    )
+    if site.is_symlink() or site.exists() and site.read_text() != contents:
+        raise ValueError("Refusing to replace an existing controller site")
+    if not site.exists():
+        with site.open("x") as f:
+            f.write(contents)
+    settings = port_setting + (old if retain or old in current else "")
+    if settings != current:
+        temp = ROOT / ".env.next"
+        with temp.open("x") as f:
+            f.write(settings)
+        temp.replace(path)
 
 
 def save(name, payload):
@@ -43,6 +96,7 @@ def check_private(file):
 
 
 def initialize():
+    configure()
     # JSON is valid YAML. Random keys stay in this deployment, outside the repo.
     PRIVATE.mkdir(mode=0o700)
 
@@ -54,7 +108,7 @@ def initialize():
         {
             "server": {
                 "listenAddress": "127.0.0.1:8080",
-                "exposedAddress": ORIGIN,
+                "exposedAddress": local_origin(),
                 "logLevel": "warn",
                 "logFile": "console",
                 "dataDir": "/var/lib/netbird",
@@ -66,11 +120,11 @@ def initialize():
                 },
                 "authSecret": key().rstrip("="),
                 "auth": {
-                    "issuer": ISSUER,
+                    "issuer": local_issuer(),
                     "sessionCookieEncryptionKey": key(),
                     "dashboardRedirectURIs": [
-                        ORIGIN + "/nb-auth",
-                        ORIGIN + "/nb-silent-auth",
+                        local_origin() + "/nb-auth",
+                        local_origin() + "/nb-silent-auth",
                     ],
                     "cliRedirectURIs": ["http://localhost:53000/"],
                 },
@@ -111,7 +165,11 @@ def compose(*args, bootstrap=False):
     subprocess.run(
         ["docker", "compose", "-f", "compose.yaml", *args],
         check=True,
-        env=dict(os.environ, DOD_BOOTSTRAP="true" if bootstrap else "false"),
+        env=dict(
+            os.environ,
+            DOD_CONTROLLER_PORT=str(profile().controller_port),
+            DOD_BOOTSTRAP="true" if bootstrap else "false",
+        ),
     )
 
 
@@ -119,7 +177,10 @@ def request_local(
     path, method="GET", body=None, *, public=False, form=False, redirect=False
 ):
     context = ssl.create_default_context(cafile=str(PRIVATE / "tls.crt"))
-    headers = {"Content-Type": "application/json", "Host": "localhost:18445"}
+    headers = {
+        "Content-Type": "application/json",
+        "Host": urllib.parse.urlsplit(local_origin()).netloc,
+    }
     if form:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     if not public:
@@ -127,7 +188,9 @@ def request_local(
             "Token " + check_private(PRIVATE / "pat.json")["token"]
         )
     with contextlib.closing(
-        http.client.HTTPSConnection("localhost", 18445, timeout=10, context=context)
+        http.client.HTTPSConnection(
+            "localhost", profile().controller_port, timeout=10, context=context
+        )
     ) as connection:
         encode = urllib.parse.urlencode if form else json.dumps
         connection.request(
@@ -152,8 +215,8 @@ def check_device():
     require_empty()
     doc = api("/oauth2/.well-known/openid-configuration", public=True)
     if (
-        doc.get("device_authorization_endpoint") != ISSUER + "/device/code"
-        or doc.get("token_endpoint") != ISSUER + "/token"
+        doc.get("device_authorization_endpoint") != local_issuer() + "/device/code"
+        or doc.get("token_endpoint") != local_issuer() + "/token"
     ):
         raise ValueError("Unexpected device flow endpoints")
     status, data = request_local(
@@ -167,7 +230,7 @@ def check_device():
         raise RuntimeError(f"Device authorization returned HTTP {status}")
     device = json.loads(data)
     if (
-        device.get("verification_uri") != ISSUER + "/device"
+        device.get("verification_uri") != local_issuer() + "/device"
         or not device.get("device_code")
         or not device.get("user_code")
         or not 0 < device["expires_in"] <= 300
@@ -204,8 +267,8 @@ def configured_origin():
     server = check_private(PRIVATE / "config.yaml")["server"]
     origin = server["auth"]["issuer"].removesuffix("/oauth2")
     if (
-        server["exposedAddress"] != ORIGIN
-        or origin not in (ORIGIN, DEMO_ORIGIN)
+        server["exposedAddress"] != local_origin()
+        or origin not in (local_origin(), demo_origin())
         or server["auth"]["issuer"] != origin + "/oauth2"
     ):
         raise ValueError("Unexpected controller origin")
@@ -262,12 +325,14 @@ RULES = {
     "DOD mobile to frontend": ("DOD mobile", "DOD frontend", "443"),
     "DOD guest renewal": ("DOD guests", "DOD broker", "8445"),
 }
-GROUPS = {
+BASE_GROUPS = {
     "DOD users",
-    "DOD desk 01",
     *(g for src, dst, _ in RULES.values() for g in (src, dst)),
 }
-TEST_DESK = "DOD desk 02"
+
+
+def required_groups():
+    return BASE_GROUPS | {profile().provider_group}
 
 
 def rule_spec(name, groups):
@@ -357,7 +422,7 @@ def baseline():
     groups = {g["name"]: g["id"] for g in inventory}
     if (
         len(inventory) != len(groups)
-        or set(groups) - GROUPS - {"All"}
+        or set(groups) - required_groups() - {"All"}
         or "All" not in groups
     ):
         raise ValueError("Unexpected group in pilot")
@@ -384,7 +449,7 @@ def baseline():
         factory = policy["id"]
     if factory:
         api("/api/policies/" + factory, "DELETE")
-    for name in sorted(GROUPS - groups.keys()):
+    for name in sorted(required_groups() - groups.keys()):
         groups[name] = api("/api/groups", "POST", {"name": name, "peers": []})["id"]
     for name in RULES:
         if name not in names:
@@ -402,7 +467,7 @@ def inspect_pilot():
         len(inventory) != len(groups)
         or len(set(groups.values())) != len(groups)
         or any(not isinstance(i, str) or not i for i in groups.values())
-        or set(groups) - {TEST_DESK} != GROUPS | {"All"}
+        or set(groups) - {profile().tester_group} != required_groups() | {"All"}
     ):
         raise ValueError("Missing or ambiguous pilot group")
     policies = api("/api/policies")
@@ -444,9 +509,11 @@ def check_assignment(*, pending_tester=False):
     allowed = os.environ.get("DOD_PILOT_PROVIDER", "")
     denied = os.environ.get("DOD_PILOT_PENDING", "")
     tester = os.environ.get("DOD_PILOT_TESTER")
-    expected = [(allowed, "DOD desk 01"), (denied, None)]
+    expected = [(allowed, profile().provider_group), (denied, None)]
     if tester is not None or pending_tester:
-        expected.append((tester or "", None if pending_tester else TEST_DESK))
+        expected.append(
+            (tester or "", None if pending_tester else profile().tester_group)
+        )
     addresses = [email for email, _ in expected]
     if (
         not all(re.fullmatch(r"[^@\s]+@[^@\s]+", e) for e in addresses)
@@ -456,8 +523,10 @@ def check_assignment(*, pending_tester=False):
     providers, groups, users = inspect_pilot()
     if len(providers) != 1 or not providers[0].get("id"):
         raise ValueError("Expected a Google connector")
-    if (TEST_DESK in groups) != (tester is not None and not pending_tester):
-        raise ValueError("Desk 02 group does not match the expected pilot stage")
+    if (profile().tester_group in groups) != (
+        tester is not None and not pending_tester
+    ):
+        raise ValueError("Tester group does not match the expected pilot stage")
     if tester is not None:
         owners = [u for u in users if u.get("email") == OWNER]
         if (
@@ -497,12 +566,12 @@ def check_assignment(*, pending_tester=False):
 
 def google_request(document):
     web = document.get("web")
-    local = ISSUER + "/callback"
+    local = local_issuer() + "/callback"
     if (
         not isinstance(web, dict)
         or "installed" in document
         or web.get("redirect_uris")
-        not in ([local], [local, DEMO_CALLBACK], [DEMO_CALLBACK, local])
+        not in ([local], [local, demo_callback()], [demo_callback(), local])
         or web.get("javascript_origins")
         or web.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth"
         or web.get("token_uri") != "https://oauth2.googleapis.com/token"
@@ -545,13 +614,13 @@ def check_google():
     if not providers:
         raise ValueError("No Google provider registered")
     provider = providers[0]
-    check_connector(provider, ORIGIN, request_local)
+    check_connector(provider, local_origin(), request_local)
 
 
 def check_connector(provider, origin, fetch):
-    if origin not in (ORIGIN, DEMO_ORIGIN):
+    if origin not in (local_origin(), demo_origin()):
         raise ValueError("Unexpected origin")
-    callback = "/nb-auth" if origin == ORIGIN else "/api/reverse-proxy/callback"
+    callback = "/nb-auth" if origin == local_origin() else "/api/reverse-proxy/callback"
     query = urllib.parse.urlencode(
         {
             "client_id": "netbird-dashboard",
@@ -598,6 +667,7 @@ if __name__ == "__main__":
     os.chdir(ROOT)
     os.umask(0o077)
     commands = {
+        "configure": configure,
         "bootstrap": bootstrap,
         "baseline": baseline,
         "verify": verify,

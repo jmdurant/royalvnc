@@ -12,9 +12,11 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from test_workspace import CLOUD, LOCAL
 
 from access import pilot, pilot_bind, pilot_login, refresh
+from broker import assignment
 from broker.assignment import hostname
 from broker.handoff import Handoff, challenge
 from maintenance.identity import asset
+from pilot import deployment
 
 
 class PilotTest(unittest.TestCase):
@@ -83,24 +85,31 @@ class PilotTest(unittest.TestCase):
             web = {
                 "client_id": "123-abc.apps.googleusercontent.com",
                 "client_secret": "test",
-                "redirect_uris": [pilot_login.REDIRECT],
+                "redirect_uris": [pilot_login.redirect(18452)],
                 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
                 "token_uri": "https://oauth2.googleapis.com/token",
             }
             path.write_text(json.dumps({"web": web}))
             path.chmod(0o600)
-            self.assertEqual(pilot_login.client(path)["client_id"], web["client_id"])
+            self.assertEqual(
+                pilot_login.client(path, 18452)["client_id"], web["client_id"]
+            )
             for other in (
-                {"redirect_uris": [pilot_login.REDIRECT, "https://other.invalid"]},
+                {
+                    "redirect_uris": [
+                        pilot_login.redirect(18452),
+                        "https://other.invalid",
+                    ]
+                },
                 {"javascript_origins": ["https://other.invalid"]},
                 {"token_uri": "https://other.invalid"},
             ):
                 path.write_text(json.dumps({"web": web | other}))
                 with self.assertRaises(ValueError):
-                    pilot_login.client(path)
+                    pilot_login.client(path, 18452)
 
     def test_online_scope_and_bound_callback(self):
-        url = pilot_login.authorization("client", "state", "verifier")
+        url = pilot_login.authorization("client", "state", "verifier", port=18452)
         query = parse_qs(urlsplit(url).query)
         self.assertEqual(query["scope"], [refresh.USER_SCOPE])
         self.assertEqual(query["access_type"], ["online"])
@@ -147,8 +156,11 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             pilot_login.select(token, 100, CLOUD.email, asset(LOCAL))
 
-    def test_desk02_only_and_separate_reader_credential(self):
-        desk = replace(LOCAL, host="desk02.dod.localhost:18443", vmid=2102)
+    def test_exact_assignment_and_separate_reader_credential(self):
+        cfg = self.profile()
+        desk = replace(
+            LOCAL, host=cfg.assigned("desktop"), vmid=cfg.vmid, node=cfg.node
+        )
         desks = {desk.email: desk}
         key = asset(desk)
         data = {
@@ -182,7 +194,7 @@ class PilotTest(unittest.TestCase):
             secret="clinic-only",
             grant=dict(self.grant, asset=key),
         )
-        config = pilot_bind.binding(desks, key, data, profile)
+        config = pilot_bind.binding(desks, key, data, profile, cfg)
         self.assertEqual(set(config["bindings"]), {key})
         self.assertEqual(
             set(config["bindings"][key]), {"secret", "google_id", "uuid", "client_id"}
@@ -191,13 +203,22 @@ class PilotTest(unittest.TestCase):
         self.reader.return_value.assert_called_once_with("123")
         self.reader.return_value.return_value["id"] = "999"
         with self.assertRaises(ValueError):
-            pilot_bind.binding(desks, key, data, profile)
+            pilot_bind.binding(desks, key, data, profile, cfg)
+
+    def profile(self):
+        file = Path(__file__).resolve().parents[1] / "pilot/deployment.example.json"
+        cfg = deployment.load(file)
+        self.enterContext(patch.object(assignment, "PROFILE", file))
+        self.enterContext(patch.object(deployment, "load", return_value=cfg))
+        return cfg
 
     def test_loopback_origin_preserves_exact_port(self):
-        for label in ("workspace", "desk", "desk02"):
+        self.profile()
+        for label in ("workspace", "desk02"):
             origin = label + ".dod.localhost:18443"
             self.assertEqual(hostname(origin), origin)
         for invalid in (
+            "desk.dod.localhost:18443",
             "desk.dod.localhost:18444",
             "desk02.dod.localhost:18444",
             "desk02.dod.localhost:18443.evil.com",

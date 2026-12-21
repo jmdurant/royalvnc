@@ -8,13 +8,15 @@ This is an isolated Linux lab for the [mobile workspace](../access/README.md#mob
 
 Use Docker Engine with Compose v2 or newer, OpenSSL, Python 3.11 or newer, and a working /dev/net/tun. The proxy fixture expects the host user to have UID 1000 to read the temporary certificate as the image's unprivileged user. The test peers receive NET_ADMIN inside their own containers. Never mount the host network or point these tests at an existing account.
 
-Copy just the source files from this folder on the Linux machine. Use a fresh destination and a separate Docker host if another project uses the same Compose name.
+Start in the netbird directory on Linux. Set `DOD_PROFILE` to the absolute path of your private [deployment profile](../pilot/SETUP.md#configure-a-site). The labels and ports in the examples below describe the baseline. Use a fresh destination and a separate Docker host if another project uses the same Compose name.
 
 ```sh
 umask 077
 mkdir -m 700 "$HOME/dod-netbird-pilot"
-cp Caddyfile compose.yaml pilot.py check_peers.py proxy_check.py "$HOME/dod-netbird-pilot/"
+cp Caddyfile.in compose.yaml pilot.py check_peers.py proxy_check.py ../pilot/deployment.py "$HOME/dod-netbird-pilot/"
+install -m600 "$DOD_PROFILE" "$HOME/dod-netbird-pilot/deployment.json"
 cd "$HOME/dod-netbird-pilot"
+python3 -B pilot.py configure
 docker compose pull
 python3 -B pilot.py bootstrap
 python3 -B pilot.py baseline

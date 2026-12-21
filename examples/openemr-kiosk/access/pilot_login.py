@@ -14,12 +14,16 @@ from broker.handoff import challenge
 
 from . import refresh
 
-HOST = "127.0.0.1:18452"
 RETURN = "/directory-return"
-REDIRECT = "http://" + HOST + RETURN
 
 
-def client(path):
+def redirect(port):
+    if type(port) is not int or not 1024 <= port <= 65535:
+        raise ValueError("Expected a local callback port")
+    return f"http://127.0.0.1:{port}" + RETURN
+
+
+def client(path, port):
     info = path.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
@@ -30,7 +34,7 @@ def client(path):
         raise ValueError("Expected a private Directory client")
     web = json.loads(path.read_bytes())["web"]
     if (
-        web["redirect_uris"] != [REDIRECT]
+        web["redirect_uris"] != [redirect(port)]
         or web.get("javascript_origins")
         or web["token_uri"] != "https://oauth2.googleapis.com/token"
         or web["auth_uri"] != "https://accounts.google.com/o/oauth2/auth"
@@ -43,11 +47,11 @@ def client(path):
     return {key: web[key] for key in ("client_id", "client_secret")}
 
 
-def authorization(client_id, state, verifier, *, renewable=False):
+def authorization(client_id, state, verifier, *, port, renewable=False):
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
         {
             "client_id": client_id,
-            "redirect_uri": REDIRECT,
+            "redirect_uri": redirect(port),
             "response_type": "code",
             "state": state,
             "code_challenge": challenge(verifier),
@@ -98,14 +102,14 @@ def token_request(fields):
         conn.close()
 
 
-def exchange(web, verifier, code):
+def exchange(web, verifier, code, port):
     return token_request(
         dict(
             web,
             code=code,
             code_verifier=verifier,
             grant_type="authorization_code",
-            redirect_uri=REDIRECT,
+            redirect_uri=redirect(port),
         )
     )
 
@@ -161,7 +165,11 @@ class Reader(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlsplit(self.path)
-        if self.headers.get_all("Host") != [HOST] or parsed.netloc or parsed.scheme:
+        if (
+            self.headers.get_all("Host") != [self.server.host]
+            or parsed.netloc
+            or parsed.scheme
+        ):
             return self.answer(400, "Invalid local request.")
         if self.path == "/directory-start":
             return self.answer(303, "", self.server.location)
@@ -190,20 +198,22 @@ class Loopback(HTTPServer):
         return conn, address
 
 
-def consent(web, *, renewable=False):
+def consent(web, *, port, renewable=False):
     verifier = secrets.token_urlsafe(48)
-    with Loopback(("127.0.0.1", 18452), Reader) as server:
+    host = urlsplit(redirect(port)).netloc
+    with Loopback(("127.0.0.1", port), Reader) as server:
+        server.host = host
         server.code = None
         server.cancelled = False
         server.timeout = 1
         server.state = secrets.token_urlsafe(32)
         server.location = authorization(
-            web["client_id"], server.state, verifier, renewable=renewable
+            web["client_id"], server.state, verifier, port=port, renewable=renewable
         )
         end = time.monotonic() + 600
         print(
             "Open http://"
-            + HOST
+            + host
             + "/directory-start with the Workspace administrator.",
             flush=True,
         )
@@ -211,8 +221,8 @@ def consent(web, *, renewable=False):
             if server.cancelled or time.monotonic() >= end:
                 raise PermissionError("Approval unavailable")
             server.handle_request()
-    return exchange(web, verifier, server.code)
+    return exchange(web, verifier, server.code, port)
 
 
-def read(web, email, key):
-    return select(*consent(web), email, key)
+def read(web, email, key, port):
+    return select(*consent(web, port=port), email, key)

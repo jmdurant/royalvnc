@@ -83,14 +83,14 @@ class RenewableTests(unittest.TestCase):
     def test_offline_is_opt_in_and_keeps_single_scope(self):
         for options, mode in (({}, "online"), ({"renewable": True}, "offline")):
             uri = pilot_login.authorization(
-                self.web["client_id"], "state", "verifier", **options
+                self.web["client_id"], "state", "verifier", port=18452, **options
             )
             q = parse_qs(urlsplit(uri).query)
             self.assertEqual(q["access_type"], [mode])
             self.assertEqual(q["scope"], [refresh.USER_SCOPE])
             self.assertEqual(q["include_granted_scopes"], ["false"])
             self.assertEqual(q["code_challenge_method"], ["S256"])
-            self.assertEqual(q["redirect_uri"], [pilot_login.REDIRECT])
+            self.assertEqual(q["redirect_uri"], [pilot_login.redirect(18452)])
 
     def test_no_credentials_installed_for_another_identity_or_asset(self):
         for change in (

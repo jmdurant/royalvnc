@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from check import Browser, callback, db
+from check import Browser, callback, client, db
 
 AUTHORIZE = "/oauth2/default/workspace-authorize"
 
@@ -56,12 +56,12 @@ def audit(session):
         session.reads.get("fhir/LicenseVerification/access") == 403
         and session.reads.get("fhir/Patient") == 200
         and db(
-            "SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='workspace-test' "
+            f"SELECT COUNT(*) FROM api_log WHERE user_id=1 AND client_id='{client}' "
             "AND method='GET' AND request_url LIKE '%/fhir/Patient?%name=labtest%'"
         )
         == "1"
         and db(
-            "SELECT COUNT(*) FROM oauth_trusted_user WHERE client_id='workspace-test' "
+            f"SELECT COUNT(*) FROM oauth_trusted_user WHERE client_id='{client}' "
             "AND persist_login=0"
         )
         == "1"

@@ -22,7 +22,10 @@ services:
     environment:
       XDG_CONFIG_HOME: /tmp
       XDG_DATA_HOME: /data
+      DOD_SITES: ${DOD_SITES:?Expected validated deployment sites}
+      DOD_LOGIN_HOST: ${DOD_LOGIN_HOST:?Expected validated login host}
       DOD_PRIVATE_IP: ${DOD_PRIVATE_IP:?Expected a private tunnel address}
+      DOD_CONTROLLER_PORT: ${DOD_CONTROLLER_PORT:?Expected NetBird control port}
       DOD_CONTROLLER_NET: ${DOD_CONTROLLER_NET:?Expected the private controller network}
     entrypoint: [/bin/sh, -ec]
     command:
