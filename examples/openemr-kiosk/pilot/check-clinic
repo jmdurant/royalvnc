@@ -5,7 +5,7 @@ umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
 base="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
 [[ -d "$base/clinic" && ! -L "$base/clinic" && -O "$base/clinic" ]]
-cd "$base/clinic"
+cd -P "$base/clinic"
 export LAB="$PWD"
 socket="$LAB/mysql.sock"
 [[ -f clinic-ready && -f isolated-lab && -f retained-clinic && ! -e "$socket" && ! -e db.pid ]]

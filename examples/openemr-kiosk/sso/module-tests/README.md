@@ -6,6 +6,8 @@ Use a disposable, single-user Lima guest and an empty clinic. The result applies
 
 ## Build and stage the app
 
+For the retained deployment use [the HTTPS provider build](../../pilot/SETUP.md#build-a-separate-https-provider-release). The commands below describe the historical loopback fixture. Keep its release separate.
+
 Use the [module lab prerequisites and reviewed module list](../../TESTING.md#repeat-the-module-lab). In a clean, isolated Flutter source tree, use the saved Build Customizer profile `ci/profiles/desktop_on_demand_provider_web.json`. Select strict TLS, set the deployment's `openemr_settings.site_addr_oath` to `https://localhost:18449` and supply `OAUTH_WEB_CLIENT_ID=workspace-test`. Leave the client secret empty. Use the generated web build command and check the output path. The test expects the provider mount `/staff/`, Firebase off and Google enabled.
 
 On the Mac, from `examples/openemr-kiosk`, with `release` pointing to that specific web release, run

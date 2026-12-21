@@ -29,6 +29,10 @@ def verify(kit, cfg):
                 raise ValueError("Unexpected web artifact")
             return archive.extractfile(item).read().decode()
 
+        for entry in ("main.dart.js", "main.dart.wasm", "canvaskit/skwasm.wasm"):
+            (compiled,) = [m for m in archive if m.name == prefix + entry]
+            if not compiled.isfile() or compiled.size < 1:
+                raise ValueError("Missing compiled provider asset")
         config = json.loads(read("assets/assets/config.json"))
         page = read("index.html")
         handoff = read(".dod-handoff")
@@ -57,5 +61,6 @@ def verify(kit, cfg):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("kit", type=Path)
+    parser.add_argument("--profile", type=Path)
     args = parser.parse_args()
-    verify(args.kit, load())
+    verify(args.kit, load(args.profile) if args.profile else load())

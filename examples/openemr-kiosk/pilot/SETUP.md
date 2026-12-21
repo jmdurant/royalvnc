@@ -2,7 +2,7 @@
 
 Use this runbook for a private, synthetic pilot. The names, addresses, IDs and ports below illustrate the December 21 installation. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
 
-**Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The live NetBird issuer and Google redirect now use the private login name. The clinic and authenticated proxy routes still need deployment and validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
+**Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The live NetBird issuer and Google redirect now use the private login name. The local synthetic clinic and a separate HTTPS provider candidate have passed offline registration and configuration checks. The installed guest, authenticated proxy and clinic routes still need a coordinated HTTPS cutover and browser validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
 
 ## Choose the starting point
 
@@ -181,6 +181,23 @@ Skip this entire section for a working manager. These are operator steps for an 
 7. Deploy the chosen [provider release](../sso/module-tests/README.md#build-and-stage-the-app) at the generated path. The baseline uses `/staff/` and the synthetic loopback clinic. Install the matching profile and [handoff checks](../sso/README.md#broker-and-guest). Set `DOD_ACCESS=directory` and `DOD_HANDOFF=1` on both hosts. In a trusted checkout, install `access/mode` in `/opt/dod-workspace/access/mode` on the manager and run `sudo access/install guest` on the guest with its manager address, CA and assignment hash present.
 8. While drained, run `sudo pilot/install-network` on both enrolled hosts. It enables the required units for boot. Verify the manager key via the local VM console and place the public key under alias `dod-desk02` in `$DESK/manager_hosts`. [Install and load the Mac login agent](README.md#reinstall-the-supervisor). Check the broker loads an empty binding on boot. Check the guest denies access while unapproved.
 
+## Build a separate HTTPS provider release
+
+Use a trusted app checkout with the single-use desktop handoff and the committed `ci/profiles/desktop_on_demand_provider_web.json` profile. Set `APP_REPO` to that checkout. The December 21 candidate used app commit `5ef22a9464183d2ab95120189b97b98c3eab35f7`, Flutter 3.50.3 and Dart 3.14.3. Make the matching Flutter and Dart binaries available on PATH, with the Customizer dependencies cached. Use Python 3.13 for the archive reader.
+
+```sh
+umask 077
+mkdir -p "$BASE/candidates"
+CANDIDATE="$BASE/candidates/https-$(date +%Y%m%d-%H%M%S)"
+uv run --no-project --python 3.13 python -B pilot/build-provider "$APP_REPO" "$CANDIDATE"
+python3 -B pilot/check-provider "$CANDIDATE" --profile "$CANDIDATE/deployment.json"
+(cd "$CANDIDATE" && shasum -a 256 -c SHA256SUMS)
+```
+
+For a different site, append `--profile /private/path/deployment.json` to the build command. The [builder](build-provider) exports committed source into a new directory and writes the deployment settings only inside that copy. It invokes the app's `tool/build_release.dart` with the saved Build Customizer profile, web target and strict TLS. The Customizer generates the Flutter command, including the base path. The app package, mount and branding come from the profile. The candidate uses the site's HTTPS clinic URL and provider client ID even while the original VM runs the loopback release. OpenEMR's existing module supports the default site. Keep the OAuth paths on that site.
+
+The wrapper stages the output through [stage-provider-web](../stage-provider-web) with the handoff enabled and checks the package, browser settings, client ID, empty secret, release mount, compiled Wasm and JavaScript. The output includes the exact candidate settings, Git revision, saved profile, private build log and a separate `web.tgz`. Keep the live profile, VM and original kit untouched during this step. A successful build alone does not switch any traffic. Never serve the build workspace or its logs.
+
 ## Prepare and check the retained clinic
 
 Use the verified kit, cached dependencies, PHP and MariaDB tools in the [module lab prerequisites](../TESTING.md#repeat-the-module-lab). Set `DOD_LAB_EMAIL` privately to the approved synthetic user's primary address. On the Mac run the first command only for an empty installation.
@@ -232,7 +249,7 @@ With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify `qm
 Treat the steps below as open until recorded in [TESTING.md](../TESTING.md).
 
 - Exercise the trusted issuer with the NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
-- Install [oe-module-workspace-sso](../sso/oe-module-workspace-sso/README.md) on the stock synthetic OpenEMR clinic. Route the [one-time account confirmation POST](../sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) and normal consent requests. Connect the guest and broker. Require the same Google identity and reject a wrong user before wake.
+- Recheck the installed [oe-module-workspace-sso](../sso/oe-module-workspace-sso/README.md) on the stock synthetic OpenEMR clinic. Route the [one-time account confirmation POST](../sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) and normal consent requests. Connect the guest and broker. Require the same Google identity and reject a wrong user before wake.
 - Reboot the Mac, sign in to macOS and open the trusted workspace bookmark. Require ordinary browser trust, Google MFA, the assigned dashboard, an audited empty search and a denied privileged read. Repeat after logout, timeout and revocation.
 - Record five warm and five cold runs. For warm measurements time authentication completion through the first usable keyboard-driven Flutter action. Report prompts separately. The target is under 30 seconds and has yet to be measured on this route.
 - Continue the [employee, security, telehealth and scale checks](../PILOT-PLAN.md#test-in-this-order). Rehearse a rebuild on a separate clean machine before relying on this procedure for recovery.
