@@ -13,6 +13,7 @@ const viewer = `<script>
   };
 </script>`;
 const origin = 'http://127.0.0.1:8765';
+const authorize = 'https://clinic.example.invalid/oauth2/default/workspace-authorize';
 const headers = {'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; " +
     "base-uri 'none'; connect-src 'self'; frame-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"};
 
@@ -27,6 +28,9 @@ async function test(browser, name, options, title, message) {
     await page.setRequestInterception(true);
     page.on('request', async req => {
         const url = new URL(req.url());
+        if (options.first && req.isNavigationRequest() && req.url() === authorize) {
+            return req.respond({status:200, contentType:'text/html', body:'Synthetic authorization page'});
+        }
         if (url.origin !== origin) return req.abort();
         const route = url.pathname;
         const reply = (status, data) => req.respond({status, contentType:'application/json',
@@ -38,9 +42,17 @@ async function test(browser, name, options, title, message) {
         }
         requests.push([route, req.headers()['x-dod-session']]);
         switch (route) {
-            case '/workspace/wake': return reply(204);
+            case '/workspace/wake': return reply(options.cold ? 202 : 204);
+            case '/workspace/ready': return reply(204);
             case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
-            case '/workspace/approved': return reply(204);
+            case '/workspace/approved':
+                if (options.first) return reply(403);
+                if (options.unavailable) return reply(503);
+                return reply(options.approvals?.shift() || 204);
+            case '/workspace/signin':
+                if (options.first) return req.respond({status:200, contentType:'text/plain', body:authorize});
+                errors.push('Unexpected sign-in');
+                return req.abort();
             case '/workspace/bind': return reply(options.bind || 204);
             case '/open/begin': return reply(200, {session:'local', token:'example',
                 remaining:options.seconds || 600, handoff:!options.direct});
@@ -61,6 +73,51 @@ async function test(browser, name, options, title, message) {
         if (!options.callback) {
             assert.equal(requests.length, 0);
             await page.click('#begin');
+        }
+        if (options.first || options.unavailable) {
+            const expected = ['/workspace/wake','/open/ready','/workspace/approved'];
+            if (options.first) {
+                await page.waitForFunction(url => location.href === url, {}, authorize);
+                expected.push('/workspace/signin');
+            } else {
+                await page.waitForSelector('#begin:not([disabled])', {visible:true});
+                assert.match(await page.$eval('#notice', el => el.textContent), /check your sign-in/);
+            }
+            assert.deepEqual(requests.map(([route])=>route), expected);
+            assert.deepEqual(errors, []);
+            console.log('PASS', name);
+            return;
+        }
+        if (options.cold) {
+            await page.waitForSelector('#progress li[aria-current]', {visible:true});
+            assert.equal(await page.$eval('#progress li[aria-current]', el => el.textContent), 'Start your computer');
+            assert.equal(await page.$eval('#begin', el => el.hidden && el.disabled), true);
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+            if (options.leave) {
+                await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+                await page.waitForSelector('#begin', {visible:true});
+                await new Promise(resolve => setTimeout(resolve, 3200));
+                assert.equal(await page.$('iframe'), null);
+                assert.deepEqual(requests, [['/workspace/wake','']]);
+                assert.deepEqual(errors, []);
+                console.log('PASS', name);
+                return;
+            }
+        }
+        if (options.approvals) {
+            await page.waitForSelector('#privacy', {visible:true});
+            assert.equal(page.url(), origin + entry);
+            assert.equal(await page.$eval('h1', el => el.textContent), title);
+            assert.match(await page.$eval('#notice', el => el.textContent), message);
+            assert.equal(await page.$eval('#begin', el => el.textContent), 'Try again');
+            assert.equal(await page.$eval('#progress', el => el.hidden), true);
+            assert.equal(await page.$('iframe'), null);
+            assert.deepEqual(requests.map(([route])=>route), options.cold ?
+                ['/workspace/approved','/workspace/wake','/workspace/ready','/open/ready','/workspace/approved'] :
+                ['/workspace/approved']);
+            assert.deepEqual(errors, []);
+            console.log('PASS', name);
+            return;
         }
         if (!options.bind) await page.waitForSelector('iframe', {visible:true});
         assert.equal(page.url(), origin + entry);
@@ -130,6 +187,12 @@ async function test(browser, name, options, title, message) {
     try {
         const ended = 'Your session has ended', lost = 'Connection interrupted';
         const cases = [
+            ['first-signin', {first:true}],
+            ['approval-unavailable', {unavailable:true}],
+            ['expired-before-wake', {callback:true, approvals:[403]}, 'Sign-in needs another try', /assigned Google/],
+            ['expired-during-wake', {callback:true, cold:true, approvals:[204,403]}, 'Sign-in needs another try', /assigned Google/],
+            ['left-during-wake', {cold:true, leave:true, phone:true}],
+            ['cold-start', {cold:true, callback:true, phone:true, end:204}, 'Your desktop is closed', /Thanks/],
             ['bind-refused', {bind:403, end:204}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
             ['handoff-failed', {handoff:'failed', end:204, phone:true, reopen:true}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
             ['handoff-unconfirmed', {handoff:'failed', end:503}, 'Desktop disconnected', /couldn’t confirm/],

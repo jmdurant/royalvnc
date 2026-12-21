@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 employee startup and approval expiry
+
+The Chrome 159 launcher fixture passed 21 cases. New paths cover a first visit requesting exactly one module authorization, service unavailability without a second sign-in, a stale callback rejected before wake, approval expiring during startup, a narrow-screen cold launch and leaving during wake. The latter showed no additional requests after the three-second poll delay. These use local responses, including a synthetic authorization page.
+
+On the idle HTTPS deployment the manager and guest both verified launcher SHA-256 `b31bb99651290dcb1408384ec63de1f9f715442d6a5ba4b054924b14cec64978`. All 19 service checks passed. Five signed-out routes returned the expected NetBird redirect with S256 and the assigned callback. Confirm progress and retry in a fresh employee browser session before rollout.
+
 ## December 21 login agent recovery
 
 The Mac's system Python selector resolved to Xcode on an external SSD. Both [login agents](pilot/SETUP.md#connect-the-retained-clinic) and the manual opener now use the internal Command Line Tools Python. Verified the live parent and clinic child executable paths. The bookmark remained byte-for-byte identical. No macOS reboot, logout or drive removal occurred.
