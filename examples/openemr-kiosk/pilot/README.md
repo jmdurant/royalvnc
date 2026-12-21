@@ -35,6 +35,10 @@ Allow a second supervision cycle for the first certificate and advisory results.
 
 **Recent proxy checks** shows up to one hour of samples for the current deployment. A missing identity means the manager could not verify the embedded NetBird source. An unavailable manager means the supervisor had no decision to report. Refresh after a failure to distinguish an ongoing issue from a recovery. The historical counts never grant access. They have no samples for intervals when the supervisor was off.
 
+**Mac startup** tracks the first supervisor attempt in the current Mac boot for this deployment. The supervisor saves a private digest of the macOS boot session identifier in `startup.json`. The first installation or a changed deployment shows **Initial baseline**. A different boot on the same deployment shows **Restart observed**. Restarting a service increments the attempt count without resetting the timer. A missing record or a clock change can require another baseline.
+
+The first healthy observation requires both configured login agents running, the saved bookmark matching the site and all 19 service checks passing. It measures wall time from the supervisor's first attempt. It excludes power-on, FileVault unlock and macOS sign-in. The dashboard omits the boot and profile identifiers. Current service checks can fail after the first success. Use the [employee route](SETUP.md#employee-route-acceptance) to verify browser access independently.
+
 ## Reinstall the supervisor
 
 From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.

@@ -44,7 +44,10 @@ footer{padding:16px 0 0}
 <div class="summary"><div><h1 id="title">Workspace status</h1><p id="detail">Waiting for a local health report.</p></div><span class="tag" id="state" role="status">Unknown</span></div>
 <noscript>Enable JavaScript to view this local snapshot.</noscript>
 <div class="grid" id="checks"></div>
-<section id="history" style="margin-top:16px"><h2>Recent proxy checks</h2></section>
+<div class="grid pair">
+<section id="startup"><h2>Mac startup</h2></section>
+<section id="history"><h2>Recent proxy checks</h2></section>
+</div>
 <div class="grid pair">
 <section id="cert"><h2>Private certificates</h2></section>
 <section id="audit"><h2>Package monitoring</h2></section>
@@ -93,6 +96,18 @@ function render() {
         for (const [label, pass] of Object.entries(checks)) {
             row(section,label,!current ? 'Stale' : pass ? 'Passed' : 'Check',!current ? 'muted' : pass ? 'good' : 'bad');
         }
+    }
+    const boot = id('startup'), record = data.startup;
+    boot.replaceChildren(boot.firstElementChild);
+    if (!current || !record) {
+        item(boot,'p','Awaiting a current startup report.','note');
+    } else {
+        row(boot,'Mac boot', record.new_boot ? 'Restart observed' : 'Initial baseline');
+        row(boot,'First supervisor start',date(record.started));
+        row(boot,'Supervisor starts',String(record.attempts));
+        row(boot,'First healthy check',record.seconds === null ? 'Pending' : record.seconds + ' s after start',
+            record.seconds === null ? 'warn' : 'good');
+        item(boot,'p','Checks both login agents, the saved bookmark and workspace services. Employee sign-in is measured separately.','note');
     }
     const history = id('history'), proxy = data.proxy;
     history.replaceChildren(history.firstElementChild);

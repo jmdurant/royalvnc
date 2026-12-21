@@ -134,6 +134,17 @@ def advisories(data):
     }
 
 
+def startup_summary(record):
+    since = count(record["started"])
+    healthy = record.get("healthy")
+    return {
+        "new_boot": flag(record["new_boot"]),
+        "attempts": count(record["attempts"]),
+        "started": since,
+        "seconds": count(count(healthy) - since) if healthy is not None else None,
+    }
+
+
 def payload(report):
     checks = report["checks"]
     data = {
@@ -147,7 +158,11 @@ def payload(report):
             for group, rows in GROUPS.items()
         },
     }
-    for key, extract in (("certificates", certificates), ("advisories", advisories)):
+    for key, extract in (
+        ("certificates", certificates),
+        ("advisories", advisories),
+        ("startup", startup_summary),
+    ):
         try:
             data[key] = extract(report[key])
         except (KeyError, ValueError, TypeError, OverflowError):

@@ -77,6 +77,76 @@ class LoginAgentTests(unittest.TestCase):
         for name in ("status.html", "status_view.py", "deployment.py", "clinic.py"):
             self.assertTrue((self.base / name).is_file())
 
+    def test_supervisor_relaunch_does_not_count_as_new_boot(self):
+        first = workspace.boot_record(None, "profile", "a" * 64, 120)
+        self.assertFalse(first["new_boot"])
+        self.assertEqual(first["attempts"], 1)
+        second = workspace.boot_record(
+            dict(first, healthy=131), "profile", "a" * 64, 180
+        )
+        self.assertEqual(
+            (second["started"], second["healthy"], second["attempts"]), (120, 131, 2)
+        )
+        self.assertFalse(second["new_boot"])
+        boot = workspace.boot_record(second, "profile", "b" * 64, 400)
+        self.assertTrue(boot["new_boot"])
+        self.assertNotIn("healthy", boot)
+        self.assertEqual(boot["attempts"], 1)
+        self.assertTrue(
+            workspace.boot_record(boot, "profile", "b" * 64, 410)["new_boot"]
+        )
+        self.assertFalse(
+            workspace.boot_record(boot, "other", "c" * 64, 410)["new_boot"]
+        )
+
+    def test_requires_both_jobs_bookmark_and_all_checks(self):
+        cfg = Mock()
+        cfg.plan.return_value = {"bookmark": "https://test.example.invalid/"}
+        cfg.fingerprint.return_value = "f" * 64
+        self.enterContext(patch.object(workspace, "boot_marker", return_value="a" * 64))
+        status = workspace.Startup(cfg)
+        for path, label, action in [
+            (self.job, workspace.LABEL, "supervise"),
+            (self.clinic, workspace.LABEL + ".clinic", "serve-clinic"),
+        ]:
+            path.write_bytes(
+                plistlib.dumps(
+                    {
+                        "Label": label,
+                        "RunAtLoad": True,
+                        "KeepAlive": True,
+                        "WorkingDirectory": str(self.base),
+                        "ProgramArguments": [
+                            sys.executable,
+                            "-B",
+                            str(workspace.SCRIPT),
+                            action,
+                        ],
+                    }
+                )
+            )
+        state = self.enterContext(
+            patch.object(workspace, "output", return_value="\tstate = running")
+        )
+        ok = {**dict.fromkeys(workspace.status_view.CHECKS, True), "vm": "stopped"}
+        bookmark = self.base / "OpenEMR Workspace.webloc"
+        bookmark.write_bytes(plistlib.dumps({"URL": "https://old.example.invalid/"}))
+        status.check(ok)
+        self.assertNotIn("healthy", status.record)
+        bookmark.write_bytes(plistlib.dumps({"URL": cfg.plan()["bookmark"]}))
+        status.check({**ok, "directory": False})
+        state.assert_not_called()
+        state.side_effect = ["\tstate = running", "\tstate = waiting"]
+        status.check(ok)
+        self.assertNotIn("healthy", status.record)
+        state.side_effect = None
+        status.check(ok)
+        saved = json.loads(status.file.read_bytes())
+        self.assertIn("healthy", saved)
+        display = workspace.status_view.startup_summary(saved)
+        self.assertNotIn("profile", display)
+        self.assertNotIn("marker", display)
+
 
 class CertificateTests(unittest.TestCase):
     def test_warn_at_thirty_days_without_rounding_into_the_window(self):

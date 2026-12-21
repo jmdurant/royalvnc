@@ -464,6 +464,8 @@ The [worker](../proxmox/prewarm.py) also accepts a bounded list of reviewed assi
 
 ## Recovery and restart drill
 
+**When a Mac restart is scheduled**, first verify the private [operator page](README.md#operator-dashboard) has a startup baseline. End any active desktop. After normal disk unlock and Mac login, leave the agents alone. Open the usual employee bookmark and follow the acceptance steps below. The supervisor records the new boot and the first healthy sample automatically. Refresh the local operator page afterwards. Record whether **Restart observed** appeared, the attempt count, first healthy time, any failed checks and the outcome of sign-in, search and logout. If the machine or page never recovers, preserve the failure before a manual retry. A supervisor or Lima restart alone cannot pass this drill.
+
 | Observation | Check and recovery |
 | --- | --- |
 | Redirect mismatch | Compare the URI sent by the app with the correct Google client, including scheme, port and path. Recheck the issuer. Leave the historical localhost registration intact. |

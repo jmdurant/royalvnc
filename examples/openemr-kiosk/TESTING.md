@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 Mac restart baseline
+
+Verified the retained Lima disk, SSH configuration, agent Python interpreter, working directory, bookmark and both login plists on internal storage. Both agents had `RunAtLoad` and `KeepAlive` enabled. The manager's broker, Directory, peer certificate and advisory timers were enabled. The assigned guest and both offline test clones were stopped.
+
+Reloaded only the workspace supervisor while idle. The new [startup observer](pilot/README.md#operator-dashboard) recorded **Initial baseline**, one attempt, one second from the supervisor start to the first healthy observation, and no new Mac boot. This used a running manager. The observer confirmed both agents and the configured bookmark. The health report, startup record and dashboard were mode 0600. The browser page contained neither the raw Mac boot ID nor its digest or the deployment fingerprint. The first page check expected the background reports too early. Added a bounded wait for those two reports. Chrome passed the five widths and the restart and stale sample display cases. The Python suite passed 234 tests.
+
+A host reboot is still deferred. The next boot of the same deployment can be checked with the [restart drill](pilot/SETUP.md#recovery-and-restart-drill). This is separate from timing a fresh employee sign-in.
+
 ## December 21 search completion and audit checks
 
 The original timing observer could count an audited request without knowing the response. The [revised trial](pilot/SETUP.md#time-a-fresh-employee-login) requires both a new audit entry and one completed reply from the clinic. Its private marker contains no search, subject, credential, URL or response data. A successful write to the local socket cannot verify the employee saw the result. Record the first usable UI action separately.

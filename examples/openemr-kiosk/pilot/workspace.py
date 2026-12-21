@@ -2,6 +2,7 @@
 """Run from the local Application Support copy. No secrets or browser overrides."""
 
 import concurrent.futures
+import hashlib
 import ipaddress
 import json
 import os
@@ -142,6 +143,95 @@ def agent_python():
     ):
         raise ValueError("Use a local Python 3.9+ installation")
     return str(binary)
+
+
+def boot_marker():
+    value = output(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], timeout=3)
+    if not re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+        raise ValueError("No Mac boot identity")
+    return hashlib.sha256(value.lower().encode("ascii")).hexdigest()
+
+
+def boot_record(previous, profile, marker, now):
+    """Count launchd retries without confusing one with a Mac restart."""
+    matching = (
+        isinstance(previous, dict)
+        and previous.get("profile") == profile
+        and isinstance(previous.get("marker"), str)
+        and bool(re.fullmatch("[0-9a-f]{64}", previous["marker"]))
+        and type(previous.get("started")) is int
+        and 0 < previous["started"] <= now
+        and type(previous.get("attempts")) is int
+        and previous["attempts"] > 0
+        and type(previous.get("new_boot")) is bool
+    )
+    same = matching and previous["marker"] == marker
+    record = {
+        "profile": profile,
+        "marker": marker,
+        "new_boot": previous["new_boot"] if same else matching,
+        "started": previous["started"] if same else now,
+        "attempts": previous["attempts"] + 1 if same else 1,
+    }
+    if (
+        same
+        and type(previous.get("healthy")) is int
+        and record["started"] <= previous["healthy"] <= now
+    ):
+        record["healthy"] = previous["healthy"]
+    return record
+
+
+class Startup:
+    """Local observation only. Never open a bookmark, authenticate or power a VM."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.file = BASE / "startup.json"
+        previous = None
+        if self.file.is_file():
+            previous = json.loads(self.file.read_bytes())
+        self.record = boot_record(
+            previous, cfg.fingerprint(), boot_marker(), int(time.time())
+        )
+        self.save()
+
+    def save(self):
+        tmp = self.file.with_suffix(".next")
+        tmp.write_text(json.dumps(self.record) + "\n")
+        tmp.replace(self.file)
+
+    def check(self, checks):
+        if not status_view.healthy(checks) or "healthy" in self.record:
+            return
+        site = plistlib.loads((BASE / "OpenEMR Workspace.webloc").read_bytes())
+        if site != {"URL": self.cfg.plan()["bookmark"]}:
+            return
+        for path, label, action in (
+            (PLIST, LABEL, "supervise"),
+            (CLINIC_PLIST, LABEL + ".clinic", "serve-clinic"),
+        ):
+            job = plistlib.loads(path.read_bytes())
+            if (
+                job["Label"] != label
+                or job.get("RunAtLoad") is not True
+                or job.get("KeepAlive") is not True
+                or job["WorkingDirectory"] != str(BASE)
+                or job["ProgramArguments"]
+                != [sys.executable, "-B", str(SCRIPT), action]
+            ):
+                return
+            state = output(
+                ["/bin/launchctl", "print", f"gui/{os.getuid()}/{label}"], timeout=3
+            )
+            if not re.search(r"^\tstate = running$", state, re.MULTILINE):
+                return
+        self.record["healthy"] = int(time.time())
+        try:
+            self.save()
+        except OSError:
+            del self.record["healthy"]
+            raise
 
 
 class BackgroundMonitor:
@@ -494,7 +584,12 @@ pwd -P""",
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
         history = []
+        startup = None
         if not clinic and self.cfg.assignment == "https":
+            try:
+                startup = Startup(self.cfg)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
             try:
                 previous = json.loads((BASE / "health.json").read_bytes())
                 if (
@@ -534,13 +629,27 @@ pwd -P""",
                     continue
                 if self.cfg.assignment == "https":
                     self.sync_proxy()
-                report = {"checked": int(time.time()), "checks": self.health()}
+                checks = self.health()
+                report = {"checked": int(time.time()), "checks": checks}
                 if self.cfg.assignment == "https":
                     history = status_view.proxy_history(
                         history, report["checked"], report["checks"]
                     )
                     report["profile"] = self.cfg.fingerprint()
                     report["proxy_history"] = history
+                    if startup is not None:
+                        try:
+                            startup.check(report["checks"])
+                            report["startup"] = startup.record
+                        except (
+                            OSError,
+                            KeyError,
+                            TypeError,
+                            ValueError,
+                            plistlib.InvalidFileException,
+                            subprocess.SubprocessError,
+                        ):
+                            pass
                     report["certificates"] = monitor.poll(pool, self.certificates)
                     report["advisories"] = advisories.poll(pool, self.advisories)
                     try:
