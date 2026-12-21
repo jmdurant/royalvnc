@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 revocation on the retained VM
+
+Both [guest drills](pilot/SETUP.md#check-session-cleanup) started an unoccupied kiosk with the installed launcher and Flutter build on the real nested guest. The manager accepted its lease and rejected a mismatched session. The local revocation marker immediately denied controller access and the independent monitor cleared the profile and controller within 1,471 ms. Removing the manager's current Directory decision produced a confirmed denial and teardown within 1,878 ms, including a guest SSH round trip. Both finished before ordinary lease expiry. A new Directory check succeeded, and the old session still failed. No clinical tokens or Google browser sessions were created.
+
+These are single observations. They exclude Google Directory propagation and the remaining cached decision lifetime. Clipboard and transfer restrictions were checked on the running Selkies process. Actual employee browser transfers remain a separate test.
+
 ## December 21 local access and two-clinician replay
 
 The [disposable pair](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) initially exposed competing first-use initialization on a blank site. The new harness initializes the authentication helper and warms the real module once before simultaneous logins. The two new staff accounts belong only to Clinicians. The harness rejects additional administrator access, a disabled registration, an unauthorized clinician and an altered email mapping.

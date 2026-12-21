@@ -299,8 +299,15 @@ Run from the kiosk checkout with an idle, enrolled HTTPS assignment. Allow more 
 python3 -B pilot/workspace.py start
 python3 -B pilot/check-session
 python3 -B pilot/check-session --expire
+python3 -B pilot/check-session --revoke
+python3 -B pilot/check-session --lose-approval
 python3 -B pilot/workspace.py check
 ```
+
+Run the two revocation drills only on the dedicated, unoccupied test assignment. Each starts its own kiosk and uses the installed watchdog. No Google account, membership or clinical record is changed.
+
+- `--revoke` creates the guest's local offboarding marker exclusively and verifies the session ends before the existing lease could expire. Only its own unchanged marker is removed on success. If interrupted, keep the guest blocked until an operator confirms the marker belongs to this test, verifies the profile and tokens are gone and checks eligibility again.
+- `--lose-approval` requires a single fresh assigned decision. It discards that volatile cache while leaving the normal Directory timer running. It checks the guest no longer has permission and waits for automatic profile destruction, then requests a new check from Google. It never restores cached authorization. Verify `dod-access.timer`, `directory` and `clinic_binding` if interrupted. This measures behavior once approval is unavailable. Actual Directory suspension and propagation remain a separate test.
 
 Expect a live Chromium profile, the configured Selkies restrictions on the running process, acceptance of the bound session and refusal of a different session. The first drill stops its own invocation, checks profile and controller removal and verifies that the former session is denied. The second waits 45 seconds without renewing the lease and checks that the watchdog cleaned up on its own. A failed connection before teardown leaves the normal lease watchdog in charge. Test user-visible clipboard and transfer behavior separately with the employee browser.
 

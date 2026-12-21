@@ -71,6 +71,52 @@ if data["action"]=="start":
     grant=json.loads(launcher.launch())
     require(grant["handoff"] and not grant["resumed"])
     print(digest(grant["session"]))
+elif data["action"]=="lost":
+    # Verify the monitor, without renewing the session or calling enforce().
+    until=time.monotonic()+9
+    while time.monotonic()<until:
+        with idle.launch_lock():
+            active,_=launcher.active_session()
+            require(not active or digest(active)==data["digest"])
+            if not active and empty():
+                require(not launcher.REVOKED.exists() and not launcher.permitted())
+                print("cleared")
+                sys.exit(0)
+        time.sleep(.1)
+    raise ValueError("Eligibility loss did not stop the kiosk")
+elif data["action"]=="revoke":
+    # Use exactly the installed offboarding marker. Refuse an already
+    # revoked desktop and never remove an operator's existing decision.
+    marker=launcher.REVOKED
+    proof="session-drill-"+os.urandom(16).hex()
+    with idle.launch_lock():
+        current,left=launcher.active_session()
+        require(current and left>20 and digest(current)==data["digest"])
+        require(launcher.controller(current) and not idle.MAINTENANCE.exists())
+        sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
+        require(sid==current and deadline-time.monotonic()>16)
+        with marker.open("x",encoding="ascii") as handle:
+            handle.write(proof)
+        owned=marker.lstat()
+        started=time.monotonic()
+        require(not launcher.controller(current) and not launcher.permitted())
+    # The independent installed monitor must do the stopping. Don't call
+    # enforce(), stop the unit or wait long enough for normal lease expiry.
+    while time.monotonic()-started<12:
+        with idle.launch_lock():
+            active,_=launcher.active_session()
+            require(not active or active==current)
+            if not active and empty():
+                elapsed=time.monotonic()-started
+                require(elapsed<12 and time.monotonic()<deadline)
+                require(not launcher.permitted() and not launcher.controller(current))
+                require(owned==marker.lstat() and marker.read_text()==proof)
+                marker.unlink()
+                require(not launcher.controller(current))
+                print(round(elapsed*1000))
+                sys.exit(0)
+        time.sleep(.1)
+    raise ValueError("Guest revocation did not clear in time")
 else:
     if data["action"]=="timing":
         until=time.monotonic()+18
@@ -83,7 +129,12 @@ else:
             print("cleared")
             sys.exit(0)
         require(current and left>0 and digest(current)==data["digest"])
-        if data["action"]=="timing":
+        if data["action"]=="before-loss":
+            sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
+            require(launcher.controller(current) and launcher.permitted())
+            require(current==sid and left>20 and deadline-time.monotonic()>16)
+            print("ready")
+        elif data["action"]=="timing":
             value=int((idle.LOCK/"first-claim-ms").read_text())
             require(0<=value<=launcher.CLAIM_SECONDS*1000 and launcher.controller(current))
             print(value)
@@ -119,10 +170,47 @@ if data["action"]=="start":
         sys.exit(0)
 data.update(asset=asset(desk),uuid=desk.uuid)
 script=data.pop("guest")
-result=subprocess.check_output(["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
-    "-o","ConnectTimeout=4",cfg.desktop,"sudo -n python3 -B -c "+shlex.quote(script)],
-    timeout=32,input=json.dumps(data).encode())
-sys.stdout.buffer.write(result)
+def guest(action):
+    return subprocess.check_output(["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+        "-o","ConnectTimeout=4",cfg.desktop,"sudo -n python3 -B -c "+shlex.quote(script)],
+        timeout=32,input=json.dumps(dict(data,action=action)).encode())
+if data["action"]!="lost":
+    sys.stdout.buffer.write(guest(data["action"]))
+else:
+    from access import policy
+    key=asset(desk)
+    def timer():
+        subprocess.run(["systemctl","is-active","--quiet","dod-access.timer"],check=True,timeout=2)
+    def refresh():
+        subprocess.run(["systemctl","start","dod-access.service"],check=True,timeout=25)
+    timer()
+    subject=policy.subject(key)
+    if not subject or not policy.proxy_source(key):
+        raise ValueError("Check Directory and proxy before the test")
+    refresh()
+    if guest("before-loss").strip()!=b"ready":
+        raise ValueError("Not the current test session")
+    snapshot=json.loads(policy.SNAPSHOT.read_bytes())
+    if (set(snapshot["assets"])!={key} or policy.subject(key)!=subject
+        or not 0<=policy.now()-snapshot["checked"]<5 or policy.SNAPSHOT.is_symlink()):
+        raise ValueError("Expected one fresh assignment")
+    # Discard only the volatile eligibility cache. The normal 15s timer
+    # remains active even on SSH loss. Never write an old approval back.
+    timer()
+    started=policy.now()
+    policy.SNAPSHOT.unlink()
+    try:
+        if policy.subject(key) or guest("lost").strip()!=b"cleared":
+            raise ValueError("Missing approval did not end session")
+        elapsed=policy.now()-started
+        if elapsed>=12 or policy.subject(key) or not policy.proxy_source(key):
+            raise ValueError("Cannot attribute cleanup to eligibility loss")
+    finally:
+        refresh()
+    timer()
+    if policy.subject(key)!=subject:
+        raise ValueError("Assignment no longer eligible")
+    print(round(elapsed*1000))
 """
 
 
@@ -133,8 +221,19 @@ def run():
         action="store_true",
         help="Measure the first local Flutter claim without authenticating",
     )
-    parser.add_argument(
+    endings = parser.add_mutually_exclusive_group()
+    endings.add_argument(
         "--expire", action="store_true", help="Let the guest watchdog expire the lease"
+    )
+    endings.add_argument(
+        "--revoke",
+        action="store_true",
+        help="Test the real guest revocation marker on an idle pilot. A failure may leave it blocked.",
+    )
+    endings.add_argument(
+        "--lose-approval",
+        action="store_true",
+        help="Discard the one-desk pilot's cached Directory approval and verify a fresh check.",
     )
     args = parser.parse_args()
     cfg = deployment.load()
@@ -159,7 +258,7 @@ def run():
             subprocess.check_output(
                 [*app.manager_ssh(), cfg.node, command],
                 input=json.dumps(payload).encode(),
-                timeout=45,
+                timeout=95 if action == "lost" else 45,
                 stderr=subprocess.DEVNULL,
             )
             .decode()
@@ -181,7 +280,7 @@ def run():
         sys.exit(
             f"Recent sign-in or broker restart. Retry the idle session drill in {delay} seconds."
         )
-    expired = False
+    cleared = False
     try:
         clinic.require(len(digest) == 64 and guest("verify") == "ready")
         print(
@@ -196,16 +295,30 @@ def run():
             print(
                 f"PASS handoff ready to first Flutter claim {int(guest('timing'))} ms"
             )
+        if args.lose_approval:
+            elapsed = int(guest("lost"))
+            cleared = True
+            clinic.require(0 < elapsed < 12000)
+            print(
+                f"PASS eligibility loss cleared desktop in {elapsed} ms, fresh approval verified"
+            )
+        if args.revoke:
+            elapsed = int(guest("revoke"))
+            cleared = True
+            clinic.require(0 < elapsed < 12000)
+            print(
+                f"PASS guest revocation cleared profile and controller in {elapsed} ms"
+            )
         if args.expire:
             # No status calls or other lease renewal during this interval.
             # Allow for the 30s lease, watchdog scheduling and systemd stop.
             time.sleep(45)
             denied(digest)
             clinic.require(guest("expired") == "cleared")
-            expired = True
+            cleared = True
             print("PASS unattended controller lease expired")
     finally:
-        if not expired:
+        if not cleared:
             clinic.require(guest("end") == "cleared")
     denied(digest)
     print("PASS ended session denied, Chromium profile removed and controller cleared")
@@ -216,5 +329,6 @@ if __name__ == "__main__":
         run()
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(
-            f"Session drill failed ({type(exc).__name__}). Check health, guest power and idle time."
+            f"Session drill failed ({type(exc).__name__}). Check health, guest power and idle time. "
+            "After --revoke inspect /etc/dod-revoked on the guest before restoring access."
         )
