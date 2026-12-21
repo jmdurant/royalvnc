@@ -6,10 +6,10 @@ const path = require('node:path');
 const puppeteer = require('puppeteer-core');
 
 const pageSource = fs.readFileSync(path.join(__dirname, '../launcher/launch.html'));
-const viewer = `<script>
+const viewer = delay => `<script>
   onmessage = event => {
-    if (event.data.type === 'pagePing') parent.postMessage(
-      {type:'pagePong', id:event.data.id, rtt_ms:2}, location.origin);
+    if (event.data.type === 'pagePing') setTimeout(() => parent.postMessage(
+      {type:'pagePong', id:event.data.id, rtt_ms:2}, location.origin), ${delay});
   };
 </script>`;
 const origin = 'http://127.0.0.1:8765';
@@ -21,7 +21,7 @@ async function test(browser, name, options, title, message) {
     const context = await browser.createBrowserContext();
     const page = await context.newPage();
     const entry = options.direct ? '/open' : '/workspace';
-    const requests = [], errors = [];
+    const requests = [], errors = [], statusTimes = [];
     let pending;
     page.on('pageerror', error => errors.push(error.message));
     await page.setViewport({width:options.phone ? 320 : 900, height:650});
@@ -37,7 +37,8 @@ async function test(browser, name, options, title, message) {
             body:data && JSON.stringify(data)});
         if (req.method() === 'GET') {
             if (route === entry) return req.respond({status:200, contentType:'text/html', headers, body:pageSource});
-            if (route === '/') return req.respond({status:200, contentType:'text/html', body:options.silent ? 'idle' : viewer});
+            if (route === '/') return req.respond({status:200, contentType:'text/html',
+                body:options.silent ? 'idle' : viewer(options.slowPong ? 1400 : 0)});
             return req.abort();
         }
         requests.push([route, req.headers()['x-dod-session']]);
@@ -62,8 +63,12 @@ async function test(browser, name, options, title, message) {
                     return;
                 }
                 if (options.offline) return req.abort();
+                if (options.revokeDuringCall && statusTimes.length) return reply(403);
                 return reply(options.access || 204);
-            case '/open/status': return reply(options.status || 200, {remaining:600, handoff:options.handoff});
+            case '/open/status':
+                statusTimes.push(Date.now());
+                return reply(options.status || 200, {remaining:600, handoff:options.handoff,
+                    captureActive:options.capture, lastRelease:options.capture && statusTimes.length >= 2 ? '1' : null});
             case '/open/end': return reply(options.end);
             default: errors.push(route); return req.abort();
         }
@@ -133,6 +138,15 @@ async function test(browser, name, options, title, message) {
             assert.equal(requests.some(([r]) => r === '/open/end'), false);
         }
         if (options.late && !pending) await page.waitForRequest(req => req.url().endsWith('/workspace/access'));
+        if (options.capture && !options.revokeDuringCall) {
+            await page.waitForSelector('iframe[data-media="false"]', {timeout:22000});
+            const elapsed = statusTimes[1] - statusTimes[0];
+            assert.ok(elapsed >= (options.slowPong ? 3900 : 950) &&
+                elapsed < (options.slowPong ? 6200 : 3000), 'capture status interval ' + elapsed);
+            await page.waitForResponse(res => res.url().endsWith('/open/status'), {timeout:13000});
+            assert.ok(statusTimes[2] - statusTimes[1] >= 3900, 'screen-only status ran early');
+            assert.equal(requests.filter(([r]) => r === '/workspace/access').length, 3);
+        }
         if (options.end && !options.bind && options.handoff !== 'failed') await page.click('#end');
         await page.waitForSelector('#privacy', {visible:true, timeout:40000});
         if (options.late) {
@@ -154,6 +168,10 @@ async function test(browser, name, options, title, message) {
         assert.ok(ui.stop && ui.fits, name);
         assert.equal(ui.focus, 'H1');
         assert.equal(requests.filter(([r]) => r === '/open/begin').length, 1);
+        if (options.revokeDuringCall) {
+            assert.equal(requests.filter(([r]) => r === '/workspace/access').length, 2);
+            assert.equal(statusTimes.length, 1);
+        }
         if (options.direct) assert.ok(requests.every(([r]) => r.startsWith('/open/')));
         if (options.access || options.offline || options.late) {
             assert.ok(requests.some(([r]) => r === '/workspace/access'));
@@ -208,6 +226,9 @@ async function test(browser, name, options, title, message) {
             ['offline', {offline:true}, lost, /network and VPN/],
             ['late-denial', {end:204, late:true}, 'Your desktop is closed', /Thanks/],
             ['no-stream', {silent:true}, lost, /network and VPN/],
+            ['call-release', {capture:true, end:204}, 'Your desktop is closed', /Thanks/],
+            ['call-slow-response', {capture:true, slowPong:true, end:204}, 'Your desktop is closed', /Thanks/],
+            ['call-revoked', {capture:true, revokeDuringCall:true}, ended, /verify your access/],
         ];
         const results = await Promise.allSettled(cases.map(args => test(browser, ...args)));
         for (const [i, result] of results.entries()) {

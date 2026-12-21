@@ -141,14 +141,18 @@ def controller(session):
     return None
 
 
-def last_release():
+def capture_marker(path):
     # This signal comes from the kiosk user. Never follow a link or read
     # file contents. Distinguish consecutive releases between status polls.
     try:
-        info = QUIET.lstat()
+        info = path.lstat()
     except (FileNotFoundError, PermissionError):
         return None  # The monitor has not published its first sample yet.
     return str(info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
+
+
+def last_release():
+    return capture_marker(QUIET)
 
 
 def enforce():
@@ -270,6 +274,8 @@ def application(env, start_response):
                     systemctl("stop")
                     return reply("410 Gone")
                 status = {"remaining": remaining, "lastRelease": last_release()}
+                if capture_marker(QUIET.parent / "active"):
+                    status["captureActive"] = True
                 if HANDOFF:
                     status["handoff"] = handoff_status(session)
                 renew(session)

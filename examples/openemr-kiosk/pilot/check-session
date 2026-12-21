@@ -41,7 +41,7 @@ import launcher
 def digest(sid):
     return hashlib.sha256(sid.encode()).hexdigest()
 def empty():
-    return (not idle.RUNTIME.exists() and
+    return (not idle.RUNTIME.exists() and not launcher.QUIET.parent.exists() and
             (not idle.TOKENS.exists() or json.loads(idle.TOKENS.read_bytes())=={}))
 def controls():
     pids=Path("/sys/fs/cgroup/system.slice/dod-kiosk.service/cgroup.procs").read_text().split()
@@ -117,6 +117,26 @@ elif data["action"]=="revoke":
                 sys.exit(0)
         time.sleep(.1)
     raise ValueError("Guest revocation did not clear in time")
+elif data["action"]=="expired":
+    # Observe the installed watchdog. No status request or lease renewal.
+    with idle.launch_lock():
+        current,left=launcher.active_session()
+        sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
+        require(current and current==sid and digest(current)==data["digest"])
+        require(0<deadline-time.monotonic()<=launcher.LEASE_SECONDS<left)
+        require(launcher.controller(current) and launcher.permitted())
+    while time.monotonic()<deadline+12:
+        time.sleep(.25)
+        with idle.launch_lock():
+            current,_=launcher.active_session()
+            require(not current or current==sid)
+            require(json.loads((idle.LOCK/"lease").read_bytes())==[sid,deadline])
+            if not current and empty():
+                elapsed=time.monotonic()-deadline
+                require(0<=elapsed<12 and launcher.permitted() and not launcher.controller(sid))
+                print(round(elapsed*1000))
+                sys.exit(0)
+    raise ValueError("Lease expired without timely cleanup")
 else:
     if data["action"]=="timing":
         until=time.monotonic()+18
@@ -124,10 +144,6 @@ else:
             time.sleep(.2)
     with idle.launch_lock():
         current,left=launcher.active_session()
-        if data["action"]=="expired":
-            require(not current and empty())
-            print("cleared")
-            sys.exit(0)
         require(current and left>0 and digest(current)==data["digest"])
         if data["action"]=="before-loss":
             sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
@@ -143,6 +159,8 @@ else:
             while not (idle.RUNTIME/"profile"/"Default").is_dir() and time.monotonic()<deadline:
                 time.sleep(.1)
             require((idle.RUNTIME/"profile"/"Default").is_dir() and controls() and launcher.controller(current))
+            require(launcher.QUIET.parent.is_dir() and not launcher.last_release())
+            require(not launcher.capture_marker(launcher.QUIET.parent/"active"))
             print("ready")
         elif data["action"]=="end":
             launcher.systemctl("stop")
@@ -173,7 +191,7 @@ script=data.pop("guest")
 def guest(action):
     return subprocess.check_output(["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
         "-o","ConnectTimeout=4",cfg.desktop,"sudo -n python3 -B -c "+shlex.quote(script)],
-        timeout=32,input=json.dumps(dict(data,action=action)).encode())
+        timeout=50 if action=="expired" else 32,input=json.dumps(dict(data,action=action)).encode())
 if data["action"]!="lost":
     sys.stdout.buffer.write(guest(data["action"]))
 else:
@@ -258,7 +276,7 @@ def run():
             subprocess.check_output(
                 [*app.manager_ssh(), cfg.node, command],
                 input=json.dumps(payload).encode(),
-                timeout=95 if action == "lost" else 45,
+                timeout=95 if action == "lost" else 60 if action == "expired" else 45,
                 stderr=subprocess.DEVNULL,
             )
             .decode()
@@ -310,13 +328,10 @@ def run():
                 f"PASS guest revocation cleared profile and controller in {elapsed} ms"
             )
         if args.expire:
-            # No status calls or other lease renewal during this interval.
-            # Allow for the 30s lease, watchdog scheduling and systemd stop.
-            time.sleep(45)
-            denied(digest)
-            clinic.require(guest("expired") == "cleared")
+            elapsed = int(guest("expired"))
+            clinic.require(0 <= elapsed < 12000)
             cleared = True
-            print("PASS unattended controller lease expired")
+            print(f"PASS unattended cleanup observed {elapsed} ms after lease expiry")
     finally:
         if not cleared:
             clinic.require(guest("end") == "cleared")

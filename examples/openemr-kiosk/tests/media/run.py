@@ -130,7 +130,8 @@ def open_managed_page(remote, token):
                 if (window.observedAt !== null && window.returnedAfter === null) {
                     window.returnedAfter = Math.round(performance.now()-window.observedAt);
                 }
-                return Response.json({remaining:600,lastRelease:window.release});
+                return Response.json({remaining:600,lastRelease:window.release,
+                    captureActive:window.captureActive === true && window.release === null});
             }
             throw Error('Unexpected test request');
         };
@@ -149,6 +150,14 @@ def quiet():
         ).returncode
         == 0
     )
+
+
+def capturing():
+    return subprocess.run(
+        ["sudo", "-n", "test", "-f", "/run/dod-capture/active"],
+        check=False,
+        timeout=2,
+    ).returncode == 0
 
 
 def sources(d, motion):
@@ -367,8 +376,12 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
             monitor.start()
             samples = []
             points = [snapshot()]
+            observed_capture = False
             for _ in range(24):
                 time.sleep(0.4)
+                if args.managed and not observed_capture and capturing():
+                    observed_capture = True
+                    remote.eval("window.captureActive=true")
                 samples.append(guest.eval("sample()"))
                 points.append(snapshot())
             stats = summarize(points, samples)
@@ -382,18 +395,20 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
             )
             if args.managed:
                 require(
-                    not quiet() and remote.eval("polls>0"),
+                    observed_capture and capturing() and not quiet() and remote.eval("polls>0"),
                     "Premature release or no viewer checks",
                 )
-            offset = None
+            offset = intervening = None
             if args.offset_ms is not None:
                 before = remote.eval("polls")
                 wait(lambda: remote.eval("polls") > before)
+                anchor = remote.eval("lastPoll")
                 elapsed = remote.eval("performance.now()-lastPoll")
                 time.sleep(max(0, (args.offset_ms - elapsed) / 1000))
-                offset = remote.eval("Math.round(performance.now()-lastPoll)")
+                offset = remote.eval(f"Math.round(performance.now()-{anchor})")
+                intervening = remote.eval("polls") - before - 1
                 require(
-                    remote.eval("polls") == before + 1 and abs(offset - args.offset_ms) <= 150,
+                    0 <= intervening <= 4 and abs(offset - args.offset_ms) <= 150,
                     "Missed the requested hang-up offset",
                 )
                 require(not quiet(), "Premature release while waiting for offset")
@@ -412,6 +427,7 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                 time.sleep(0.25)
                 if args.managed:
                     if signal_at is None and quiet():
+                        wait(lambda: not capturing(), limit=2)
                         signal_at = round(time.monotonic() - started, 2)
                         remote.eval("window.observedAt=performance.now();window.release='observed'")
                     if screen_at is None and remote.eval(
@@ -481,6 +497,7 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                         "managed": args.managed,
                         "signal_seconds": signal_at,
                         "hangup_offset_ms": offset,
+                        "intervening_polls": intervening,
                         "release_poll_ms": poll_ms if args.managed else None,
                         "screen_only_seconds": screen_at,
                         "denied_requests": screen["states"].count("NotAllowedError")

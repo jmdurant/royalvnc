@@ -267,6 +267,18 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.handoff(), (403, b""))
         access.claim.assert_called_once()
 
+    def test_capture_only_speeds_up_an_authorized_live_controller(self):
+        marker = self.app.QUIET.parent / "active"
+        marker.symlink_to(self.app.TOKENS)
+        self.assertNotIn("captureActive", json.loads(self.status()[2]))
+        marker.unlink()
+        marker.touch()
+        self.assertIs(json.loads(self.status()[2])["captureActive"], True)
+        self.assertEqual(self.status("old")[0], 410)
+        self.assertEqual(self.status(HTTP_X_NETBIRD_USER="")[0], 403)
+        marker.unlink()
+        self.assertNotIn("captureActive", json.loads(self.status()[2]))
+
     def test_only_regular_file_signals_release(self):
         signal = self.app.QUIET
         signal.symlink_to(self.app.TOKENS)
@@ -292,6 +304,36 @@ class CaptureTests(unittest.TestCase):
         for sources, sockets in [([], listener), ([mic], ""), ([mic, mic], listener)]:
             with self.assertRaises(ValueError):
                 capture.using_inputs(sources, sockets)
+
+    def test_capture_marker_survives_brief_silence_and_missing_devices(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        quiet = root / "quiet"
+        active = root / "active"
+
+        def samples():
+            yield False
+            self.assertFalse(active.exists())
+            yield True
+            self.assertTrue(active.is_file())
+            yield False
+            yield ValueError()
+            self.assertTrue(active.is_file())
+            yield False
+            self.assertFalse(quiet.exists())
+            yield False
+            self.assertTrue(quiet.is_file())
+            self.assertFalse(active.exists())
+            yield True
+            self.assertTrue(active.is_file())
+
+        with (
+            patch.object(capture, "QUIET", quiet),
+            patch.object(capture, "sample", side_effect=samples()),
+            patch.object(capture.time, "sleep"),
+            patch.object(capture.time, "monotonic", side_effect=[0, 2, 4]),
+            self.assertRaises(StopIteration),
+        ):
+            capture.monitor()
 
     def test_no_release_before_use_or_across_missing_samples(self):
         quiet = self.enterContext(patch.object(capture, "QUIET"))

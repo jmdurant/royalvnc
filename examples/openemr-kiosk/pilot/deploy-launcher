@@ -28,7 +28,7 @@ def update(folder, unit, names, data):
         old[page]=page.read_bytes()
         new[page]=data["files"][name].encode()
         need(hashlib.sha256(new[page]).hexdigest()==data["sha256"][name])
-        if name=="launcher.py":
+        if name.endswith(".py"):
             compile(new[page],name,"exec")
     if old == new:
         subprocess.run(["systemctl", "is-active", "--quiet", unit], check=True)
@@ -73,7 +73,7 @@ with guest_hold(idle,data["ticket"]):
     if data["apply"]:
         names=["launch.html"]
         if "launcher.py" in data["files"]:
-            names.append("launcher.py")
+            names.extend(["launcher.py", "capture.py"])
         update(lib,"dod-launch",names,data)
 """
 
@@ -104,7 +104,7 @@ print("Verified both launcher copies", data["sha256"])
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--guest-code", action="store_true", help="Also update the guest launcher.py"
+        "--guest-code", action="store_true", help="Also update guest launcher and capture code"
     )
     args = parser.parse_args()
     cfg = deployment.load()
@@ -112,7 +112,7 @@ def main():
         raise SystemExit("Expected the retained HTTPS assignment")
     app = Workspace(cfg)
     root = Path(__file__).resolve().parents[1] / "launcher"
-    names = ["launch.html", "launcher.py"] if args.guest_code else ["launch.html"]
+    names = ["launch.html", "launcher.py", "capture.py"] if args.guest_code else ["launch.html"]
     files = {name: (root / name).read_bytes() for name in names}
     data = {
         "profile": cfg.fingerprint(),

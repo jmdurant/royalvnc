@@ -173,7 +173,7 @@ function display(media) {
     view.focus();
     pingViewer(view);
 }
-function pingViewer(view) {
+function pingViewer(view, capturing = false) {
     if (!view.isConnected) return;
     const id = ++ping;
     let answered = false;
@@ -186,12 +186,23 @@ function pingViewer(view) {
     }
     window.addEventListener('message', receive);
     view.contentWindow.postMessage({type:'pagePing', id}, location.origin);
-    setTimeout(async () => {
+    // Poll sooner during a call, but still give slow pongs the full four
+    // seconds. Keep one outstanding check and the normal idle cadence.
+    const fast = capturing && view.dataset.media === 'true';
+    async function poll() {
+        if (fast && !answered && view.isConnected) {
+            setTimeout(finish, 3000);
+            return;
+        }
+        await finish();
+    }
+    async function finish() {
         window.removeEventListener('message', receive);
         if (!view.isConnected) return;
-        if (answered) await check(view);
-        if (view.isConnected) pingViewer(view);
-    }, 4000);
+        const active = answered && await check(view);
+        if (view.isConnected) pingViewer(view, active);
+    }
+    setTimeout(poll, fast ? 1000 : 4000);
 }
 function countdown() {
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
@@ -228,6 +239,7 @@ async function check(view) {
             lastRelease = status.lastRelease;
             if (view.dataset.media === 'true') display(false);
         }
+        return status.captureActive === true;
     } catch (error) {
         if (!view.isConnected) return;
         if (error.name === 'NotAllowedError') {

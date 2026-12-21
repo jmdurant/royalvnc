@@ -46,12 +46,15 @@ def monitor():
             idle_since = None
             continue
         if busy:
+            if not active:
+                (QUIET.parent / "active").touch()
             active, idle_since = True, None
         elif active:
             if idle_since is None:
                 idle_since = time.monotonic()
             elif time.monotonic() - idle_since >= 1.5:
                 QUIET.touch()
+                (QUIET.parent / "active").unlink(missing_ok=True)
                 active = False
 
 
