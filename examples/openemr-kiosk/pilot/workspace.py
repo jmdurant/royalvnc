@@ -391,7 +391,7 @@ pwd -P""",
         binaries = [shutil.which(name) for name in ("mariadbd", "php", "php-cgi")]
         if not all(binaries):
             raise ValueError("Add MariaDB and PHP to PATH first")
-        for name in ("clinic.py", "check-clinic.php"):
+        for name in ("clinic.py", "check-clinic.php", "revoke-clinic.php"):
             copy = BASE / (name + ".next")
             copy.write_bytes(Path(__file__).with_name(name).read_bytes())
             copy.chmod(0o600)

@@ -305,6 +305,62 @@ class Clinic:
         }
         self.session = None
         self.bearer = None
+        self.cleanup_pending = False
+        self.next_check = 0
+
+    def revoke(self):
+        # One isolated synthetic user/client pair. Drop local authorization
+        # first. Do not issue a replacement until OpenEMR confirms cleanup.
+        self.bearer = None
+        self.cleanup_pending = True
+        result = subprocess.run(
+            ["php", *php_options(), str(HERE / "revoke-clinic.php")],
+            cwd=LAB,
+            env={"PATH": os.environ["PATH"], "LAB": str(LAB)},
+            input=json.dumps(
+                {"client": self.cfg.provider_client, "uuid": self.fixture["uuid"]}
+            ).encode(),
+            timeout=8,
+            capture_output=True,
+            check=True,
+        )
+        require(result.stdout.strip() == b"CLEARED")
+        self.cleanup_pending = False
+
+    def active(self, digest):
+        require(self.cfg.assignment == "https" and not self.cleanup_pending)
+        require(subject(self.cfg, self.fixture, "active", digest) == self.uid)
+
+    def check_grant(self):
+        try:
+            require(time.monotonic() < self.bearer[1])
+            self.active(self.bearer[2])
+            require(time.monotonic() < self.bearer[1])
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            self.revoke()
+            raise
+        self.next_check = time.monotonic() + 4
+
+    def sweep(self):
+        now = time.monotonic()
+        if self.session and now >= self.session["expires"]:
+            self.session = None
+        if now < self.next_check and not (self.bearer and now >= self.bearer[1]):
+            return
+        self.next_check = now + 4
+        try:
+            if self.cleanup_pending:
+                self.revoke()
+            elif self.bearer:
+                self.check_grant()
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            # A failed revocation remains unhealthy and will be retried.
+            print(
+                "Clinic cleanup pending"
+                if self.cleanup_pending
+                else "Clinic grant ended",
+                file=sys.stderr,
+            )
 
     def verify(self, raw=None):
         digest = hashlib.sha256(raw.encode("ascii")).hexdigest() if raw else None
@@ -372,6 +428,7 @@ class Clinic:
         )
 
     def authorize(self, args):
+        require(not self.cleanup_pending and self.bearer is None)
         cookies = {}
         status, url, _ = self.cgi(START, query=args, cookies=cookies)
         self.google(status, url, silent=True)
@@ -476,7 +533,12 @@ class Clinic:
             }
         return 303, url, b""
 
-    def redeem(self, body):
+    def redeem(self, body, digest):
+        require(
+            not self.cleanup_pending
+            and self.bearer is None
+            and re.fullmatch("[a-f0-9]{64}", digest)
+        )
         fields = params(body.decode("ascii"), 6)
         s = self.session
         require(
@@ -498,7 +560,16 @@ class Clinic:
                 s["challenge"],
             )
         )
+        self.active(digest)
         self.session = None
+        try:
+            return self.issue(body, digest)
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+            # Even an invalid or timed-out CGI response may have minted a token.
+            self.revoke()
+            raise
+
+    def issue(self, body, digest):
         status, location, result = self.cgi(TOKEN, body=body)
         data = json.loads(result)
         require(
@@ -510,20 +581,20 @@ class Clinic:
             and type(data["expires_in"]) is int
             and 0 < data["expires_in"] <= 3600
         )
-        self.verify()
+        self.active(digest)
         self.bearer = (
             "Bearer " + data["access_token"],
             time.monotonic() + data["expires_in"],
+            digest,
         )
+        self.next_check = time.monotonic() + 4
         return result
 
     def read(self, path, query, bearer):
-        require(
-            self.bearer
-            and time.monotonic() < self.bearer[1]
-            and secrets.compare_digest(self.bearer[0], bearer)
-        )
+        require(self.bearer and secrets.compare_digest(self.bearer[0], bearer))
+        self.check_grant()
         status, url, data = self.cgi(path, query=query, bearer=bearer)
+        self.check_grant()
         require(not url)
         if path == SEARCH:
             bundle = json.loads(data)
@@ -533,7 +604,6 @@ class Clinic:
                 and bundle["total"] == 0
                 and not bundle.get("entry")
             )
-            self.verify()
             return 200, data
         require(path == PRIVILEGED and status == 403)
         return 403, b"{}"
@@ -644,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
         role = self.one("X-DOD-Clinic")
         if role == "check":
             require(self.command == "GET" and self.path == "/_pilot/clinic")
-            require((LAB / "mysql.sock").is_socket())
+            require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
             return self.reply(200, app.cfg.fingerprint().encode())
         path, _, raw = self.path.partition("?")
         body = None
@@ -673,14 +743,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "OPTIONS":
                 require(self.one("Access-Control-Request-Method") == "GET")
                 return self.reply(204, api=True)
-            app.verify()
             return self.reply(
                 *app.read(path, query, self.one("Authorization")), api=True
             )
         if role == "token":
             require(post and path == TOKEN and "Origin" not in self.headers)
-            app.verify()
-            return self.reply(200, app.redeem(body))
+            return self.reply(200, app.redeem(body, self.one("X-DOD-Lease")))
         require(
             role == "browser"
             and self.command in ("GET", "POST")
@@ -721,6 +789,8 @@ class Server(socketserver.UnixStreamServer):
 
 
 def serve(app, db):
+    # Covers process crashes and unclean shutdowns before opening the socket.
+    app.revoke()
     if SOCKET.exists():
         owned(SOCKET, stat.S_ISSOCK)
         SOCKET.unlink()
@@ -730,12 +800,11 @@ def serve(app, db):
         try:
             while db.poll() is None:
                 server.handle_request()
-                if app.session and time.monotonic() >= app.session["expires"]:
-                    app.session = None
-                if app.bearer and time.monotonic() >= app.bearer[1]:
-                    app.bearer = None
+                app.sweep()
         finally:
             SOCKET.unlink(missing_ok=True)
+            if db.poll() is None:
+                app.revoke()
 
 
 def rehearse(app):

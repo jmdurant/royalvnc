@@ -231,11 +231,18 @@ class Handoff:
                     "client_secret": row["secret"],
                 }
             )
+            headers = {"Content-Type": "application/x-www-form-urlencoded"}
+            if self.receipts is not None:
+                # Private retained clinic only. Never send the session itself
+                # or change the token request for a regular OpenEMR issuer.
+                headers["X-DOD-Lease"] = hashlib.sha256(
+                    current["session"].encode("ascii")
+                ).hexdigest()
             conn.request(
                 "POST",
                 self.issuer.path + "/oauth2/default/token",
                 body,
-                {"Content-Type": "application/x-www-form-urlencoded"},
+                headers,
             )
             response = conn.getresponse()
             if (

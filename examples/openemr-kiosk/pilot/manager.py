@@ -8,9 +8,11 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
+from inspect import getsource
 from pathlib import Path
 
 from broker.assignment import directory
@@ -95,6 +97,94 @@ def claim(key, digest, now):
         path.unlink()
 
 
+def guest_lease(expected):
+    """Runs read-only on the guest. The launcher holds its lock during exchange."""
+    import hashlib
+    import hmac
+    import json
+    import re
+    import socket
+    import subprocess
+    import time
+    from pathlib import Path
+
+    sid, deadline = json.loads(Path("/run/dod-launch/lease").read_bytes())
+    table = json.loads(Path("/run/dod-kiosk-access/tokens.json").read_bytes())
+    (token,) = table
+    result = subprocess.check_output(
+        [
+            "systemctl",
+            "show",
+            "-p",
+            "ActiveState",
+            "-p",
+            "InvocationID",
+            "dod-kiosk.service",
+        ],
+        timeout=2,
+        text=True,
+    )
+    props = dict(line.split("=", 1) for line in result.splitlines())
+    return bool(
+        socket.gethostname() == expected["guest"]
+        and Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()
+        == expected["uuid"]
+        and Path("/etc/dod-kiosk/asset").read_text().strip() == expected["asset"]
+        and not any(
+            Path(p).exists()
+            for p in (
+                "/etc/dod-revoked",
+                "/etc/dod-maintenance",
+                "/run/dod-idle/powering-off",
+            )
+        )
+        and props["ActiveState"] == "active"
+        and re.fullmatch("[a-f0-9]{32}", sid)
+        and props["InvocationID"] == sid
+        and hmac.compare_digest(
+            hashlib.sha256(sid.encode()).hexdigest(), expected["digest"]
+        )
+        and 0 < deadline - time.monotonic() <= 30
+        and re.fullmatch("[a-f0-9]{64}", token)
+        and table[token]["role"] == "controller"
+    )
+
+
+def verify_lease(cfg, desk, key, digest):
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Invalid lease")
+    # Fixed program, no shell interpolation of request data. Only a boolean
+    # leaves the assigned VM. Any transport or parsing failure denies access.
+    script = (
+        getsource(guest_lease)
+        + """
+import json, sys
+if not guest_lease(json.load(sys.stdin)):
+    sys.exit(1)
+print('active')
+"""
+    )
+    expected = {"guest": cfg.guest, "uuid": desk.uuid, "asset": key, "digest": digest}
+    result = subprocess.check_output(
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "ConnectTimeout=3",
+            cfg.desktop,
+            "sudo -n /usr/bin/python3 -B -c " + shlex.quote(script),
+        ],
+        input=json.dumps(expected).encode(),
+        timeout=4,
+        stderr=subprocess.DEVNULL,
+    )
+    if result != b"active\n":
+        raise ValueError("Unverified desktop")
+
+
 def clinician(cfg, request):
     """Only over the pinned SSH link. Never include this in health output."""
     from access import policy
@@ -120,11 +210,13 @@ def clinician(cfg, request):
             or row["google_id"] != subject
             or row["client_id"] != cfg.provider_client
             or row["uuid"] != request["uuid"]
-            or request["action"] not in ("check", "claim")
+            or request["action"] not in ("check", "claim", "active")
         ):
             raise ValueError("Clinic assignment mismatch")
         if request["action"] == "claim":
             claim(key, request["digest"], policy.now())
+        if request["action"] == "active":
+            verify_lease(cfg, desk, key, request["digest"])
     return subject
 
 

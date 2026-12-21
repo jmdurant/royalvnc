@@ -476,6 +476,20 @@ The VM was still powered on until operator cleanup. The test proves that loss of
 
 **Next run.** Use a trusted hostname and repeat the complete bookmark-to-search test from a stopped clone in one session. Record time to first usable dashboard separately from token delivery, test Safari and a physical phone, and verify the access token lifecycle on disconnect. The successful run used a test Chrome profile with certificate exceptions limited to the three lab public keys. The explicit account confirmation for Google's `interaction_required` is still part of the test adapter.
 
+### Retained HTTPS session cleanup
+
+December 21, 2026, on the pilot Mac. These runs use the [session checks](pilot/SETUP.md#check-session-cleanup) with separate sources of evidence.
+
+| Exercise | Observed result |
+| --- | --- |
+| Stock OpenEMR 8.6 disposable clinic | The real broker and clinic adapter completed the Google-only path using a synthetic Google response. The empty search succeeded, an administrative read was refused, and replaying the same bearer directly against OpenEMR failed after simulated desktop loss. Both the native revocation and the repeated cleanup succeeded. No core patch. |
+| Retained Proxmox guest, explicit stop | Chromium created its profile. The manager validated the current session in 0.38 seconds and refused a different invocation. After stop, the old session failed, the profile was gone and the controller table was empty. |
+| Retained guest, no lease renewal | The next session validated in 0.30 seconds. At the 45-second check, the watchdog had stopped it, cleared the controller table and removed the profile. The manager denied the expired session. |
+| Running Selkies process | Checked the installed executable and command line. Clipboard, binary clipboard, file transfers, file dialogs, commands, printing, collaboration, sharing and session switching were disabled. Exercise actual client behavior separately. |
+| Chrome launcher fixtures | All eleven cases passed, including explicit close, user timeout, lost access, no stream, offline and delayed denial. Five live signed-out routes redirected to the assigned issuer with the expected PKCE method and callback. |
+
+The two VM checks took 2.6 and 2.3 seconds to detect the profile and stream process, including management calls. These times exclude authentication, application readiness and visible content. Neither VM test supplied an OpenEMR identity. Repeat a complete HTTPS login, audited read, sign-out and access revocation with the assigned tester. Keep the Mac restart as a separate exercise.
+
 ### Repeat the module lab
 
 From `examples/openemr-kiosk`, use a non-root account with PHP CLI and CGI and OpenEMR extensions, Composer, OpenSSL, Python 3, Bash and MariaDB server and client tools on PATH. Composer needs its dependency cache or network access. The harness checks the source archive digest, installs into a private temporary directory, starts a socket-only database and cleans up on exit. It expects a local MariaDB installation with its server tools under the same prefix.

@@ -10,11 +10,11 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from broker.handoff import challenge
-from pilot import clinic, deployment
+from pilot import clinic, deployment, manager
 
 
 class ClinicTest(unittest.TestCase):
@@ -33,7 +33,11 @@ class ClinicTest(unittest.TestCase):
             provider_client="client-b",
         )
         self.app = Mock(
-            cfg=self.cfg, session=None, scope="openid api:oemr user/Patient.read"
+            cfg=self.cfg,
+            session=None,
+            bearer=None,
+            cleanup_pending=False,
+            scope="openid api:oemr user/Patient.read",
         )
         self.socket = self.directory / "c"
         self.server = self.enterContext(clinic.Server(str(self.socket), clinic.Handler))
@@ -171,6 +175,8 @@ class ClinicTest(unittest.TestCase):
 
     def test_broker_verifier_matches_original_challenge_once(self):
         app = self.app
+        digest = secrets.token_hex(32)
+        app.issue.side_effect = lambda *args: clinic.Clinic.issue(app, *args)
         app.fixture = {"secret": "fixture"}
         verifier = secrets.token_urlsafe(48)
         self.assertEqual(len(verifier), 64)
@@ -200,14 +206,223 @@ class ClinicTest(unittest.TestCase):
         app.cgi.reset_mock()
         for bad in (verifier[:-1], "a" * 64, "x" * 129, "a+" * 32):
             with self.assertRaises(ValueError):
-                clinic.Clinic.redeem(app, request(bad))
+                clinic.Clinic.redeem(app, request(bad), digest)
+        with self.assertRaises(ValueError):
+            clinic.Clinic.redeem(app, request(verifier), "wrong")
+        app.active.assert_not_called()
         app.cgi.assert_not_called()
         response = b'{"token_type":"Bearer","access_token":"example","expires_in":3600}'
         app.cgi.return_value = (200, "", response)
-        self.assertEqual(clinic.Clinic.redeem(app, request(verifier)), response)
+        self.assertEqual(clinic.Clinic.redeem(app, request(verifier), digest), response)
+        self.assertEqual(app.bearer[2], digest)
+        self.assertEqual(app.active.call_count, 2)
         with self.assertRaises(ValueError):
-            clinic.Clinic.redeem(app, request(verifier))
+            clinic.Clinic.redeem(app, request(verifier), digest)
         app.cgi.assert_called_once_with(clinic.TOKEN, body=request(verifier))
+
+    def test_session_loss_while_issuing_revokes_before_returning(self):
+        app = self.grant()
+        app.bearer = None
+        app.fixture["secret"] = "demo"
+        verifier = secrets.token_urlsafe(48)
+        app.session = {
+            "step": clinic.TOKEN,
+            "expires": time.monotonic() + 10,
+            "code": "once",
+            "challenge": challenge(verifier),
+        }
+        body = urlencode(
+            {
+                "client_id": self.cfg.provider_client,
+                "client_secret": "demo",
+                "redirect_uri": self.cfg.callback(),
+                "grant_type": "authorization_code",
+                "code": "once",
+                "code_verifier": verifier,
+            }
+        ).encode()
+        with (
+            patch.object(app, "active", side_effect=[None, ValueError]),
+            patch.object(
+                app,
+                "cgi",
+                return_value=(
+                    200,
+                    "",
+                    b'{"token_type":"Bearer","access_token":"example","expires_in":60}',
+                ),
+            ),
+            patch.object(
+                clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
+            ) as run,
+        ):
+            with self.assertRaises(ValueError):
+                app.redeem(body, "a" * 64)
+            self.assertIsNone(app.bearer)
+            self.assertIsNone(app.session)
+            run.assert_called_once()
+
+    def test_manager_requires_positive_reply_from_assigned_guest(self):
+        digest = "a" * 64
+        with patch.object(
+            manager.subprocess, "check_output", return_value=b"active\n"
+        ) as call:
+            manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", digest)
+            cmd = call.call_args.args[0]
+            self.assertEqual(cmd[-2], self.cfg.desktop)
+            self.assertIn("StrictHostKeyChecking=yes", cmd)
+            self.assertNotIn(digest, cmd[-1])
+            self.assertEqual(
+                json.loads(call.call_args.kwargs["input"])["digest"], digest
+            )
+            call.return_value = b""
+            with self.assertRaises(ValueError):
+                manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", digest)
+            with self.assertRaises(ValueError):
+                manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", "bad")
+            self.assertEqual(call.call_count, 2)
+
+    def test_private_exchange_requires_lease(self):
+        args = dict(
+            method="POST",
+            route="token",
+            body=b"request",
+            **{"Content-Type": clinic.FORM},
+        )
+        self.assertEqual(self.request(clinic.TOKEN, **args), 403)
+        self.app.redeem.assert_not_called()
+        digest = secrets.token_hex(32)
+        self.app.redeem.return_value = b"{}"
+        self.assertEqual(
+            self.request(clinic.TOKEN, **args, **{"X-DOD-Lease": digest}), 200
+        )
+        self.app.redeem.assert_called_once_with(b"request", digest)
+
+    def grant(self):
+        (self.directory / "scopes").write_text("openid")
+        with patch.object(clinic, "LAB", self.directory):
+            app = clinic.Clinic(
+                self.cfg,
+                {},
+                1,
+                {
+                    "staffEmail": "test@example.invalid",
+                    "callback": self.cfg.callback(),
+                    "uuid": "test",
+                },
+                "123",
+            )
+        app.bearer = ("Bearer test", time.monotonic() + 60, "a" * 64)
+        return app
+
+    def test_revoked_during_read_never_returns_data(self):
+        app = self.grant()
+        with (
+            patch.object(clinic, "subject", side_effect=["123", "321"]) as check,
+            patch.object(
+                clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
+            ),
+            patch.object(
+                app,
+                "cgi",
+                return_value=(200, "", b'{"resourceType":"Bundle","total":0}'),
+            ) as cgi,
+        ):
+            with self.assertRaises(ValueError):
+                app.read(clinic.SEARCH, {}, "Bearer wrong")
+            cgi.assert_not_called()
+            check.assert_not_called()
+            self.assertIsNotNone(app.bearer)
+            with self.assertRaises(ValueError):
+                app.read(clinic.SEARCH, {}, "Bearer test")
+            self.assertEqual(check.call_count, 2)
+            self.assertIsNone(app.bearer)
+            self.assertFalse(app.cleanup_pending)
+
+    def test_cleanup_failure_blocks_new_logins_and_retries(self):
+        app = self.grant()
+        with (
+            patch.object(clinic, "subject", side_effect=OSError),
+            patch.object(
+                clinic.subprocess, "run", side_effect=[OSError, Mock(stdout=b"CLEARED")]
+            ) as run,
+        ):
+            app.sweep()
+            self.assertIsNone(app.bearer)
+            self.assertTrue(app.cleanup_pending)
+            with self.assertRaises(ValueError):
+                app.authorize(self.args)
+            app.next_check = 0
+            app.sweep()
+            self.assertFalse(app.cleanup_pending)
+            self.assertEqual(run.call_count, 2)
+
+    def test_expiry_preempts_next_poll(self):
+        app = self.grant()
+        app.next_check = time.monotonic() + 60
+        app.bearer = ("Bearer test", 1, "a" * 64)
+        with patch.object(
+            clinic.subprocess, "run", return_value=Mock(stdout=b"CLEARED")
+        ) as run:
+            app.sweep()
+            self.assertIsNone(app.bearer)
+            run.assert_called_once()
+
+    def test_guest_lease_binds_session_asset_and_deadline(self):
+        sid = secrets.token_hex(16)
+        expected = {
+            "uuid": "assigned",
+            "asset": "key",
+            "guest": "desktop",
+            "digest": clinic.hashlib.sha256(sid.encode()).hexdigest(),
+        }
+        lease = [sid, 125]
+        table = {"a" * 64: {"role": "controller"}}
+        revoked = set()
+        with (
+            patch("socket.gethostname", return_value="desktop"),
+            patch.object(
+                Path,
+                "read_bytes",
+                side_effect=lambda path: json.dumps(
+                    lease if path.name == "lease" else table
+                ).encode(),
+                autospec=True,
+            ),
+            patch.object(
+                Path,
+                "read_text",
+                autospec=True,
+                side_effect=lambda path: (
+                    "assigned" if path.name == "product_uuid" else "key"
+                ),
+            ),
+            patch.object(
+                Path,
+                "exists",
+                autospec=True,
+                side_effect=lambda path: path.name in revoked,
+            ),
+            patch("time.monotonic", return_value=100),
+            patch.object(
+                manager.subprocess,
+                "check_output",
+                return_value="ActiveState=active\nInvocationID=" + sid,
+            ) as show,
+        ):
+            self.assertTrue(manager.guest_lease(expected))
+            for key in expected:
+                self.assertFalse(manager.guest_lease({**expected, key: "wrong"}))
+            for invalid in (99, 100, 131, float("nan")):
+                lease[1] = invalid
+                self.assertFalse(manager.guest_lease(expected))
+            lease[1] = 115
+            for marker in ("dod-revoked", "dod-maintenance", "powering-off"):
+                revoked.add(marker)
+                self.assertFalse(manager.guest_lease(expected))
+                revoked.clear()
+            show.return_value = "ActiveState=inactive\nInvocationID=" + sid
+            self.assertFalse(manager.guest_lease(expected))
 
     def test_only_the_clinic_google_client(self):
         path = self.directory / "web"

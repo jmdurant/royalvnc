@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Exercise the retained, unoccupied desktop without Google credentials or a grant."""
+
+import argparse
+import json
+import shlex
+import subprocess
+import sys
+import time
+
+import clinic
+import deployment
+from workspace import Workspace
+
+# Read the installed policy and start a real guest controller. Use the existing
+# service's permissions, lease and expiry. Never print the launch response.
+GUEST = r"""
+import grp, hashlib, json, os, pwd, shutil, socket, sys, time
+from pathlib import Path
+def require(ok):
+    if not ok:
+        raise ValueError("Desktop session drill failed")
+data = json.load(sys.stdin)
+root = Path("/etc/dod-kiosk")
+lib = Path("/usr/local/lib/dod-kiosk")
+os.chdir(lib)
+sys.path.insert(0,str(lib))
+import deployment, idle
+cfg=deployment.load(lib/"deployment.json",owner=0)
+require(cfg.assignment=="https" and cfg.fingerprint()==data["profile"] and cfg.guest==socket.gethostname())
+require((root/"asset").read_text().strip()==data["asset"])
+require(Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower()==data["uuid"])
+for path in (root/"config",root/"launcher",lib/"access-mode"):
+    for line in path.read_text().splitlines():
+        if line.startswith("DOD_"):
+            name,value=line.split("=",1)
+            os.environ[name]=value
+os.environ["CREDENTIALS_DIRECTORY"]="/run/credentials/dod-launch.service"
+os.environ["DOD_EMBEDDED_PROXY"]="1"
+import launcher
+def digest(sid):
+    return hashlib.sha256(sid.encode()).hexdigest()
+def empty():
+    return (not idle.RUNTIME.exists() and
+            (not idle.TOKENS.exists() or json.loads(idle.TOKENS.read_bytes())=={}))
+def controls():
+    pids=Path("/sys/fs/cgroup/system.slice/dod-kiosk.service/cgroup.procs").read_text().split()
+    binary=Path(shutil.which("selkies"))
+    for pid in pids:
+        try:
+            if not Path("/proc",pid,"exe").samefile(binary):
+                continue
+            args=Path("/proc",pid,"cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError,ProcessLookupError):
+            continue
+        flags = dict(a.split(b"=",1) for a in args if a.startswith(b"--") and b"=" in a)
+        require(all(flags.get(b"--"+name)==b"false" for name in (
+            b"enable-clipboard",b"enable-binary-clipboard",b"command-enabled",
+            b"file-dialogs",b"printing-enabled",b"enable-sharing",b"enable-collab",
+            b"enable-shared",b"session-switch")))
+        return flags.get(b"--file-transfers")==b"none"
+    return False
+require(launcher.HANDOFF and launcher.ACCESS)
+if data["action"]=="start":
+    with idle.launch_lock():
+        require(empty() and launcher.active_session()[0] is None and not idle.MAINTENANCE.exists())
+    account=pwd.getpwnam("dod-launch")
+    os.setgroups([account.pw_gid,grp.getgrnam("dod-kiosk").gr_gid])
+    os.setgid(account.pw_gid)
+    os.setuid(account.pw_uid)
+    grant=json.loads(launcher.launch())
+    require(grant["handoff"] and not grant["resumed"])
+    print(digest(grant["session"]))
+else:
+    with idle.launch_lock():
+        current,left=launcher.active_session()
+        if data["action"]=="expired":
+            require(not current and empty())
+            print("cleared")
+            sys.exit(0)
+        require(current and left>0 and digest(current)==data["digest"])
+        if data["action"]=="verify":
+            deadline=time.monotonic()+5
+            while not (idle.RUNTIME/"profile"/"Default").is_dir() and time.monotonic()<deadline:
+                time.sleep(.1)
+            require((idle.RUNTIME/"profile"/"Default").is_dir() and controls() and launcher.controller(current))
+            print("ready")
+        elif data["action"]=="end":
+            launcher.systemctl("stop")
+            require(not launcher.active_session()[0] and empty())
+            print("cleared")
+"""
+
+
+MANAGER = r"""
+import json,shlex,subprocess,sys,time
+from pilot import manager,deployment
+from maintenance.identity import asset
+data=json.load(sys.stdin)
+cfg=deployment.load(deployment.MANAGER,owner=0)
+if cfg.fingerprint()!=data["profile"] or cfg.assignment!="https":
+    raise ValueError("Wrong profile")
+provider,desk=manager.target(cfg)
+if data["action"]=="start":
+    if time.time()-manager.RUNTIME.stat().st_mtime<=310 or any(
+        time.time()-f.stat().st_mtime<=310 for f in manager.RUNTIME.glob("*.signin")
+    ):
+        raise ValueError("Recent sign-in or broker restart")
+data.update(asset=asset(desk),uuid=desk.uuid)
+script=data.pop("guest")
+result=subprocess.check_output(["ssh","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
+    "-o","ConnectTimeout=4",cfg.desktop,"sudo -n python3 -B -c "+shlex.quote(script)],
+    timeout=32,input=json.dumps(data).encode())
+sys.stdout.buffer.write(result)
+"""
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--expire", action="store_true", help="Let the guest watchdog expire the lease"
+    )
+    args = parser.parse_args()
+    cfg = deployment.load()
+    app = Workspace(cfg)
+    fixture = json.loads((clinic.LAB / "fixture.json").read_bytes())
+    clinic.require(cfg.assignment == "https")
+    uid = clinic.subject(cfg, fixture, "check")
+    digest = None
+
+    def guest(action):
+        print(f"Checking guest ({action})", flush=True)
+        command = "cd /opt/dod-workspace && sudo -n python3 -B -c " + shlex.quote(
+            MANAGER
+        )
+        payload = {
+            "profile": cfg.fingerprint(),
+            "action": action,
+            "digest": digest,
+            "guest": GUEST,
+        }
+        return (
+            subprocess.check_output(
+                [*app.manager_ssh(), cfg.node, command],
+                input=json.dumps(payload).encode(),
+                timeout=45,
+                stderr=subprocess.DEVNULL,
+            )
+            .decode()
+            .strip()
+        )
+
+    def denied(value):
+        try:
+            clinic.subject(cfg, fixture, "active", value)
+        except subprocess.CalledProcessError:
+            clinic.require(clinic.subject(cfg, fixture, "check") == uid)
+            return
+        raise ValueError("Expected session denial")
+
+    start = time.monotonic()
+    digest = guest("start")
+    expired = False
+    try:
+        clinic.require(len(digest) == 64 and guest("verify") == "ready")
+        print(
+            f"PASS Chromium profile and live Selkies restriction flags ({time.monotonic() - start:.1f}s including management checks)"
+        )
+        begin = time.monotonic()
+        clinic.require(clinic.subject(cfg, fixture, "active", digest) == uid)
+        print(f"PASS live session verified in {time.monotonic() - begin:.2f}s")
+        denied(("0" if digest[0] != "0" else "1") + digest[1:])
+        print("PASS mismatched session denied")
+        if args.expire:
+            # No status calls or other lease renewal during this interval.
+            # Allow for the 30s lease, watchdog scheduling and systemd stop.
+            time.sleep(45)
+            denied(digest)
+            clinic.require(guest("expired") == "cleared")
+            expired = True
+            print("PASS unattended controller lease expired")
+    finally:
+        if not expired:
+            clinic.require(guest("end") == "cleared")
+    denied(digest)
+    print("PASS ended session denied, Chromium profile removed and controller cleared")
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(
+            f"Session drill failed ({type(exc).__name__}). Check health, guest power and idle time."
+        )

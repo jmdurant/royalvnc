@@ -761,7 +761,7 @@ class ClinicBrowser(Browser):
         self.adapter.cgi = self.cgi
         # Directory/SSH are outside the disposable lab. CGI still checks the
         # Google identity, MFA, consent, broker challenge, client and token.
-        self.adapter.verify = lambda: None
+        self.adapter.active = lambda digest: None
         self.extra = None
 
     def cgi(self, path, *, query=None, body=None, cookies=None, bearer=None):
@@ -802,8 +802,17 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
     broker = Handoff(
         {"server": server, "bindings": {key: row}},
         {"provider": {"role": "user", "scopes": scopes}},
+        receipts=lab if isinstance(b, ClinicBrowser) else None,
     )
-    rc, url, headers = broker.handle(desk, subject, {"PATH_INFO": "/signin"})
+    # macOS has no Linux CLOCK_BOOTTIME. The replay never suspends the VM
+    # or consumes this receipt on the manager.
+    with patch.object(
+        time,
+        "CLOCK_BOOTTIME",
+        getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC),
+        create=True,
+    ):
+        rc, url, headers = broker.handle(desk, subject, {"PATH_INFO": "/signin"})
     assert rc == "200 OK" and url.startswith(
         (server + "/oauth2/default/workspace-authorize?").encode()
     )
@@ -866,9 +875,12 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
             assert method == "POST" and path == prefix + "/oauth2/default/token"
             grant.update(dict(u.parse_qsl(body)))
             if isinstance(b, ClinicBrowser):
-                data = b.adapter.redeem(body.encode("ascii"))
+                digest = headers["X-DOD-Lease"]
+                assert digest == hashlib.sha256(session.encode()).hexdigest()
+                data = b.adapter.redeem(body.encode("ascii"), digest)
                 status = 200
             else:
+                assert "X-DOD-Lease" not in headers
                 status, _, data = Browser(b.mode).send("token", data=grant)
             assert status == 200 and "refresh_token" not in json.loads(data)
             response = conn.getresponse.return_value
@@ -937,6 +949,37 @@ def check_broker(clinician=False, recent=False, mode="accept_recent"):
             )
             print(
                 "PASS synthetic practitioner read, audit user and client, anonymous request refused"
+            )
+        if clinician:
+            with (
+                patch.object(clinic, "LAB", lab),
+                patch.object(
+                    b.adapter, "active", side_effect=ValueError("Desktop ended")
+                ),
+            ):
+                assert (
+                    db(
+                        "SELECT COUNT(*) FROM api_token WHERE client_id='workspace-test' AND revoked=0"
+                    )
+                    != "0"
+                )
+                b.adapter.next_check = 0
+                b.adapter.sweep()
+                assert b.adapter.bearer is None and not b.adapter.cleanup_pending
+                assert (
+                    db(
+                        "SELECT COUNT(*) FROM api_token WHERE client_id='workspace-test' AND revoked=0"
+                    )
+                    == "0"
+                )
+                assert Browser().send(
+                    "fhir/Patient",
+                    query={"name": "labtest", "_count": "50"},
+                    extra=auth,
+                )[0] in (401, 403)
+                b.adapter.revoke()
+            print(
+                "PASS closed desktop revoked the native OpenEMR grant and the same token was refused"
             )
         assert Browser(b.mode).send("token", data=grant)[0] in (400, 401)
     assert (

@@ -1,0 +1,66 @@
+<?php
+
+declare(strict_types=1);
+
+// Private synthetic clinic only. The browser cannot select the user or client.
+use OpenEMR\Common\Auth\AuthUtils;
+use OpenEMR\Common\Auth\OpenIDConnect\Repositories\ClientRepository;
+use OpenEMR\Common\Uuid\UuidRegistry;
+
+$base = getcwd();
+if (PHP_SAPI !== 'cli' || $argc !== 1 || getenv('LAB') !== $base
+    || !is_file('isolated-lab') || !is_file('fixture.json')
+    || ini_get('mysqli.default_socket') !== "$base/mysql.sock"
+    || ini_get('pdo_mysql.default_socket') !== "$base/mysql.sock") {
+    exit(1);
+}
+$fixture = json_decode(file_get_contents('fixture.json'), true, 8, JSON_THROW_ON_ERROR);
+if (is_file('retained-clinic')) {
+    $settings = json_decode(file_get_contents('assigned-desktop'), true, 8, JSON_THROW_ON_ERROR);
+    // The first retained kit stores its client only in assigned-desktop.
+    if (!array_key_exists('client', $fixture)) {
+        $fixture['client'] = $settings['client'];
+    }
+    if (!is_file('clinic-ready') || $settings['client'] !== $fixture['client']
+        || $settings['callback'] !== $fixture['callback']) {
+        exit(1);
+    }
+}
+$expected = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+if (!is_string($expected['client']) || $expected['client'] === ''
+    || $expected['client'] !== $fixture['client'] || $expected['uuid'] !== $fixture['uuid']) {
+    exit(1);
+}
+$root = "$base/openemr";
+$_SERVER['DOCUMENT_ROOT'] = $root;
+$_SERVER['SCRIPT_FILENAME'] = "$root/oauth2/authorize.php";
+$_SERVER['SCRIPT_NAME'] = '/oauth2/authorize.php';
+$_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+$_SERVER['HTTP_HOST'] = isset($settings) ? substr($settings['clinic'], strlen('https://')) : 'clinic.invalid';
+$_SERVER['REQUEST_URI'] = '/oauth2/authorize.php/default/authorize';
+$_SERVER['HTTPS'] = 'on';
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$_GET['site'] = 'default';
+$ignoreAuth = true;
+$sessionAllowWrite = true;
+require "$root/interface/globals.php";
+
+if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab'
+    || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] !== 0) {
+    exit(1);
+}
+$user = sqlQueryNoLog("SELECT uuid FROM users WHERE username='labclinician'");
+$client = (new ClientRepository())->getRawClientRow($fixture['client']);
+if (!$user || !$client || $client['redirect_uri'] !== $fixture['callback']
+    || UuidRegistry::uuidToString($user['uuid']) !== $fixture['uuid']) {
+    exit(1);
+}
+$pair = [$fixture['uuid'], $fixture['client']];
+AuthUtils::revokeOAuthTokensForUserUuidAndClient(...$pair);
+foreach (['api_token', 'api_refresh_token'] as $table) {
+    $row = sqlQueryNoLog("SELECT COUNT(*) AS n FROM $table WHERE user_id=? AND client_id=? AND revoked=0", $pair);
+    if (!$row || (int) $row['n'] !== 0) {
+        exit(1);
+    }
+}
+echo "CLEARED\n";

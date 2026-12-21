@@ -231,6 +231,29 @@ For a running agent use `launchctl kickstart -k "gui/$(id -u)/$name"` after upda
 
 The `clinic_service` check follows the private TLS connection through Caddy to the Mac service and compares deployment fingerprints. The employee route admits only the module's authorization, callback, confirmation and stock consent paths. The token, synthetic read and service probes require a connection from and to the controller's loopback address. The broker must enable `DOD_CLINIC_RECEIPTS=1` under its private systemd runtime directory. It writes a one-use hash of each sign-in request. The clinic checks the exact request against the broker over SSH and rechecks the live Directory decision for this assignment. During migration, a loopback assignment or missing clinical binding still denies sign-in. Only a full browser exercise proves the account, PKCE, consent, desktop and application work together.
 
+### Check session cleanup
+
+The retained clinic is for one synthetic clinician and one dedicated confidential client. Keep the client exclusive to that assignment. Cleanup revokes the entire user/client pair using stock OpenEMR. Never share this registration with another desktop, a mobile app or an ordinary provider login. The implementation does not support multiple simultaneous grants for one pair.
+
+When updating a commissioned pair, drain employee access and preserve the previous broker, manager and Mac agent scripts. Update both ends together. Run `python3 -B pilot/deploy-reader prepare` and `python3 -B pilot/deploy-reader enable` on the Mac. Restart `dod-workspace` on the idle manager to load the new broker. Reinstall both Mac agents as above and reload the clinic agent. For a stuck launchd restart, unload and bootstrap just the clinic plist. Retain the original database, desktop assignment and reader grant. Verify all health checks before reopening access.
+
+The private broker adds a SHA-256 digest of the bound systemd invocation to the token request. Only the loopback token route accepts it. The clinic independently checks the assignment, Google Directory decision, pinned guest, active invocation, controller and 30-second renewable lease before and after issuance and each permitted read. The idle check is due every four seconds while a token exists. Scheduling, ongoing requests and SSH timeouts can add delay. Directory decisions can be cached for up to 45 seconds. Measure offboarding latency separately.
+
+When a lease ends, a check fails or the grant expires, the clinic drops the cached bearer before revoking the dedicated OpenEMR access and refresh tokens. A failed cleanup blocks new grants and fails the clinic health probe until cleanup succeeds. Startup also clears orphaned tokens before accepting traffic. The original kit keeps the client ID in `assigned-desktop`. Later fixtures can also include it in `fixture.json`. The assigned client, registered callback and synthetic UUID must agree.
+
+Run from the kiosk checkout with an idle, enrolled HTTPS assignment. Allow more than 310 seconds after broker startup or any pending sign-in. The drill uses the installed launcher and existing Directory assignment. It cannot complete a Google login or request a clinical token.
+
+```sh
+python3 -B pilot/workspace.py start
+python3 -B pilot/check-session
+python3 -B pilot/check-session --expire
+python3 -B pilot/workspace.py check
+```
+
+Expect a live Chromium profile, the configured Selkies restrictions on the running process, acceptance of the bound session and refusal of a different session. The first drill stops its own invocation, checks profile and controller removal and verifies that the former session is denied. The second waits 45 seconds without renewing the lease and checks that the watchdog cleaned up on its own. A failed connection before teardown leaves the normal lease watchdog in charge. Test user-visible clipboard and transfer behavior separately with the employee browser.
+
+Use `sso/module-tests/replay-pilot --current "$KIT"` for the complementary disposable OpenEMR test. It exchanges a synthetic grant, reads an empty search, simulates desktop loss, verifies the native token records and retries the identical bearer against unmodified OpenEMR. This test replaces Google and SSH. Keep the full employee login in the acceptance plan.
+
 ## Install the Directory reader
 
 Use the [Google web-server grant](https://developers.google.com/identity/protocols/oauth2/web-server) separately from employee login. This is the retained pilot's only reader. The delegated service account and the historical online-only test driver are alternatives. Do not install either over this reader.
