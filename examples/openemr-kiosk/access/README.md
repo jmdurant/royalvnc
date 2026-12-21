@@ -1,5 +1,7 @@
 # Desktop access with Google Workspace
 
+For the retained Desk 02 manager, use the [renewable Directory reader](../pilot/SETUP.md#install-the-directory-reader). Choose a single reader per manager. The delegated service account and temporary online reader below are independent alternatives.
+
 Use the same employee Google account across services. Keep each application's OAuth registration, callbacks and secrets separate. A phone's VPN connection, a browser sign-in, an assigned desktop and an OpenEMR session are four different things. They can end at different times.
 
 This is an opt-in pilot for synthetic users. The [existing NetBird browser setup](../proxmox/workspace.md) still works without a directory or Defguard. Installing the directory checks adds two policy choices per assignment.

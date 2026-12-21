@@ -1,6 +1,6 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Next milestone** — prove each user is denied at the other desktop, including wake, launch, stream and renewal. Preserve the working Desk 02 manager and clone. Use the [Desk 01 result](TESTING.md#assigned-desktop-with-a-recurring-directory-check) for the completed sign-in, dashboard and audit checks. A combined cold-start timing run is a separate benchmark.
+**Next milestone** — finish the [retained Desk 02 route](pilot/SETUP.md#employee-route-acceptance) through the private gateway to the synthetic clinic. Preserve the manager and clone. Repeat the [Desk 01 checks](TESTING.md#assigned-desktop-with-a-recurring-directory-check) for sign-in, dashboard and audit, then prove each employee is denied at the other desktop. Measure cold and warm startup separately.
 
 On December 21 the [cold boot and successful login](TESTING.md#assigned-desktop-with-a-recurring-directory-check) were separate runs. The cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. Adding those times would give a misleading estimate. The successful path included an explicit Google account confirmation and OpenEMR consent.
 

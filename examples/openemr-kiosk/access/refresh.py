@@ -17,6 +17,14 @@ from . import policy
 USER_SCOPE = "https://www.googleapis.com/auth/admin.directory.user.readonly"
 
 
+class DirectoryError(ValueError):
+    """Keep HTTP errors separate from an ineligible Directory identity."""
+
+    def __init__(self, status):
+        super().__init__("Directory request failed")
+        self.status = status
+
+
 def get_json(host, port, context, path, token):
     connection = http.client.HTTPSConnection(host, port, context=context, timeout=4)
     try:
@@ -28,7 +36,7 @@ def get_json(host, port, context, path, token):
             response.status != 200
             or response.headers.get_content_type() != "application/json"
         ):
-            raise ValueError("Directory read failed")
+            raise DirectoryError(response.status)
         data = response.read(1_048_577)
         if len(data) > 1_048_576:
             raise ValueError("Directory response too large")

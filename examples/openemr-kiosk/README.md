@@ -2,7 +2,7 @@
 
 One Debian VM runs the **provider Flutter Web app** in full-screen Chromium. Start with one VM per tester and use test data only.
 
-Start with the [pilot plan and saved test kit](PILOT-PLAN.md) to repeat the December 21 baseline and prepare the next cold start.
+Use the [retained pilot](pilot/README.md) to restart the existing desk. Follow the [commissioning runbook](pilot/SETUP.md) for the required machines, Google clients, DNS, certificates, enrollment and recovery steps. The [pilot plan and saved test kit](PILOT-PLAN.md) cover the December 21 baseline and the next cold start.
 See the [test record and retest guide](TESTING.md) for the source revisions, measured results, known limitations and employee pilot checklist.
 See [workspace maintenance](MAINTENANCE.md) for the proposed image update schedule, CVE checks, replacement procedure and rollback criteria.
 The [optional fleet controller](maintenance/README.md) checks deployed Debian packages, watches upstream advisories and schedules one desktop replacement at a time.

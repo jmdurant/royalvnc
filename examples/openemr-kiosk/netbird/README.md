@@ -49,7 +49,7 @@ On completion, verify zero peers, setup keys, unrevoked proxy tokens, proxy clus
 
 ## Optional Google sign-in
 
-Use a dedicated **internal** [Google Workspace web client](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace) in a verified organization project. Do not repurpose the OpenEMR or Defguard client. Leave JavaScript origins empty and register exactly one redirect for this lab, `https://localhost:18445/oauth2/callback`. Keep the browser on the machine where this address reaches the pilot and use an isolated test browser with the verified lab certificate trusted. Do not disable TLS verification.
+Use a dedicated **internal** [Google Workspace web client](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace) in a verified organization project. Do not repurpose the OpenEMR or Defguard client. Leave JavaScript origins empty. The loopback lab requires `https://localhost:18445/oauth2/callback`. The retained deployment also registers the [exact private login callback](../pilot/SETUP.md#register-the-google-clients). The local driver still uses localhost. Keep the browser on the machine where this address reaches the pilot and use an isolated test browser with the verified lab certificate trusted. Do not disable TLS verification.
 
 Store the downloaded OAuth web client JSON as `private/google-web.json` with mode 0600. Run `python3 -B pilot.py google` on the empty pilot after network checks. This validates the file and callback, registers the provider and checks the returned client ID. It refuses to overwrite an existing provider. A matching ID does not prove secret validity. Keep the client in approved private storage and clear temporary downloads after verifying installation.
 

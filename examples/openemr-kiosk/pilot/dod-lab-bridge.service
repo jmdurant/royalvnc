@@ -1,0 +1,14 @@
+[Unit]
+Description=Private Desk 02 bridge without uplink
+Before=pve-guests.service
+After=network.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/ip link add vmbr91 type bridge
+ExecStartPre=/usr/sbin/ip address add 10.96.91.1/24 dev vmbr91
+ExecStartPre=/usr/sbin/ip link set vmbr91 up
+ExecStart=/usr/sbin/dnsmasq -k --conf-file=/dev/null --interface=vmbr91 --bind-interfaces --except-interface=lo --dhcp-range=10.96.91.28,10.96.91.28,255.255.255.0,4h --dhcp-option=3 --dhcp-option=6,10.96.91.1 --dhcp-authoritative --dhcp-leasefile=/run/dod-dhcp.leases
+ExecStopPost=-/usr/sbin/ip link del vmbr91
+[Install]
+WantedBy=multi-user.target

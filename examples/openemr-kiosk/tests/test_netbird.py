@@ -361,6 +361,17 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pilot.google_request({"installed": google_client()["web"]})
 
+    def test_netbird_accepts_only_its_own_additional_demo_callback(self):
+        doc = google_client()
+        redirects = doc["web"]["redirect_uris"]
+        redirects.append("https://login.dod.vr2fit.com:19443/oauth2/callback")
+        pilot.google_request(doc)
+        redirects.reverse()
+        pilot.google_request(doc)
+        redirects[0] = "https://clinic.dod.vr2fit.com:19443/oauth2/default/workspace-return"
+        with self.assertRaises(ValueError):
+            pilot.google_request(doc)
+
     def test_google_registration_never_overwrites_or_logs_credentials(self):
         doc = google_client()
         with patch.object(pilot, "check_private", return_value=doc):

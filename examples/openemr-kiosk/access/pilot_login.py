@@ -1,4 +1,4 @@
-"""One online Directory approval for the isolated assigned OpenEMR lab."""
+"""Loopback Directory approval. Offline access requires explicit opt-in."""
 
 import http.client
 import json
@@ -43,7 +43,7 @@ def client(path):
     return {key: web[key] for key in ("client_id", "client_secret")}
 
 
-def authorization(client_id, state, verifier):
+def authorization(client_id, state, verifier, *, renewable=False):
     return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
         {
             "client_id": client_id,
@@ -54,7 +54,7 @@ def authorization(client_id, state, verifier):
             "code_challenge_method": "S256",
             "scope": refresh.USER_SCOPE,
             "include_granted_scopes": "false",
-            "access_type": "online",
+            "access_type": "offline" if renewable else "online",
             "prompt": "select_account consent",
         }
     )
@@ -76,19 +76,11 @@ def callback(query, state):
     return code
 
 
-def exchange(web, verifier, code):
+def token_request(fields):
     conn = http.client.HTTPSConnection("oauth2.googleapis.com", 443, timeout=10)
     started = int(time.time())
     try:
-        body = urlencode(
-            dict(
-                web,
-                code=code,
-                code_verifier=verifier,
-                grant_type="authorization_code",
-                redirect_uri=REDIRECT,
-            )
-        )
+        body = urlencode(fields)
         conn.request(
             "POST",
             "/token",
@@ -106,6 +98,22 @@ def exchange(web, verifier, code):
         conn.close()
 
 
+def exchange(web, verifier, code):
+    return token_request(
+        dict(
+            web,
+            code=code,
+            code_verifier=verifier,
+            grant_type="authorization_code",
+            redirect_uri=REDIRECT,
+        )
+    )
+
+
+class Ineligible(ValueError):
+    pass
+
+
 def select(grant, started, email, key):
     if (
         grant["token_type"] != "Bearer"
@@ -119,11 +127,11 @@ def select(grant, started, email, key):
     ):
         raise ValueError("Invalid Directory grant or assignment")
     user = refresh.directory_reader(grant["access_token"])(quote(email, safe="@"))
-    uid = user["id"]
+    uid = user.get("id", "") if isinstance(user, dict) else ""
     if not re.fullmatch("[0-9]{1,40}", uid) or not refresh.google_permits(
         user, uid, email
     ):
-        raise ValueError("Directory identity or MFA mismatch")
+        raise Ineligible("Directory identity or MFA mismatch")
     return {
         "asset": key,
         "email": email,
@@ -182,14 +190,16 @@ class Loopback(HTTPServer):
         return conn, address
 
 
-def read(web, email, key):
+def consent(web, *, renewable=False):
     verifier = secrets.token_urlsafe(48)
     with Loopback(("127.0.0.1", 18452), Reader) as server:
         server.code = None
         server.cancelled = False
         server.timeout = 1
         server.state = secrets.token_urlsafe(32)
-        server.location = authorization(web["client_id"], server.state, verifier)
+        server.location = authorization(
+            web["client_id"], server.state, verifier, renewable=renewable
+        )
         end = time.monotonic() + 600
         print(
             "Open http://"
@@ -201,4 +211,8 @@ def read(web, email, key):
             if server.cancelled or time.monotonic() >= end:
                 raise PermissionError("Approval unavailable")
             server.handle_request()
-    return select(*exchange(web, verifier, server.code), email, key)
+    return exchange(web, verifier, server.code)
+
+
+def read(web, email, key):
+    return select(*consent(web), email, key)

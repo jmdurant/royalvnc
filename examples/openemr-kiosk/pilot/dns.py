@@ -69,5 +69,8 @@ for n in missing:
                 "comment": "Private DesktopOnDemand demo via VPN",
             },
         )
-for n in names:
-    print(n, "verified" if check(n) else "missing")
+verified = {n: check(n) for n in names}
+for n, present in verified.items():
+    print(n, "verified" if present else "missing")
+if not all(verified.values()):
+    raise SystemExit(1)

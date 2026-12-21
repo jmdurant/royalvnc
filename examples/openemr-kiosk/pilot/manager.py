@@ -106,6 +106,8 @@ def inspect(provider, desk):
     health = {
         "manager": True,
         "template": provider.api.host == "localhost"
+        and "template: 1"
+        in subprocess.check_output(["qm", "config", "9200"], text=True).splitlines()
         and subprocess.check_output(["qm", "status", "9200"], text=True).strip()
         == "status: stopped",
         "broker": up("dod-workspace") and Path("/run/dod-workspace/loaded").is_file(),
@@ -130,8 +132,8 @@ def inspect(provider, desk):
         "vm": status,
         "guest": status == "stopped"
         or (status == "running" and provider.ready(desk, False)),
-        "directory": bool(auth and binding and auth == binding.get("google_id")),
-        "clinic_binding": bool(binding),
+        "directory": bool(auth),
+        "clinic_binding": bool(auth and binding and auth == binding.get("google_id")),
     }
     return health
 

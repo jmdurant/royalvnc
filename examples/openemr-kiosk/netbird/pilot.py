@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent
 PRIVATE = ROOT / "private"
 ORIGIN = "https://localhost:18445"
 ISSUER = ORIGIN + "/oauth2"
+DEMO_CALLBACK = "https://login.dod.vr2fit.com:19443/oauth2/callback"
 OWNER = "recovery@pilot.invalid"
 PROVIDERS = "/api/identity-providers"
 
@@ -482,10 +483,11 @@ def check_assignment(*, pending_tester=False):
 
 def google_request(document):
     web = document.get("web")
+    local = ISSUER + "/callback"
     if (
         not isinstance(web, dict)
         or "installed" in document
-        or web.get("redirect_uris") != [ISSUER + "/callback"]
+        or web.get("redirect_uris") not in ([local], [local, DEMO_CALLBACK], [DEMO_CALLBACK, local])
         or web.get("javascript_origins")
         or web.get("auth_uri") != "https://accounts.google.com/o/oauth2/auth"
         or web.get("token_uri") != "https://oauth2.googleapis.com/token"
@@ -497,7 +499,7 @@ def google_request(document):
         or not web["client_secret"].strip()
     ):
         raise ValueError(
-            "Expected a dedicated Google web client with only the pilot callback"
+            "Expected the local NetBird callback and optionally its exact private demo callback"
         )
     return {
         "type": "google",

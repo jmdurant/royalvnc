@@ -22,6 +22,7 @@ HOST = "localhost:18449"
 ORIGIN = "https://" + HOST
 BASE = "/oauth2/default/"
 RETURN = BASE + "workspace-return"
+DEMO_RETURN = "https://clinic.dod.vr2fit.com:19443" + RETURN
 CONSENT = BASE + "scope-authorize-confirm"
 POST = BASE + "device/code"
 COOKIE = "__Host-dod-lab"
@@ -49,8 +50,9 @@ def load_client(path):
     ):
         raise ValueError("Expected private Google web JSON")
     web = json.loads(path.read_bytes())["web"]
+    local = ORIGIN + RETURN
     if (
-        web["redirect_uris"] != [ORIGIN + RETURN]
+        web["redirect_uris"] not in ([local], [local, DEMO_RETURN], [DEMO_RETURN, local])
         or web.get("javascript_origins")
         or not re.fullmatch(
             r"[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com", web["client_id"]
@@ -60,7 +62,7 @@ def load_client(path):
         or web["auth_uri"] != "https://accounts.google.com/o/oauth2/auth"
     ):
         raise ValueError(
-            "Expected a dedicated Google client with only the lab callback"
+            "Expected the local clinic callback and optionally its exact private demo callback"
         )
     return {k: web[k] for k in ("client_id", "client_secret")}
 

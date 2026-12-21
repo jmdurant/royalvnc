@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Run once from the Mac for an approved renewable, read-only Directory client."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from access import pilot_login, refresh, renewable
+from pilot.workspace import DESK, MACHINE, manager_ssh
+
+
+def main():
+    web = pilot_login.client(DESK / "reader-web.json")
+    email = os.environ["DOD_LAB_EMAIL"]
+    command = manager_ssh() + ["lima-" + MACHINE]
+    reader = "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m access.renewable "
+    key = subprocess.check_output(
+        command + [reader + "preflight"],
+        input=email,
+        timeout=15,
+        text=True,
+    ).strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise ValueError("Missing assignment")
+    result, started = pilot_login.consent(web, renewable=True)
+    web["refresh_token"] = result.pop("refresh_token")
+    renewable.require_web(web)
+    print(
+        "Google returned a renewable grant. Checking the assigned employee.", flush=True
+    )
+    selected = pilot_login.select(result, started, email, key)
+    payload = {
+        "web": web,
+        "google_id": selected["google_id"],
+        "email": email,
+        "asset": key,
+    }
+    subprocess.run(
+        command + [reader + "enroll"],
+        input=json.dumps(payload).encode(),
+        check=True,
+        timeout=30,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except refresh.DirectoryError as error:
+        sys.exit(
+            f"Directory HTTP {error.status}. Check the Admin SDK API and reader permissions."
+        )
+    except pilot_login.Ineligible:
+        sys.exit(
+            "Directory declined the employee. Check primary email, active status and 2-Step Verification enrollment and enforcement."
+        )
+    except Exception as error:  # noqa: BLE001 - no OAuth response in diagnostics
+        sys.exit("Directory enrollment failed (" + type(error).__name__ + ").")
