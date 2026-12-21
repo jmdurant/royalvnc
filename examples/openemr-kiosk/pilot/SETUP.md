@@ -436,6 +436,29 @@ Run `python3 -B pilot/workspace.py certificates` before a pilot window. It check
 
 On the Mac the HTTPS supervisor writes a separate `certificates` object to `health.json` in the pilot application support directory. It runs the checks in the background once an hour, retries failures after two minutes and leaves the short-lived proxy refresh independent. Expect `pending` at startup. Investigate an error or stale timestamp. Monitor `renew_within_30_days` for each listener even when the service checks pass. Before replacing the controller leaf, plan a coordinated trust update for the edge and all enrolled peers, including stopped guests and other pilots that use that controller. Never replace a pin just to clear a warning.
 
+### Check the controller trust copies
+
+Before maintenance and after a cutover or rollback, run the [read-only check](controller_check.py) from the Mac checkout. It uses the commissioned profile and pinned SSH hosts. It never starts a VM or requests a Google sign-in.
+
+```sh
+python3 -B pilot/controller_check.py
+```
+
+- Exit 0 confirms the served controller pin, the four read-only Docker mounts and the three running peer paths. Read the expiry warning even when all copies agree.
+- Exit 3 means the manager and controller checks passed with the assigned VM asleep. To complete the inventory during a maintenance window, run `python3 -B pilot/workspace.py start`, repeat the check and run `python3 -B pilot/renew-peers check`. If the guest began asleep, return it to idle shutdown or use `python3 -B pilot/workspace.py stop` after confirming no active session.
+- Exit 1 means verification failed. Reconcile the profile, services, Docker mounts, guest agent and certificate chain before proceeding. Never copy a private key to troubleshoot a public pin.
+
+The NetBird controller uses a self-signed localhost server certificate. A new certificate changes the exact pin. Include all of the following in a maintenance and recovery plan.
+
+| Consumer | Required public trust |
+| --- | --- |
+| NetBird edge and management | Controller `private/tls.crt` mounted at `/tls.crt` and `/etc/netbird/tls.crt` respectively |
+| Private HTTPS edge | `~/dod-private-edge/private/controller.crt` mounted at `/run/controller.crt` |
+| Registered proxy | `private/retained-proxy/roots.crt` mounted at `/trust.crt` with the separate broker CA preserved |
+| Manager broker and frontend, assigned guest | `/root/nb/ca.crt` on each machine, used by each NetBird process |
+
+Inventory additional enrolled peers independently, including offline ones. Retain out-of-band console access to the manager and guest. Before a live change, rehearse the cutover and rollback with isolated keys. Drain launches, preserve the old matching key and certificate on the controller and retain the old public copies locally. Single-file Docker bind mounts can keep the old inode after a rename. Recreate affected mounts and reload the consumers, including long-running peer processes. Recheck the served chain, all copies, the peer pair and all workspace checks. If the cutover fails, restore the complete old set while still valid and verify again. The inventory checks the paths visible to the running processes. It cannot attest to cached trust in memory or renew the controller.
+
 ## Schedule advisory checks
 
 Use this on a commissioned single-desktop HTTPS manager. Keep the general [fleet controller](../maintenance/README.md) separate. Both use the same state directory. The pilot installer refuses a fleet configuration or a replacement job and never installs the replacement timer.

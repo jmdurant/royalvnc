@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 controller certificate inventory
+
+Ran the [controller check](pilot/SETUP.md#check-the-controller-trust-copies) with the assigned VM asleep, then after a controlled 18.5-second cold start to the tunnel, then again after stopping it. Exit codes were 3, 0 and 3. All four running containers could see the exact expected contents of their read-only trust mounts. The manager's broker and frontend and the running guest's NetBird process used the expected public pin path. The separate peer certificate check verified the live broker and launcher, their address bindings and the proxy's CA. All 19 workspace checks passed with the VM running.
+
+The private controller still needs a coordinated rotation before January 19, 2027 at 20:57:48 UTC. No certificates or enrollment records changed. Stale content, extra containers, a different profile, a different peer pin and incomplete guest-agent results were rejected in the local suite. All 239 tests passed.
+
 ## December 21 Mac restart baseline
 
 Verified the retained Lima disk, SSH configuration, agent Python interpreter, working directory, bookmark and both login plists on internal storage. Both agents had `RunAtLoad` and `KeepAlive` enabled. The manager's broker, Directory, peer certificate and advisory timers were enabled. The assigned guest and both offline test clones were stopped.
