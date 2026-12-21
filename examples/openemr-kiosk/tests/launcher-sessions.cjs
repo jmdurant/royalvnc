@@ -40,8 +40,8 @@ async function test(browser, name, options, title, message) {
         switch (route) {
             case '/workspace/wake': return reply(204);
             case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
-            case '/workspace/approved':
-            case '/workspace/bind': return reply(204);
+            case '/workspace/approved': return reply(204);
+            case '/workspace/bind': return reply(options.bind || 204);
             case '/open/begin': return reply(200, {session:'local', token:'example',
                 remaining:options.seconds || 600, handoff:!options.direct});
             case '/workspace/access':
@@ -51,7 +51,7 @@ async function test(browser, name, options, title, message) {
                 }
                 if (options.offline) return req.abort();
                 return reply(options.access || 204);
-            case '/open/status': return reply(options.status || 200, {remaining:600});
+            case '/open/status': return reply(options.status || 200, {remaining:600, handoff:options.handoff});
             case '/open/end': return reply(options.end);
             default: errors.push(route); return req.abort();
         }
@@ -62,10 +62,21 @@ async function test(browser, name, options, title, message) {
             assert.equal(requests.length, 0);
             await page.click('#begin');
         }
-        await page.waitForSelector('iframe', {visible:true});
+        if (!options.bind) await page.waitForSelector('iframe', {visible:true});
         assert.equal(page.url(), origin + entry);
+        if (options.handoff) {
+            await page.waitForSelector('#login', {visible:true});
+            assert.match(await page.$eval('#login', el => el.textContent), /Opening OpenEMR/);
+        }
+        if (options.handoff === 'delivered') {
+            await page.waitForSelector('#login', {hidden:true});
+            const marks = await page.evaluate(() => performance.getEntriesByType('mark').map(m => m.name));
+            assert.deepEqual(marks.filter(n => n.startsWith('workspace-')),
+                ['workspace-open', 'workspace-bound', 'workspace-grant-observed']);
+            assert.equal(requests.some(([r]) => r === '/open/end'), false);
+        }
         if (options.late && !pending) await page.waitForRequest(req => req.url().endsWith('/workspace/access'));
-        if (options.end) await page.click('#end');
+        if (options.end && !options.bind && options.handoff !== 'failed') await page.click('#end');
         await page.waitForSelector('#privacy', {visible:true, timeout:40000});
         if (options.late) {
             const done = page.waitForResponse(res => res.url().endsWith('/workspace/access'));
@@ -92,6 +103,11 @@ async function test(browser, name, options, title, message) {
             assert.ok(!requests.some(([r]) => r === '/open/status'));
         }
         if (options.end) assert.deepEqual(requests.at(-1), ['/open/end', 'local']);
+        if (options.bind || options.handoff === 'failed') {
+            assert.equal(requests.filter(([r]) => r === '/open/end').length, 1);
+            assert.equal(await page.$eval('#begin', el => el.hidden), false);
+            assert.equal(requests.filter(([r]) => r === '/workspace/signin').length, 0);
+        }
         if (process.env.LAUNCHER_SCREENSHOTS) {
             await page.screenshot({path:path.join(process.env.LAUNCHER_SCREENSHOTS, name + '.png')});
         }
@@ -114,6 +130,10 @@ async function test(browser, name, options, title, message) {
     try {
         const ended = 'Your session has ended', lost = 'Connection interrupted';
         const cases = [
+            ['bind-refused', {bind:403, end:204}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
+            ['handoff-failed', {handoff:'failed', end:204, phone:true, reopen:true}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
+            ['handoff-unconfirmed', {handoff:'failed', end:503}, 'Desktop disconnected', /couldn’t confirm/],
+            ['delivered', {handoff:'delivered', end:204}, 'Your desktop is closed', /Thanks/],
             ['goodbye', {end:204, reopen:true}, 'Your desktop is closed', /Thanks/],
             ['unconfirmed', {end:503}, 'Desktop disconnected', /couldn’t confirm/],
             ['timeout', {seconds:2}, 'Your session timed out', /time limit/],

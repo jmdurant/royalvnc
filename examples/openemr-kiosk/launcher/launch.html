@@ -23,7 +23,6 @@ time { font-variant-numeric:tabular-nums; margin:0 .6rem }
 time.soon { color:#ffdb87; font-weight:bold }
 @media (max-width:480px) { nav { font-size:14px; padding:.4rem } nav span { display:none } }
 #login { padding:.65rem 1rem; text-align:center; background:#e7f6f1; color:#124a42 }
-#login.failed { background:#fff1d6; color:#6c3600 }
 iframe { border:0; width:100%; flex:1; background:#102f3e }
 [hidden] { display:none }
 </style>
@@ -44,7 +43,7 @@ iframe { border:0; width:100%; flex:1; background:#102f3e }
 <div id="login" role="status" hidden></div>
 <script>
 const get = selector => document.querySelector(selector);
-let session, timer, deadline, leaseDeadline, token, lastRelease, ping = 0;
+let session, timer, deadline, leaseDeadline, token, lastRelease, signInStarted, ping = 0;
 const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
 const request = async (action, prefix='/open', signal) => {
     let response;
@@ -94,6 +93,7 @@ async function prepare() {
 }
 function reset(message, title, action = 'Open desktop') {
     clearInterval(timer);
+    signInStarted = null;
     session = token = lastRelease = null;
     get('iframe')?.remove();
     get('#media').onclick = null;
@@ -103,6 +103,7 @@ function reset(message, title, action = 'Open desktop') {
     get('#brand').hidden = get('#privacy').hidden = !title;
     get('h1').textContent = title || 'OpenEMR workspace';
     get('#notice').textContent = message;
+    get('#begin').hidden = false;
     get('#begin').textContent = action;
     get('#begin').disabled = false;
     if (title) get('h1').focus();
@@ -117,11 +118,17 @@ function disconnected() {
 }
 function loginStatus(state) {
     const banner = get('#login');
-    banner.hidden = !state || state === 'delivered';
-    banner.classList.toggle('failed', state === 'failed');
-    banner.textContent = state === 'failed'
-        ? 'OpenEMR sign-in did not finish. Choose End session, then open the desktop again.'
-        : 'Desktop connected. Waiting for the OpenEMR app to sign in…';
+    if (state === 'delivered' && signInStarted != null) {
+        performance.mark('workspace-grant-observed');
+        signInStarted = null;
+    }
+    if (state === 'waiting' && signInStarted == null) signInStarted = performance.now();
+    banner.hidden = signInStarted == null;
+    if (!banner.hidden) {
+        const elapsed = Math.floor((performance.now() - signInStarted) / 1000);
+        banner.textContent = elapsed < 10 ? 'Opening OpenEMR on your desktop…'
+            : 'Waiting for OpenEMR to finish signing you in… ' + elapsed + 's elapsed. Keep this tab open.';
+    }
 }
 function display(media) {
     // Recreate the document so pending permissions and live tracks are
@@ -189,6 +196,7 @@ async function check(view) {
         const status = await response.json();
         if (!view.isConnected) return;
         updateDeadline(status.remaining);
+        if (signInStarted != null && status.handoff === 'failed') return closeDesktop(true);
         loginStatus(status.handoff);
         if (status.lastRelease && status.lastRelease !== lastRelease) {
             lastRelease = status.lastRelease;
@@ -205,6 +213,7 @@ async function check(view) {
 }
 get('#begin').onclick = async () => {
     if (session) return;
+    performance.mark('workspace-open');
     reset('Opening your desktop…');
     get('#begin').disabled = true;
     try {
@@ -225,7 +234,8 @@ get('#begin').onclick = async () => {
         const grant = await response.json();
         session = grant.session;
         if (grant.handoff && !grant.resumed) {
-            if (!workspace || (await request('bind', '/workspace')).status !== 204) throw Error();
+            if (!workspace || (await request('bind', '/workspace', AbortSignal.timeout(10000))).status !== 204) throw Error();
+            performance.mark('workspace-bound');
         }
         token = grant.token;
         lastRelease = grant.lastRelease;
@@ -237,6 +247,7 @@ get('#begin').onclick = async () => {
         loginStatus(grant.handoff ? 'waiting' : null);
         display(!grant.resumed);
     } catch (error) {
+        if (session) return closeDesktop(true);
         reset(error.name === 'NotAllowedError'
             ? 'We couldn’t verify your access. Reopen your workspace bookmark to check your sign-in. If this continues, contact your administrator.'
             : error.name === 'Occupied'
@@ -250,29 +261,43 @@ get('#begin').onclick = async () => {
             : 'Unable to open the desktop. Refresh to check your sign-in.');
     }
 };
-get('#end').onclick = async () => {
+get('#end').onclick = () => closeDesktop(false);
+async function closeDesktop(signInFailed) {
+    if (!session || get('#end').disabled) return;
     const previous = session;
     get('iframe')?.remove();
     clearInterval(timer);
     get('#login').hidden = true;
+    if (signInFailed) {
+        get('main').hidden = false;
+        get('h1').textContent = 'Closing the desktop';
+        get('#notice').textContent = 'OpenEMR couldn’t finish signing you in.';
+        get('#begin').hidden = true;
+    }
     get('#end').textContent = 'Ending session…';
     get('#media').disabled = true;
     get('#end').disabled = true;
     try {
         const response = await request('end', '/open', AbortSignal.timeout(15000));
         if (previous !== session) return;
+        if (signInFailed && [204, 410].includes(response.status)) {
+            return reset('The desktop is closed. Try signing in again with your assigned Google account. If this keeps happening, contact your administrator.',
+                'OpenEMR sign-in didn’t finish', 'Try again');
+        }
         if (response.status === 410) return ended();
         if (response.status !== 204) throw Error();
         reset('Thanks for using OpenEMR. You can close this tab.', 'Your desktop is closed');
     } catch {
-        if (session === previous) reset('We couldn’t confirm that the desktop closed. Wait 30 seconds, then check your workspace again.',
+        if (session === previous) reset((signInFailed ? 'OpenEMR sign-in didn’t finish. ' : '') +
+            'We couldn’t confirm that the desktop closed. Wait 30 seconds, then check your workspace again.',
             'Desktop disconnected', 'Try reconnecting');
     } finally {
+        get('#begin').hidden = false;
         get('#end').textContent = 'End session';
         get('#end').disabled = false;
         get('#media').disabled = false;
     }
-};
+}
 window.addEventListener('pagehide', () => reset('Open the desktop to reconnect.'));
 if (workspace && location.hash === '#approved') {
     history.replaceState(null, '', location.pathname);

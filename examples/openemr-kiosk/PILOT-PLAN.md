@@ -45,6 +45,7 @@ The first command only verifies. The second verifies again and runs the **saved*
 | Test | Expected page | Verify independently |
 | --- | --- | --- |
 | Choose **End session** and receive 204 | **Your desktop is closed** | No viewer or renewed session. Kiosk, profile, camera and microphone stop. |
+| The desktop opens but OpenEMR reports a failed handoff | **OpenEMR sign-in didn’t finish** | The viewer closes, the assigned session ends and **Try again** starts a new attempt only on request. If closure cannot be confirmed, expect **Desktop disconnected**. |
 | Stop the Directory reader until access returns 403 | **Your session has ended** | Guest also denies access and stops. Reopening requires fresh approval. |
 | Reach the configured runtime limit | **Your session timed out** | Check the systemd result. A guest reporting 410 first gets the general session-ended page. |
 | Interrupt the stream, block a request or return 503 | **Connection interrupted** | No automatic restart. Verify the independent guest monitor enforces expiry without renewals. |

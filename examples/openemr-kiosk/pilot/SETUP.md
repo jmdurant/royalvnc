@@ -231,6 +231,19 @@ For a running agent use `launchctl kickstart -k "gui/$(id -u)/$name"` after upda
 
 The `clinic_service` check follows the private TLS connection through Caddy to the Mac service and compares deployment fingerprints. The employee route admits only the module's authorization, callback, confirmation and stock consent paths. The token, synthetic read and service probes require a connection from and to the controller's loopback address. The broker must enable `DOD_CLINIC_RECEIPTS=1` under its private systemd runtime directory. It writes a one-use hash of each sign-in request. The clinic checks the exact request against the broker over SSH and rechecks the live Directory decision for this assignment. During migration, a loopback assignment or missing clinical binding still denies sign-in. Only a full browser exercise proves the account, PKCE, consent, desktop and application work together.
 
+### Update the launcher
+
+With the private [peer timer](#renew-private-peer-certificates) installed, start the retained VM and allow 310 seconds after the last sign-in or broker restart. Confirm no employee is connected. From the kiosk checkout run the following.
+
+```sh
+python3 -B pilot/deploy-launcher
+python3 -B pilot/workspace.py check
+```
+
+The installer uses the assigned guest and existing maintenance locks. It compares both pages with the checkout and restarts each changed service. Keep the per-host `/root/dod-launcher-*/launch.html` backups. If only the guest updated, verify both hosts and retry from the same checkout while idle. Verify both checksums against `shasum -a 256 launcher/launch.html` before reopening the bookmark.
+
+An explicit handoff failure or refused desktop binding removes the viewer and requests termination of that invocation. Check that **Try again** becomes available and no sign-in is submitted without a click. A slow handoff should continue to show progress. The launcher keeps local browser timing marks named `workspace-open`, `workspace-bound` and `workspace-grant-observed`. They contain no identity or credentials. The last mark is the first poll reporting delivery. Record dashboard usability separately.
+
 ### Check session cleanup
 
 The retained clinic is for one synthetic clinician and one dedicated confidential client. Keep the client exclusive to that assignment. Cleanup revokes the entire user/client pair using stock OpenEMR. Never share this registration with another desktop, a mobile app or an ordinary provider login. The implementation does not support multiple simultaneous grants for one pair.
