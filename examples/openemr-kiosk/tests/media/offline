@@ -18,4 +18,4 @@ sudo ip link set labcaller up
 # The other end has no IPv4 address or uplink. Chromium still needs a
 # default interface to gather usable local candidates on this image.
 sudo ip route add default via 192.0.2.2 dev labviewer
-./check "$@"
+DOD_OFFLINE_PROBE=1 ./check "$@"

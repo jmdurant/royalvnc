@@ -1,5 +1,21 @@
 # OpenEMR workspace test record
 
+## December 21 clipboard, file transfer and release timing
+
+Ran the [offline checks](tests/media/README.md#offline-proxmox-lab) on the same no-NIC clone after a clean boot. Three runs accepted an ordinary key through Selkies. Ctrl+V pasted only the guest marker. Ctrl+C changed only the guest clipboard. Each viewer frame received the generated filename in a drop event. The guest input and home stayed clear of the file. In the latter two runs a separate test download succeeded on each side and the viewer received only its own file. These checks exercise Chromium keyboard shortcuts, drag and drop and an ordinary in-app download on two X displays. They do not cover native pickers, mobile clients, uploads to other sites or other exfiltration paths.
+
+| Run | Signal (s) | Signal to status (ms) | Camera ended (s) | Microphone ended (s) | Screen only (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Controls, no download | 2.19 | unmeasured | 2.45 | 6.00 | 6.00 |
+| Controls with download, motion | 1.90 | unmeasured | 2.66 | 3.46 | 3.45 |
+| Controls with download, colors | 2.17 | 1085 | 2.68 | 3.48 | 3.46 |
+| Hang up 2502 ms after a poll | 2.15 | 3339 | 2.91 | 5.73 | 5.72 |
+| Hang up 1002 ms after a poll | 1.86 | 1131 | 2.37 | 3.15 | 3.14 |
+
+The last two runs varied hang-up timing without clipboard or file actions. Missing one four-second viewer check accounts for most of the difference. The actual capture monitor signaled in about two seconds. In all five samples the guest tracks ended at hang-up, the replacement viewer denied further capture, the kiosk stayed alive and the local media fixture reported zero transform errors. Browser track lifetime does not show what a physical mic records or sends after a real appointment. These runs use synthetic devices and an immediate local status reply. No live polling settings changed.
+
+Verified source hashes, cleanup and loopback-only state. Stopped the offline VM and retained a second snapshot `isolatedcontrols` alongside `isolatedmedia`. Neither snapshot is a deployable image.
+
 ## December 21 managed viewer and offline media
 
 Repaired a stale instrumentation rule that no longer matched the launcher's graphics options. The [offline test](tests/media/README.md#offline-proxmox-lab) ran on a new unassigned linked clone of the stopped template with no NIC, 2 vCPUs, 2 GiB RAM, Chromium 156.0.8078.159, Brotli 1.1.0-2+deb13u1 and Selkies 2.3.1. The employee desktop stayed off. Verified the pinned Flutter repository's browser harness and lib-jitsi-meet source. Used generated inputs, VP8 and Opus, the actual Jitsi transforms and a temporary shared key. The local page substitutes begin and status responses, while the launcher, capture monitor, Selkies transport and Chrome permissions are real. This excludes physical devices, network latency, acoustic echo, appointment signaling, key distribution and JVB.

@@ -119,11 +119,17 @@ def open_managed_page(remote, token):
         + json.dumps(token)
         + """};
         window.release = null;
+        window.observedAt = null;
+        window.returnedAfter = null;
         window.polls = 0;
         window.fetch = async path => {
             if (path === '/open/begin') return Response.json(grant);
             if (path === '/open/status') {
                 polls++;
+                window.lastPoll = performance.now();
+                if (window.observedAt !== null && window.returnedAfter === null) {
+                    window.returnedAfter = Math.round(performance.now()-window.observedAt);
+                }
                 return Response.json({remaining:600,lastRelease:window.release});
             }
             throw Error('Unexpected test request');
@@ -192,7 +198,26 @@ def main():
     parser.add_argument(
         "--managed", action="store_true", help="Exercise launcher release after hang-up"
     )
+    parser.add_argument(
+        "--controls",
+        action="store_true",
+        help="Check clipboard boundaries in isolated Xvfb",
+    )
+    parser.add_argument(
+        "--offset-ms",
+        type=int,
+        help="Hang up this many ms after the next managed viewer poll (0 to 3500)",
+    )
     args = parser.parse_args()
+    require(
+        args.offset_ms is None or (args.managed and 0 <= args.offset_ms <= 3500),
+        "Expected a managed viewer and an offset from 0 to 3500 ms",
+    )
+    require(
+        not args.controls
+        or (args.managed and os.environ.get("DOD_OFFLINE_PROBE") == "1"),
+        "Controls require the offline managed harness",
+    )
     require(
         not (args.managed and args.stop_kiosk), "Managed probe keeps the kiosk running"
     )
@@ -294,6 +319,10 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                 remote.eval("typeof window.states==='function' && !states().length"),
                 "Viewer was unavailable or captured before demand",
             )
+            if args.controls:
+                from controls import controls
+
+                controls(guest, remote, home)
             print("opening", guest.eval("openDevices()"))
             time.sleep(3)
             require(
@@ -356,6 +385,18 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                     not quiet() and remote.eval("polls>0"),
                     "Premature release or no viewer checks",
                 )
+            offset = None
+            if args.offset_ms is not None:
+                before = remote.eval("polls")
+                wait(lambda: remote.eval("polls") > before)
+                elapsed = remote.eval("performance.now()-lastPoll")
+                time.sleep(max(0, (args.offset_ms - elapsed) / 1000))
+                offset = remote.eval("Math.round(performance.now()-lastPoll)")
+                require(
+                    remote.eval("polls") == before + 1 and abs(offset - args.offset_ms) <= 150,
+                    "Missed the requested hang-up offset",
+                )
+                require(not quiet(), "Premature release while waiting for offset")
             started = time.monotonic()
             if args.stop_kiosk:
                 command("sudo", "systemctl", "stop", "dod-kiosk")
@@ -372,7 +413,7 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                 if args.managed:
                     if signal_at is None and quiet():
                         signal_at = round(time.monotonic() - started, 2)
-                        remote.eval("window.release='observed'")
+                        remote.eval("window.observedAt=performance.now();window.release='observed'")
                     if screen_at is None and remote.eval(
                         """document.querySelector('iframe')?.dataset.media==='false'"""
                     ):
@@ -412,6 +453,10 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                     };
                 })()""")
                 verify_screen(screen)
+                # The monitor only signals the guest. The viewer learns of a
+                # hang-up on its next successful status check.
+                poll_ms = remote.eval("window.returnedAfter")
+                require(isinstance(poll_ms, int) and poll_ms >= 0, "Missing release poll")
                 require(
                     guest.eval("document.title==='Media probe'"),
                     "Kiosk exited after hang-up",
@@ -425,6 +470,7 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                     {
                         "last": last,
                         "motion": args.motion,
+                        "controls": args.controls,
                         "resources": stats,
                         "red": reds,
                         "green": greens,
@@ -434,6 +480,8 @@ window.states=()=>seen.map(t=>typeof t==='string'?t:[t.kind,t.readyState]);""",
                         "release_seconds": release,
                         "managed": args.managed,
                         "signal_seconds": signal_at,
+                        "hangup_offset_ms": offset,
+                        "release_poll_ms": poll_ms if args.managed else None,
                         "screen_only_seconds": screen_at,
                         "denied_requests": screen["states"].count("NotAllowedError")
                         if args.managed
