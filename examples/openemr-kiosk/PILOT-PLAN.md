@@ -1,6 +1,6 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Next milestone** — finish the [retained Desk 02 route](pilot/SETUP.md#employee-route-acceptance) through the private gateway to the synthetic clinic. Preserve the manager and clone. Repeat the [Desk 01 checks](TESTING.md#assigned-desktop-with-a-recurring-directory-check) for sign-in, dashboard and audit, then prove each employee is denied at the other desktop. Measure cold and warm startup separately.
+**Next milestone** — complete a fresh Google two-step sign-in through the [retained HTTPS route](pilot/SETUP.md#employee-route-acceptance) to the synthetic clinic. The bookmark wakes the VM and reaches our OpenEMR module. A reused Chrome session without an MFA confirmation was correctly denied. Repeat the [earlier dashboard and audit checks](TESTING.md#assigned-desktop-with-a-recurring-directory-check), then verify macOS restart and each session ending. Measure cold and warm startup separately. Keep the current manager and clone.
 
 On December 21 the [cold boot and successful login](TESTING.md#assigned-desktop-with-a-recurring-directory-check) were separate runs. The cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. Adding those times would give a misleading estimate. The successful path included an explicit Google account confirmation and OpenEMR consent.
 

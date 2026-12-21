@@ -56,6 +56,15 @@ class LauncherTests(unittest.TestCase):
             self.app.application, LOCAL, "/status", HTTP_X_DOD_SESSION=session, **kwargs
         )
 
+    def test_embedded_proxy_only_checks_transport_source(self):
+        with patch.object(self.app,"EMBEDDED",True), patch.object(self.app,"ACCESS") as access:
+            access.check.return_value=False
+            response=request(self.app.application,LOCAL,"/",REQUEST_METHOD="GET",HTTP_X_FORWARDED_FOR="100.74.1.1")
+            self.assertEqual(response[0],403)
+            access.check.assert_called_once_with(LOCAL.proxy)
+            access.check.return_value=True
+            self.assertEqual(request(self.app.application,LOCAL,"/",REQUEST_METHOD="GET")[0],200)
+
     def test_only_current_authenticated_status_extends_the_lease(self):
         self.clock.return_value = 122
         self.assertEqual(self.status("old")[0], 410)

@@ -1,5 +1,6 @@
 """Retained empty OpenEMR clinic. Socket-only MariaDB and a private SSH upstream."""
 
+import base64
 import errno
 import fcntl
 import hashlib
@@ -47,6 +48,15 @@ PRIVILEGED = API + "fhir/LicenseVerification/access"
 GUEST = "http://127.0.0.1:8765"
 FORM = "application/x-www-form-urlencoded"
 GOOGLE = "https://accounts.google.com/o/oauth2/"
+MODULE_MFA_DENIAL = (
+    b"Recent Google multi-factor sign-in is required. "
+    b"Sign in to Google again, then restart from your assigned desktop."
+)
+MFA_RETRY = (
+    b"Google could not confirm a recent two-step sign-in. "
+    b"Open your workspace bookmark in a new private browser session. "
+    b"Sign in with your assigned Google account and complete two-step verification."
+)
 
 
 def require(ok):
@@ -369,6 +379,7 @@ class Clinic:
             "cookie": secrets.token_urlsafe(32),
             "cookies": cookies,
             "state": args["state"],
+            "challenge": args["code_challenge"],
             "expires": time.monotonic() + 180,
             "step": RETURN,
         }
@@ -424,6 +435,16 @@ class Clinic:
             path, query=query, body=body, cookies=s["cookies"]
         )
         require(time.monotonic() < s["expires"])
+        # Keep only this known, non-identifying module outcome. Never relay
+        # arbitrary CGI error bodies or keep a denied flow available for replay.
+        if (
+            path in (RETURN, CONSENT, SUBMIT)
+            and status == 403
+            and not url
+            and content == MODULE_MFA_DENIAL
+        ):
+            self.session = None
+            return 403, "", MFA_RETRY
         if path == CONFIRM:
             self.google(status, url, silent=False)
             s["step"] = RETURN
@@ -450,6 +471,7 @@ class Clinic:
             self.session = {
                 "step": TOKEN,
                 "code": fields["code"],
+                "challenge": s["challenge"],
                 "expires": time.monotonic() + 60,
             }
         return 303, url, b""
@@ -466,7 +488,15 @@ class Clinic:
             and fields["grant_type"] == "authorization_code"
             and secrets.compare_digest(fields["client_secret"], self.fixture["secret"])
             and secrets.compare_digest(fields["code"], s["code"])
-            and re.fullmatch("[A-Za-z0-9_-]{43}", fields["code_verifier"])
+            and re.fullmatch("[A-Za-z0-9._~-]{43,128}", fields["code_verifier"])
+            and secrets.compare_digest(
+                base64.urlsafe_b64encode(
+                    hashlib.sha256(fields["code_verifier"].encode("ascii")).digest()
+                )
+                .decode("ascii")
+                .rstrip("="),
+                s["challenge"],
+            )
         )
         self.session = None
         status, location, result = self.cgi(TOKEN, body=body)
@@ -525,7 +555,9 @@ class Handler(BaseHTTPRequestHandler):
     ):
         self.send_response(status)
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        # Chrome sends Origin: null for form POSTs under no-referrer.
+        # Keep the origin check strict. Never forward a referrer to Google.
+        self.send_header("Referrer-Policy", "same-origin" if html else "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         if api:
@@ -563,11 +595,37 @@ class Handler(BaseHTTPRequestHandler):
     def dispatch(self):
         try:
             self.route()
-        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+            subprocess.SubprocessError,
+        ) as error:
+            if HERE == BASE and (
+                self.path in (SUBMIT, CONFIRM, TOKEN)
+                or self.path.startswith(RETURN + "?")
+            ):
+                # No query, payload, identity, cookies or exception text.
+                (BASE / "clinic-refusal.json").write_text(
+                    json.dumps(
+                        {
+                            "time": int(time.time()),
+                            "stage": self.path.split("?")[0].split("/")[-1],
+                            "type": type(error).__name__,
+                            "origin_matches": self.headers.get("Origin")
+                            == self.server.clinic.cfg.origin("clinic"),
+                            "same_origin": self.headers.get("Sec-Fetch-Site")
+                            == "same-origin",
+                            "has_cookie": COOKIE + "="
+                            in self.headers.get("Cookie", ""),
+                        }
+                    )
+                )
             self.reply(
                 403,
                 b"Sign-in unavailable. Please reopen your workspace."
-                if self.command == "GET"
+                if self.command == "GET" or self.path in (CONFIRM, SUBMIT)
                 else b"",
             )
 
@@ -652,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
             status,
             data,
             location=location,
-            cookie="" if path == SUBMIT else None,
+            cookie="" if path == SUBMIT or status == 403 else None,
             html=status == 200,
         )
 

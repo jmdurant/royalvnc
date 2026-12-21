@@ -6,12 +6,14 @@ import secrets
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import urlencode
 
+from broker.handoff import challenge
 from pilot import clinic, deployment
 
 
@@ -47,7 +49,9 @@ class ClinicTest(unittest.TestCase):
             "code_challenge_method": "S256",
         }
 
-    def request(self, path, *, route="browser", method="GET", domain=None, **headers):
+    def request(
+        self, path, *, route="browser", method="GET", domain=None, body=None, **headers
+    ):
         thread = threading.Thread(target=self.server.handle_request, daemon=True)
         thread.start()
         conn = http.client.HTTPConnection("localhost")
@@ -57,6 +61,7 @@ class ClinicTest(unittest.TestCase):
         conn.request(
             method,
             path,
+            body=body,
             headers={
                 "Host": domain or self.cfg.authority("clinic"),
                 "X-DOD-Authority": self.cfg.authority("clinic"),
@@ -65,10 +70,58 @@ class ClinicTest(unittest.TestCase):
             },
         )
         response = conn.getresponse()
-        response.read()
+        self.headers = response.headers
+        self.body = response.read()
         conn.close()
         thread.join(timeout=4)
         return response.status
+
+    def test_mfa_refusal_explains_retry_and_consumes_session(self):
+        self.app.advance.side_effect = lambda *args: clinic.Clinic.advance(
+            self.app, *args
+        )
+        path = clinic.RETURN + "?code=must-not-leak&state=must-not-leak"
+        headers = {"Cookie": clinic.COOKIE + "=session"}
+        for content in (clinic.MODULE_MFA_DENIAL, b"must-not-leak error"):
+            self.app.session = {
+                "cookie": "session",
+                "cookies": {},
+                "step": clinic.RETURN,
+                "expires": time.monotonic() + 30,
+            }
+            self.app.cgi.return_value = (403, "", content)
+            self.assertEqual(self.request(path, **headers), 403)
+            self.assertNotIn(b"must-not-leak", self.body)
+            if content == clinic.MODULE_MFA_DENIAL:
+                self.assertEqual(self.body, clinic.MFA_RETRY)
+                self.assertIsNone(self.app.session)
+                self.assertIn("Max-Age=0", self.headers["Set-Cookie"])
+            else:
+                self.assertNotIn(b"two-step", self.body)
+            self.assertEqual(self.request(path, **headers), 403)
+            self.assertNotIn(b"two-step", self.body)
+
+    def test_form_can_send_its_origin_but_rejects_null_origin(self):
+        self.app.session = {"cookie": "session"}
+        self.app.advance.return_value = (200, "", b"form")
+        headers = {"Cookie": clinic.COOKIE + "=session"}
+        self.assertEqual(self.request(clinic.CONSENT, **headers), 200)
+        self.assertEqual(self.headers["Referrer-Policy"], "same-origin")
+        self.app.advance.return_value = (303, clinic.GOOGLE + "auth", b"")
+        headers.update({"Content-Type": clinic.FORM, "Sec-Fetch-Site": "same-origin"})
+        for origin, expected in (("null", 403), (self.cfg.origin("clinic"), 303)):
+            self.assertEqual(
+                self.request(
+                    clinic.CONFIRM,
+                    method="POST",
+                    Origin=origin,
+                    body=b"csrf_token_form=test",
+                    **headers,
+                ),
+                expected,
+            )
+        self.assertEqual(self.headers["Referrer-Policy"], "no-referrer")
+        self.assertEqual(self.app.advance.call_count, 2)
 
     def test_wrong_host_route_and_parameter_confusion(self):
         url = clinic.START + "?" + urlencode(self.args)
@@ -115,6 +168,46 @@ class ClinicTest(unittest.TestCase):
             403,
         )
         self.app.read.assert_not_called()
+
+    def test_broker_verifier_matches_original_challenge_once(self):
+        app = self.app
+        app.fixture = {"secret": "fixture"}
+        verifier = secrets.token_urlsafe(48)
+        self.assertEqual(len(verifier), 64)
+        self.args["code_challenge"] = challenge(verifier)
+        app.cgi.return_value = (303, "google", b"")
+        clinic.Clinic.authorize(app, self.args)
+        app.session["step"] = clinic.SUBMIT
+        app.cgi.return_value = (
+            303,
+            self.cfg.callback() + "#code=single&state=" + self.args["state"],
+            b"",
+        )
+        clinic.Clinic.advance(app, clinic.SUBMIT, "", b"csrf_token_form=test&proceed=1")
+
+        def request(value):
+            return urlencode(
+                {
+                    "client_id": self.cfg.provider_client,
+                    "client_secret": "fixture",
+                    "redirect_uri": self.cfg.callback(),
+                    "grant_type": "authorization_code",
+                    "code": "single",
+                    "code_verifier": value,
+                }
+            ).encode()
+
+        app.cgi.reset_mock()
+        for bad in (verifier[:-1], "a" * 64, "x" * 129, "a+" * 32):
+            with self.assertRaises(ValueError):
+                clinic.Clinic.redeem(app, request(bad))
+        app.cgi.assert_not_called()
+        response = b'{"token_type":"Bearer","access_token":"example","expires_in":3600}'
+        app.cgi.return_value = (200, "", response)
+        self.assertEqual(clinic.Clinic.redeem(app, request(verifier)), response)
+        with self.assertRaises(ValueError):
+            clinic.Clinic.redeem(app, request(verifier))
+        app.cgi.assert_called_once_with(clinic.TOKEN, body=request(verifier))
 
     def test_only_the_clinic_google_client(self):
         path = self.directory / "web"

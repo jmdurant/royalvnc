@@ -17,6 +17,7 @@ services:
       - ./private/data:/data
       - ./private/controller.crt:/run/controller.crt:ro
       - ./private/links:/run/links:ro
+      - ./private/routes:/run/routes:ro
       - ${DOD_DNS_FILE:?DNS credential file required}:/run/secrets/dns:ro
     tmpfs:
       - /tmp:mode=1777,nosuid,nodev,noexec

@@ -67,7 +67,20 @@ class AccessCheck:
             connection.close()
 
     def __call__(self):
+        return self.check()
+
+    def check(self, source=None):
         headers = {"X-DOD-Asset": self.key}
+        if source is not None:
+            if not self.provider:
+                return False
+            try:
+                address = ipaddress.IPv4Address(source)
+            except (ValueError, TypeError):
+                return False
+            if address not in ipaddress.IPv4Network("100.64.0.0/10") or str(address) != source:
+                return False
+            headers["X-DOD-Proxy-Check"] = source
         if self.provider:
             headers["X-DOD-Server"], headers["X-DOD-Client"] = self.provider
         connection = http.client.HTTPSConnection(
@@ -78,6 +91,8 @@ class AccessCheck:
             response = connection.getresponse()
             if response.status != 204:
                 return False
+            if source is not None:
+                return response.getheader("X-DOD-Proxy-Checked") == "1"
             # An older broker might ignore these headers. Require confirmation.
             return not self.provider or response.getheader("X-DOD-Signin") == "1"
         except (OSError, http.client.HTTPException):

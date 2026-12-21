@@ -2,7 +2,9 @@
 
 import argparse
 import fcntl
+import grp
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -19,6 +21,59 @@ from proxmox.provision import PVE
 
 CONFIG = Path("/etc/dod-workspace")
 RUNTIME = Path("/run/dod-workspace")
+
+
+def publish_proxy(cfg, report):
+    from access import policy
+
+    (desk,) = directory(CONFIG / "assignments", None).values()
+    cfg.require_desk(desk)
+    if cfg.assignment != "https" or desk.node != os.uname().nodename:
+        raise ValueError("Wrong manager")
+    key = asset(desk)
+    path = policy.PROXY
+    path.parent.mkdir(mode=0o755, exist_ok=True)
+    if (
+        path.parent.is_symlink()
+        or path.parent.stat().st_uid
+        or path.parent.stat().st_mode & 0o022
+    ):
+        raise ValueError("Untrusted proxy state")
+    try:
+        if report.get("profile") != cfg.fingerprint():
+            raise ValueError("Different controller")
+        address = str(ipaddress.IPv4Address(report["ip"]))
+        if address in (desk.peer, desk.proxy) or ipaddress.ip_address(
+            address
+        ) not in ipaddress.ip_network("100.64.0.0/10"):
+            raise ValueError("Unexpected embedded address")
+        accepted = subprocess.check_output(
+            ["iptables-save", "-t", "filter"], timeout=4, text=True
+        ).splitlines()
+        rule = (
+            f"-A NETBIRD-ACL-INPUT -s {address}/32 -p tcp -m tcp --dport 8445 -j ACCEPT"
+        )
+        if rule not in accepted:
+            raise ValueError("Broker has no matching NetBird route")
+        tmp = path.with_suffix(".next")
+        tmp.write_text(json.dumps({"checked": policy.now(), "assets": {key: address}}))
+        os.chown(tmp, 0, grp.getgrnam("dod-workspace").gr_gid)
+        tmp.chmod(0o640)
+        tmp.replace(path)
+        if policy.proxy_source(key) != address:
+            raise ValueError("Failed to publish source")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        path.unlink(missing_ok=True)
+        raise
+
+
+def handoff(cfg):
+    path = (
+        CONFIG / "clinic.json"
+        if cfg.assignment == "https"
+        else Path("/run/dod-pilot/handoff.json")
+    )
+    return json.loads(path.read_bytes())
 
 
 def claim(key, digest, now):
@@ -57,7 +112,7 @@ def clinician(cfg, request):
     ):
         raise ValueError("Clinic unavailable")
     if request.get("action") != "preflight":
-        binding = json.loads(Path("/run/dod-pilot/handoff.json").read_bytes())
+        binding = handoff(cfg)
         row = binding["bindings"][key]
         if (
             cfg.assignment != "https"
@@ -110,23 +165,28 @@ def shutdown(provider, desk):
         return
     if state != "running":
         raise RuntimeError("Unexpected power state")
-    result = json.loads(
-        subprocess.check_output(
-            [
-                "qm",
-                "guest",
-                "exec",
-                str(desk.vmid),
-                "--",
-                "/usr/bin/python3",
-                "-B",
-                "-c",
-                STOP,
-            ],
-            timeout=20,
+    try:
+        result = json.loads(
+            subprocess.check_output(
+                [
+                    "qm",
+                    "guest",
+                    "exec",
+                    str(desk.vmid),
+                    "--",
+                    "/usr/bin/python3",
+                    "-B",
+                    "-c",
+                    STOP,
+                ],
+                timeout=20,
+            )
         )
-    )
-    if result.get("exited") != 1 or result.get("exitcode") != 0:
+    except (subprocess.SubprocessError, ValueError):
+        # QEMU can close the agent connection before it returns the result.
+        # Only the pinned VM's actual stopped state counts as success.
+        result = {}
+    if result and (result.get("exited") != 1 or result.get("exitcode") != 0):
         raise RuntimeError("Guest is busy or unavailable")
     end = time.monotonic() + 100
     while time.monotonic() < end:
@@ -165,9 +225,8 @@ def inspect(provider, desk, cfg):
 
     key = asset(desk)
     auth = policy.subject(key)
-    binding = json.loads(Path("/run/dod-pilot/handoff.json").read_bytes())[
-        "bindings"
-    ].get(key)
+    grant = handoff(cfg)
+    binding = grant["bindings"].get(key)
     health = {
         "manager": True,
         "template": provider.api.host == "localhost"
@@ -181,6 +240,9 @@ def inspect(provider, desk, cfg):
         == "status: stopped",
         "broker": up("dod-workspace") and Path("/run/dod-workspace/loaded").is_file(),
         "frontend": up("dod-peer@frontend"),
+        "proxy_source": bool(policy.proxy_source(key))
+        if cfg.assignment == "https"
+        else False,
         "private_tls": all(
             valid_for_two_days(file)
             for file in (
@@ -211,19 +273,30 @@ def inspect(provider, desk, cfg):
         "guest": status == "stopped"
         or (status == "running" and provider.ready(desk, False)),
         "directory": bool(auth),
-        "clinic_binding": bool(auth and binding and auth == binding.get("google_id")),
+        "clinic_binding": bool(
+            auth
+            and binding
+            and auth == binding.get("google_id")
+            and binding.get("client_id") == cfg.provider_client
+            and grant["server"] == cfg.plan()["provider_url"]
+        ),
     }
     return health
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check", "start", "stop", "clinic"])
+    parser.add_argument("action", choices=["check", "start", "stop", "clinic", "proxy"])
     parser.add_argument("--profile-id")
     args = parser.parse_args()
     cfg = deployment.load(deployment.MANAGER, owner=0)
     if args.profile_id is not None and args.profile_id != cfg.fingerprint():
         raise ValueError("Manager and supervisor profiles differ")
+    if args.action == "proxy":
+        if not args.profile_id:
+            raise ValueError("Missing profile")
+        publish_proxy(cfg, json.loads(sys.stdin.buffer.read(1024)))
+        return
     if args.action == "clinic":
         if not args.profile_id:
             raise ValueError("Missing profile")

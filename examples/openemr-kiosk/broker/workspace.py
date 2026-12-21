@@ -29,10 +29,14 @@ class Workspace:
         *,
         protected=False,
         handoff=None,
+        embedded=False,
     ):
         if handoff and not protected:
             raise ValueError("Desktop sign-in requires a live directory")
         self.handoff = handoff
+        self.embedded = embedded
+        if embedded and (not protected or not handoff):
+            raise ValueError("Embedded proxy requires a protected desktop")
         self.entry = hostname(entry, "workspace")
         if ipaddress.IPv4Address(proxy) not in VPN:
             raise ValueError("Expected the entry proxy's tunnel address")
@@ -116,15 +120,26 @@ class Workspace:
         else:
             desk = self.desks.get(env.get("HTTP_X_NETBIRD_USER"))
             entry = env.get("HTTP_HOST") == self.entry
+            expected = (self.proxy if entry else desk.proxy) if desk else None
+            if desk and self.embedded:
+                expected = policy.proxy_source(asset(desk))
             if (
-                not desk
-                or env.get("REMOTE_ADDR") != (self.proxy if entry else desk.proxy)
+                not expected
+                or expected in {d.peer for d in self.desks.values()}
+                or env.get("REMOTE_ADDR") != expected
                 or (not entry and env.get("HTTP_HOST") != desk.host)
             ):
                 return reply("403 Forbidden", b"No desktop assigned to this account.")
         if denied := self.refusal(desk):
             return reply(denied)
         if path == "/guest-access":
+            if "HTTP_X_DOD_PROXY_CHECK" in env:
+                source = policy.proxy_source(asset(desk)) if self.embedded else None
+                if (not source or source in {d.peer for d in self.desks.values()}
+                        or env["HTTP_X_DOD_PROXY_CHECK"] != source
+                        or not self.handoff.matches_provider(asset(desk), env)):
+                    return reply("403 Forbidden")
+                return reply("204 No Content", extra=[("X-DOD-Proxy-Checked", "1")])
             if self.handoff:
                 if not self.handoff.matches_provider(asset(desk), env):
                     return reply("403 Forbidden")
@@ -232,6 +247,7 @@ def create():
         Path(os.environ["DOD_ASSIGNMENTS"]).parent / "maintenance",
         Path(os.environ["DOD_ASSIGNMENTS"]),
         protected=mode == "directory",
+        embedded=os.environ.get("DOD_EMBEDDED_PROXY") == "1",
         handoff=Handoff.configured(os.environ["CREDENTIALS_DIRECTORY"])
         if os.environ.get("DOD_HANDOFF") == "1" else None,
     )

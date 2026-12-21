@@ -2,7 +2,7 @@
 
 Use this runbook for a private, synthetic pilot. The names, addresses, IDs and ports below illustrate the December 21 installation. Start in `examples/openemr-kiosk` on the Mac unless a step names another host. The [daily operator guide](README.md) covers normal start, stop and checks. Keep this page with the installers. When a setting changes, record the matching test in [TESTING.md](../TESTING.md).
 
-**Current boundary, December 21, 2026.** The retained manager, template, guest, VPN peers, Google Directory renewal and four trusted TLS endpoints have been checked. Google accepted the two new demo callback settings. The employee bookmark still returns 503. The live NetBird issuer and Google redirect now use the private login name. The local synthetic clinic and a separate HTTPS provider candidate have passed offline registration and configuration checks. The installed guest, authenticated proxy and clinic routes still need a coordinated HTTPS cutover and browser validation. A fresh Mac install and reboot have yet to be rehearsed. The [earlier full employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
+**Current boundary, December 21, 2026.** The retained guest, manager, Mac, controller and gateway use the same HTTPS assignment. Chrome reached NetBird, woke the guest and reached the OpenEMR module. The module refused the existing session without MFA evidence and accepted a fresh Google two-step sign-in. Verify grant delivery, the usable dashboard and a full Mac restart separately. The [earlier successful employee test](../TESTING.md#assigned-desktop-with-a-recurring-directory-check) used a different desk and loopback URLs.
 
 ## Choose the starting point
 
@@ -61,7 +61,7 @@ Copy that same validated file as `deployment.json` to each private NetBird and e
 
 1. Preserve the old profile, clinic, deployment files, signed-off kit and enrolled keys. Drain logins and stop the assigned session. Preview the new plan. Check for name collisions and retain the old records until rollback has been exercised.
 2. Register exact Google callbacks with the right projects and the desktop callback with the OpenEMR confidential client. Verify the controller issuer, DNS, certificates and employee group. No wildcard or automatic callback approval is used.
-3. Use Build Customizer with the expected provider URL and client. Verify the released path and app settings with [check-provider](check-provider). Keep the loopback build for regression. Update the broker assignment and guest identity together. A changed asset fingerprint requires a new approval. Preserve the original Google grant separately.
+3. Use Build Customizer with the expected provider URL and client. Verify the released path and app settings with [check-provider](check-provider). Keep the loopback build for regression. Update the broker assignment and guest identity together. A changed asset fingerprint requires a fresh authorization check. Only the paired HTTPS migration can reuse the grant for the same identity, node, VM, tunnel peers and site. Preserve the original Google grant separately.
 4. Recommission the drained services with the matching profile. Update scripts reject different deployed profiles, guest identities and live credentials. Reinstall the supervisor, recheck the Directory policy, launch, verify the callback, test revocation and measure a full dashboard login before opening access. Restore the whole matching set to roll back.
 
 ### Preserve the inputs first
@@ -113,7 +113,7 @@ Use mode 0700 directories and owner-only 0600 files. Keep all credentials, accou
 
 1. On Alienware use the [empty NetBird lab procedure](../netbird/README.md#bring-up-an-empty-lab) once. Pin the server version in Compose. The tested version was 0.85.2. Complete the empty-lab policy tests **before** enrolling real peers. Keep the private state and Docker volume. Never re-bootstrap an occupied controller. Keep the control API on loopback 18445.
 2. [Register the dedicated Google connector](../netbird/README.md#optional-google-sign-in), verify the primary email and explicitly approve the tester. Require exactly the regular user role, `DOD users` and `DOD desk 02` memberships. Leave the negative control blocked. On an existing installation use [check-assignment](../netbird/README.md#check-a-second-tester) with the three primary addresses set privately. Check the expected peers and services separately.
-3. Copy `pilot/{Caddyfile,edge-compose.yaml,deployment.py,dns.py,install-edge}` and the private `deployment.json` into a dedicated `~/dod-private-edge/` directory. On Alienware set `DOD_DNS_FILE` to the absolute private DNS token path and `DOD_CADDY_IMAGE` to the reviewed local image reference. The installer pins the resolved image ID. Use the following commands in that directory.
+3. Copy `pilot/{Caddyfile,edge-compose.yaml,deployment.py,dns.py,install-edge,render-routes}` and the private `deployment.json` into a dedicated `~/dod-private-edge/` directory. On Alienware set `DOD_DNS_FILE` to the absolute private DNS token path and `DOD_CADDY_IMAGE` to the reviewed local image reference. The installer pins the resolved image ID. Use the following commands in that directory.
 
 ```sh
 python3 -B dns.py
@@ -251,11 +251,62 @@ The wrapper deploys a fixed file list over the pinned SSH connection. The reader
 
 On the manager, check `systemctl is-enabled dod-access.timer`, `systemctl is-active dod-access.timer` and `journalctl -b -u dod-access.service --no-pager -n 10`. Expect `Policy check passed for 1 of 1 assignments`. Checks repeat 15 seconds after each run. A cached reader access token is renewed with 90 seconds remaining. Employee decisions expire after 45 seconds and a failed check removes approval immediately. A revoked reader may retain a valid cached access token until it expires or is rejected. Do not rely on grant revocation alone for immediate offboarding.
 
+## Switch the idle pair to HTTPS
+
+Skip this one-time migration for a commissioned HTTPS pair. Keep employee routes closed. Verify the [candidate](#build-a-separate-https-provider-release), [clinic](#connect-the-retained-clinic), [issuer](#switch-the-browser-issuer), [reader](#install-the-directory-reader) and both login agents. The only permitted profile change is `assignment` from `loopback` to `https`. A different site, VM, account or peer set requires a new assignment.
+
+On the Mac, select the reviewed candidate directory. Wait for the guest tunnel after startup. Require no viewer, browser login, pending grant or maintenance operation.
+
+```sh
+python3 -B pilot/workspace.py start
+python3 -B pilot/cutover.py check "$CANDIDATE"
+# Apply only after manager and guest checks pass
+python3 -B pilot/cutover.py apply "$CANDIDATE"
+```
+
+The [installer](cutover.py) verifies checksums, identity, assignment, OAuth settings, Directory approval and clinic connectivity before updating the pair. It installs the provider build and clinic forwarding, enables one-use broker receipts, checks the new Directory decision, switches the Mac profile and reloads both agents. An interrupted installation can leave partial changes. Inspect each host before any retry.
+
+Use pinned SSH to stage the new Mac `$BASE/deployment.json` privately on the controller. In **both** `~/dod-netbird-pilot` and `~/dod-private-edge`, compare the existing file with the saved Mac loopback profile. Save the matching old file once as `private/before-https.json`. Install the new file by rename with mode 0600. Check both copies match the active Mac file byte for byte. Run `./install-edge` with the DNS settings above and employee routes disabled. Expect incomplete health until the proxy is installed.
+
+**Recovery.** Keep the edge closed. Drain both nodes and stop their launch, broker and reader processes. Compare each root-only `/root/dod-before-https/manifest` with its backup tree. Restore saved files with original ownership and permissions. Identify files created by migration separately, including the new `dod-clinic-https.service`. Disable new units before reverting. The prior guest web directory is `/srv/dod-before-https`. Restore the matching Mac `$BASE/<desktop>/pre-https.json` and both controller-side profiles together. Reload units and agents and check the previous assignment with fresh Directory approval. Never restore decisions, sessions or grants from a signed-in snapshot. This manual rollback still needs an isolated rehearsal.
+
+## Install the private NetBird reverse proxy
+
+Use the dedicated NetBird 0.85.2 controller and its existing volume. Copy `netbird/{pilot.py,demo.py,connector_redirect.py,proxy_check.py,retained_proxy.py,proxy_source.py}` and `pilot/deployment.py` to `~/dod-netbird-pilot`. The sandboxed reader needs read access to `proxy_source.py` (0644). Copy only the manager's **public** `/root/tls/lab-ca.crt` via pinned SSH to `private/broker-ca.crt`. Check the fingerprints. Keep the CA key on the manager. The installer also uses the controller leaf at `private/tls.crt`.
+
+Set `DOD_PILOT_PROVIDER`, `DOD_PILOT_PENDING` and `DOD_PILOT_TESTER` privately to the approved test identities. Choose an unused loopback `PROXY_PORT` (28443 here). In `~/dod-netbird-pilot` run the following.
+
+```sh
+umask 077
+python3 -B pilot.py check-assignment
+docker pull "$(python3 -B -c 'import proxy_check; print(proxy_check.PROXY)')"
+# First installation only, with no existing proxy or services
+python3 -B retained_proxy.py init --port "$PROXY_PORT"
+python3 -B retained_proxy.py check
+python3 -B proxy_source.py source >/dev/null
+```
+
+The [installer](../netbird/retained_proxy.py) retains a dedicated [registration token](https://github.com/netbirdio/netbird/blob/v0.85.2/management/internals/modules/reverseproxy/proxytoken/handler.go) without scheduled expiry in `private/retained-proxy/credential.json`. Treat Docker access and that file as privileged. Rotate or revoke the token when replacing or retiring the proxy. Use `install` with the saved registration to restore a missing container, then `check`. Never reinitialize an occupied controller. The container uses `unless-stopped`, a private listener and a pinned certificate. Review its expiry and renew trust at both ends in time.
+
+NetBird can replace the [embedded peer](https://github.com/netbirdio/netbird/blob/v0.85.2/proxy/internal/roundtrip/netbird.go) on restart. The [reader](../netbird/proxy_source.py) uses the pinned helper, no network, a read-only volume and a query-only SQLite transaction. It requires a single connected peer, matching registration, recent heartbeats and exactly the approved services, groups and TLS targets. Revalidate the schema before upgrading NetBird. The Mac rechecks over pinned SSH about every 20 seconds. The manager verifies the profile and firewall rule and publishes the current source under `/run/dod-proxy/` for up to 45 seconds. A failed observation invalidates approval. Keep this temporary IP out of the permanent assignment.
+
+On the Mac update the reader and broker without enrolling a second grant. With the assigned guest running and idle enable source checks on both nodes.
+
+```sh
+python3 -B pilot/deploy-reader prepare
+python3 -B pilot/deploy-reader enable
+python3 -B pilot/deploy-proxy-check
+```
+
+In `~/dod-private-edge` on the controller with the DNS token file and image selected, run `DOD_EMPLOYEE_ROUTES=enabled ./install-edge`. The [route generator](render-routes) verifies the service report and TLS pin and strips incoming identity headers. Reinstall without that flag to close employee routes. On the Mac run `python3 -B pilot/workspace.py check`. Require all booleans true. Check signed-out requests to the bookmark, desktop, launcher, workspace and wake endpoints all require NetBird sign-in. Test a proxy restart while idle. Confirm the old address loses access and the new address is accepted automatically.
+
 ## Recovery and restart drill
 
 | Observation | Check and recovery |
 | --- | --- |
 | Redirect mismatch | Compare the URI sent by the app with the correct Google client, including scheme, port and path. Recheck the issuer. Leave the historical localhost registration intact. |
+| Google could not confirm a recent two-step sign-in | Use a fresh private session and the assigned account. Complete the Google second factor and proceed promptly to consent. Directory enrollment and Google's permission screen alone cannot satisfy the module. Check the OpenEMR audit decision. Keep the five-minute proof requirement. |
+| Clinic form denied | Check the latest private `clinic-refusal.json` flags and the module audit decision. Preserve the clinic's `Referrer-Policy: same-origin` on form pages. Chrome can send a null Origin with `no-referrer`. Never accept a null Origin or log cookies, codes, request bodies or URLs. |
 | Consent succeeds, Directory returns 403 | Check Admin SDK API in the reader project and the administrator's Directory privileges. The API was initially disabled in this pilot. |
 | Zero of one, missing or expired decision | Check the primary email and ID, suspension, archive state and both 2SV flags. A changed desktop host, VM UUID, proxy, email or peer changes the fingerprint. Recommission the binding explicitly. Do not relax policy. |
 | Grant revoked or key rotated | Drain access. Stop the timer and service, remove only their volatile cache and decision, revoke the old grant and quarantine obsolete root-only files. Enroll the replacement in an empty private directory. Verify identity before reopening. |

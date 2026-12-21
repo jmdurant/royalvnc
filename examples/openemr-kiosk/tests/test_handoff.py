@@ -141,6 +141,23 @@ class HandoffTests(unittest.TestCase):
         (body,) = self.app(dict(env, **changes), reply)
         return int(reply.call_args.args[0].split()[0]), body
 
+    def test_embedded_source_rotation_is_separate_from_desktop_identity(self):
+        self.app.embedded = True
+        live = "100.75.1.8"
+        with patch.object(policy, "proxy_source", return_value=live) as source:
+            def check(addr):
+                return self.guest(PATH_INFO="/guest-access",HTTP_X_DOD_PROXY_CHECK=addr)[0]
+
+            self.assertEqual(request(self.app, LOCAL, "/access", REMOTE_ADDR=live)[0], 204)
+            self.assertEqual(check(live), 204)
+            self.assertEqual(check(LOCAL.proxy), 403)
+            self.assertEqual(request(self.app, LOCAL, "/access", HTTP_X_FORWARDED_FOR=live)[0], 403)
+            for replacement in (None, LOCAL.peer, "100.75.1.9"):
+                source.return_value = replacement
+                self.assertEqual(check(live), 403)
+                self.assertEqual(request(self.app, LOCAL, "/access", REMOTE_ADDR=live)[0], 403)
+                self.assertEqual(request(self.app, LOCAL, "/access", REMOTE_ADDR=LOCAL.peer)[0], 403)
+
     def test_exact_signin_is_consumed_once_and_expires(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.policy.receipts = folder

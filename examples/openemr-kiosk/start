@@ -7,8 +7,13 @@ bind=$(/usr/local/lib/dod-kiosk/endpoint.py)
 creds=${CREDENTIALS_DIRECTORY:?}
 cert="$creds/server.crt"
 key="$creds/server.key"
-# verify checks both the validity period and the intended DNS name.
-openssl verify -partial_chain -trusted "$cert" -verify_hostname "${DOD_HOST:?}" "$cert"
+# The managed NetBird proxy connects to the assigned tunnel IP. Its browser
+# hostname is served by the edge, with a separate publicly trusted certificate.
+if [[ ${DOD_ACCESS:-} == directory && ${DOD_HANDOFF:-} == 1 && $DOD_INTERFACE == wt0 && ${DOD_HOST:?} == "$bind" ]]; then
+    openssl verify -partial_chain -trusted "$cert" -verify_ip "$bind" "$cert"
+else
+    openssl verify -partial_chain -trusted "$cert" -verify_hostname "${DOD_HOST:?}" "$cert"
+fi
 case "$DOD_MEDIA" in
     0|1) ;;
     browser)

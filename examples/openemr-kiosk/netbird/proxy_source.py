@@ -1,0 +1,149 @@
+"""Read only the connected embedded peer and approved routing data on NetBird 0.85.2."""
+
+import ipaddress
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+
+def resolve(db, settings):
+    # Ordinary /api/peers omits embedded clients. Do not read login or session keys.
+    domain, workspace, desktop, group, prefix, token_id = settings
+    (peer,) = db.execute(
+        """
+        SELECT p.ip, p.account_id
+        FROM peers p
+        JOIN peer_connections c ON c.peer_id=p.id AND c.account_id=p.account_id
+        JOIN management_instances m ON m.id=c.instance_id
+        JOIN proxies x ON x.cluster_address=p.proxy_meta_cluster AND x.account_id=p.account_id
+        JOIN proxy_access_tokens t ON t.account_id=p.account_id
+        WHERE p.ephemeral=1 AND p.proxy_meta_embedded=1 AND p.proxy_meta_cluster=?
+          AND x.status='connected' AND x.disconnected_at IS NULL AND t.id=? AND t.revoked=0
+          AND t.expires_at IS NULL AND t.name=?
+          AND unixepoch('now')-unixepoch(x.last_seen) BETWEEN 0 AND 100
+          AND unixepoch('now')-unixepoch(m.last_seen) BETWEEN 0 AND 100
+    """,
+        (domain, token_id, prefix + "-proxy"),
+    ).fetchall()
+    ip, account = peer
+    source = ipaddress.IPv4Address(json.loads(ip))
+    if source not in ipaddress.ip_network("100.64.0.0/10"):
+        raise ValueError("Unexpected embedded source")
+    expected = {
+        workspace: ("DOD users", {("/", "broker", 8445)}),
+        desktop: (
+            group,
+            {
+                ("/workspace", "broker", 8445),
+                ("/open", "guests", 8444),
+                ("/", "guests", 8443),
+            },
+        ),
+    }
+    rows = db.execute(
+        """SELECT id,domain,auth FROM services WHERE account_id=?
+        AND proxy_cluster=? AND enabled=1 AND terminated=0 AND pass_host_header=1
+        AND meta_status='active' AND mode='http'""",
+        (account, domain),
+    ).fetchall()
+    if (
+        len(rows) != 2
+        or {row[1] for row in rows} != expected.keys()
+        or db.execute("SELECT COUNT(*) FROM services").fetchone() != (2,)
+    ):
+        raise ValueError("Unexpected active services")
+    for service, host, auth in rows:
+        name, routes = expected[host]
+        ((group_id,),) = db.execute(
+            "SELECT id FROM groups WHERE account_id=? AND name=?", (account, name)
+        ).fetchall()
+        if json.loads(auth) != {
+            "bearer_auth": {"enabled": True, "distribution_groups": [group_id]}
+        }:
+            raise ValueError("Different authentication policy")
+        targets = db.execute(
+            """SELECT t.path,p.name,t.port FROM targets t
+            JOIN peers p ON t.target_id=p.id AND t.account_id=p.account_id
+            WHERE t.account_id=? AND t.service_id=? AND t.target_type='peer' AND p.ephemeral=0
+            AND t.enabled=1 AND t.protocol='https' AND t.access_action='inherit' AND t.skip_tls_verify=0
+            AND t.direct_upstream=0 AND t.custom_headers IS NULL AND t.path_rewrite='' AND t.middlewares IS NULL
+        """,
+            (account, service),
+        ).fetchall()
+        if (
+            set(targets)
+            != {(path, prefix + "-" + role, port) for path, role, port in routes}
+            or len(targets) != len(routes)
+            or db.execute(
+                "SELECT COUNT(*) FROM targets WHERE service_id=?", (service,)
+            ).fetchone()
+            != (len(routes),)
+        ):
+            raise ValueError("Unexpected backend")
+    return str(source)
+
+
+def lookup():
+    import demo
+    import retained_proxy
+
+    import pilot
+
+    cfg = pilot.profile()
+    token = pilot.check_private(retained_proxy.TOKEN)
+    if token["profile"] != cfg.fingerprint():
+        raise ValueError("Different controller")
+    args = [
+        cfg.domain,
+        cfg.host("workspace"),
+        cfg.host("desktop"),
+        cfg.tester_group,
+        cfg.peer_prefix,
+        token["id"],
+    ]
+    source = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--memory=96m",
+            "--pids-limit=20",
+            "-v",
+            "dod-netbird-pilot_data:/data:ro",
+            "-v",
+            str(Path(__file__).resolve()) + ":/reader.py:ro",
+            demo.PYTHON,
+            "python",
+            "-B",
+            "/reader.py",
+            "read",
+            *args,
+        ],
+        timeout=10,
+        text=True,
+    ).strip()
+    print(
+        json.dumps(
+            {"profile": cfg.fingerprint(), "ip": str(ipaddress.IPv4Address(source))}
+        )
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["source"]:
+        lookup()
+    elif sys.argv[1] == "read":
+        with closing(sqlite3.connect("file:/data/store.db?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN")
+            print(resolve(conn, sys.argv[2:]))
+    else:
+        sys.exit(1)

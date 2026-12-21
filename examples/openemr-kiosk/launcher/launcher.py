@@ -70,7 +70,10 @@ def access_policy():
 
 
 HANDOFF = os.environ.get("DOD_HANDOFF") == "1"
+EMBEDDED = os.environ.get("DOD_EMBEDDED_PROXY") == "1"
 ACCESS = access_policy()
+if EMBEDDED and not HANDOFF:
+    raise ValueError("Managed NetBird proxy requires desktop handoff")
 if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"):
     raise ValueError("Desktop sign-in requires directory access and a local provider build")
 
@@ -221,8 +224,10 @@ def application(env, start_response):
         return [body]
 
     # REMOTE_ADDR is the socket peer. Never take it from forwarding headers.
-    if (env.get("REMOTE_ADDR") != PROXY or env.get("HTTP_HOST") != HOST or
-            env.get("HTTP_X_NETBIRD_USER") != ASSIGNEE):
+    source = env.get("REMOTE_ADDR")
+    if (not source or env.get("HTTP_HOST") != HOST or
+            env.get("HTTP_X_NETBIRD_USER") != ASSIGNEE or
+            not (ACCESS.check(source) if EMBEDDED else source == PROXY)):
         return reply("403 Forbidden", b"This desktop is not assigned to this account.")
     path = env["PATH_INFO"]
     if path != "/end" and REVOKED.exists():

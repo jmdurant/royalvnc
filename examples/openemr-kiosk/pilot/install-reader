@@ -39,8 +39,8 @@ PYTHON
         install -m640 -g dod-workspace checked.json "$profile"
         install -m644 pilot/{manager,deployment}.py "$dest/pilot/"
         install -m644 broker/{assignment,workspace,handoff}.py "$dest/broker/"
+        install -m644 access/{refresh,policy,pilot_login,renewable}.py "$dest/access/"
         (cd "$dest" && python3 -B -m pilot.manager check >/dev/null)
-        install -m644 access/{refresh,pilot_login,renewable}.py "$dest/access/"
         install -m644 access/dod-access.{service,timer} "$units/"
         install -Dm644 pilot/reader.conf "$units/dod-access.service.d/renewable.conf"
         systemctl daemon-reload

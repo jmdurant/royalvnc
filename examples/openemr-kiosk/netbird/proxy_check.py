@@ -7,7 +7,10 @@ import subprocess
 import time
 from pathlib import Path
 
-import pilot
+if __package__:
+    from . import pilot
+else:
+    import pilot
 
 PROXY = "netbirdio/reverse-proxy:0.85.2@sha256:18c335ee67f6bb986efaf0f5d7a11352e58ea01c2af76e5b44ef6936d7a9a8a1"
 PYTHON = (
@@ -19,7 +22,9 @@ TOKENS = "/api/reverse-proxies/proxy-tokens"
 CLUSTERS = "/api/reverse-proxies/clusters"
 
 
-def service_specs(peers, groups):
+def service_specs(peers, groups, *, deployment=None):
+    cfg = deployment or pilot.profile()
+
     def target(role, port, path):
         return {
             "target_id": peers[role],
@@ -35,7 +40,7 @@ def service_specs(peers, groups):
     def service(label, group, targets):
         return {
             "name": "DOD " + label,
-            "domain": label + "." + DOMAIN,
+            "domain": label + "." + (cfg.domain if deployment else DOMAIN),
             "mode": "http",
             "enabled": True,
             "pass_host_header": True,
@@ -46,10 +51,14 @@ def service_specs(peers, groups):
         }
 
     return [
-        service("workspace", "DOD users", [target("broker", 8445, "/")]),
         service(
-            "desk",
-            pilot.profile().provider_group,
+            cfg.workspace if deployment else "workspace",
+            "DOD users",
+            [target("broker", 8445, "/")],
+        ),
+        service(
+            cfg.desktop if deployment else "desk",
+            cfg.tester_group if deployment else cfg.provider_group,
             [
                 target("broker", 8445, "/workspace"),
                 target("guests", 8444, "/open"),

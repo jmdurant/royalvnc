@@ -29,6 +29,7 @@ openssl x509 -in "$cert" -noout -checkend 3600 >/dev/null
 curl -q --noproxy '*' --cacert "$cert" -fsS --max-time 8 "https://localhost:$controller_port/oauth2/.well-known/openid-configuration" >/dev/null
 openssl x509 -in "$cert" -out private/controller.next
 mv private/controller.next private/controller.crt
+python3 -B render-routes "$controller"
 net=$(docker network inspect dod-netbird-pilot_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')
 python3 - "$net" <<'PY'
 import ipaddress,sys

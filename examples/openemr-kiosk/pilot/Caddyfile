@@ -35,7 +35,7 @@
     header {
         Cache-Control no-store
         X-Content-Type-Options nosniff
-        Referrer-Policy no-referrer
+        ?Referrer-Policy no-referrer
     }
     @probe {
         path /_pilot/tls
@@ -125,6 +125,7 @@
         reverse_proxy @controller https://127.0.0.1:{$DOD_CONTROLLER_PORT} {
             import controller
         }
+        import /run/routes/*.caddy
         respond "OpenEMR workspace is offline. Please try again later." 503
     }
 }

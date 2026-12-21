@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 if __package__:
     from . import deployment
@@ -183,6 +184,30 @@ pwd -P""",
             "NoHostAuthenticationForLocalhost=no",
         ]
 
+    def sync_proxy(self):
+        ssh, host = self.controller_ssh()
+        try:
+            source = output(
+                ssh
+                + [host, "cd ~/dod-netbird-pilot && python3 -B proxy_source.py source"]
+            )
+            if json.loads(source)["profile"] != self.cfg.fingerprint():
+                raise ValueError("Unexpected proxy controller")
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            source = "{}"
+        cmd = (
+            "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.manager proxy --profile-id "
+            + self.cfg.fingerprint()
+        )
+        subprocess.run(
+            self.manager_ssh() + [self.cfg.node, cmd],
+            input=source,
+            text=True,
+            timeout=15,
+            capture_output=True,
+            check=False,
+        )
+
     def manager(self, action):
         if action not in ("check", "stop", "start"):
             raise ValueError("Unknown VM operation")
@@ -209,7 +234,7 @@ pwd -P""",
             raise RuntimeError("Manager unavailable or automatic forwarding enabled")
         output([LIMA, "start", "--tty=false", "--timeout=180s", self.cfg.manager], 210)
 
-    def probe(self, label, *, discovery=False):
+    def probe(self, label, *, discovery=False, bookmark=False):
         if label not in deployment.ROLES or (discovery and label != "login"):
             return False
         host = self.cfg.host(label)
@@ -235,6 +260,14 @@ pwd -P""",
                 "-sS",
                 *(
                     [
+                        "-o",
+                        "/dev/null",
+                        "-w",
+                        "%{http_code} %{redirect_url}",
+                        origin + ("/workspace" if label == "desktop" else "/"),
+                    ]
+                    if bookmark
+                    else [
                         "--fail",
                         "--max-filesize",
                         "131072",
@@ -251,6 +284,24 @@ pwd -P""",
                 ),
             ]
         )
+        if bookmark:
+            code, _, target = reply.partition(" ")
+            url = urlsplit(target)
+            query = parse_qs(url.query, keep_blank_values=True)
+            return (
+                code == "302"
+                and url.scheme == "https"
+                and url.netloc == self.cfg.authority("login")
+                and url.path == "/oauth2/auth"
+                and query.get("client_id") == ["netbird-dashboard"]
+                and query.get("redirect_uri")
+                == [self.cfg.origin("login") + "/api/reverse-proxy/callback"]
+                and query.get("code_challenge_method") == ["S256"]
+                and len(query.get("state", [])) == 1
+                and bool(query["state"][0])
+                and len(query.get("code_challenge", [])) == 1
+                and bool(re.fullmatch("[A-Za-z0-9_-]{43}", query["code_challenge"][0]))
+            )
         if not discovery:
             return reply == "204"
         doc = json.loads(reply)
@@ -275,6 +326,8 @@ pwd -P""",
             }
             jobs["login_issuer"] = pool.submit(self.probe, "login", discovery=True)
             jobs["clinic_service"] = pool.submit(self.clinic_check)
+            for role in ("workspace", "desktop"):
+                jobs[role + "_signin"] = pool.submit(self.probe, role, bookmark=True)
             jobs["manager"] = pool.submit(self.manager, "check")
             for name, future in jobs.items():
                 try:
@@ -315,11 +368,13 @@ pwd -P""",
                 if clinic:
                     time.sleep(1)
                     continue
+                if self.cfg.assignment == "https":
+                    self.sync_proxy()
                 report = {"checked": int(time.time()), "checks": self.health()}
                 tmp = BASE / "health.tmp"
                 tmp.write_text(json.dumps(report) + "\n")
                 tmp.replace(BASE / "health.json")
-                for _ in range(30):
+                for _ in range(20 if self.cfg.assignment == "https" else 30):
                     if any(child.poll() is not None for child in children):
                         return
                     time.sleep(1)

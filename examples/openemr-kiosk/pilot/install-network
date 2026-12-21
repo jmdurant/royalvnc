@@ -70,14 +70,19 @@ UNIT
         peer frontend dod-frontend-control.service "$namespace"
         peer broker dod-lab-bridge.service ''
         install -d -m755 "$units/dod-workspace.service.d"
-        cat >"$units/dod-workspace.service.d/retained.conf" <<'UNIT'
+        credential=/run/dod-pilot/handoff.json
+        if python3 -B -c 'import deployment,pathlib,sys; sys.exit(0 if deployment.load(pathlib.Path("deployment.json")).assignment=="https" else 1)'; then
+            credential=/etc/dod-workspace/clinic.json
+            [[ ! -L "$credential" && $(stat -c '%u:%a' "$credential") == 0:600 ]]
+        fi
+        cat >"$units/dod-workspace.service.d/retained.conf" <<UNIT
 [Unit]
 After=dod-peer@broker.service
 Wants=dod-peer@broker.service
 StartLimitIntervalSec=0
 [Service]
 EnvironmentFile=/opt/dod-workspace/access/mode
-LoadCredential=handoff.json:/run/dod-pilot/handoff.json
+LoadCredential=handoff.json:$credential
 LoadCredential=oauth-client-profiles.json:/etc/dod-workspace/oauth-client-profiles.json
 Environment=DOD_HANDOFF=1
 Environment=DOD_CLINIC_RECEIPTS=1

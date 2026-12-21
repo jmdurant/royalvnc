@@ -1,12 +1,29 @@
 """Short-lived decisions shared by the management service and its local broker."""
 
+import ipaddress
 import json
+import stat
 import time
 from pathlib import Path
 
 SNAPSHOT = Path("/run/dod-access/allowed.json")
 DEFGUARD = Path("/run/dod-defguard/allowed.json")
 LIFETIME = 45
+PROXY = Path("/run/dod-proxy/source.json")
+
+
+def proxy_source(key):
+    """A fresh controller observation, explicitly bound to this assignment."""
+    try:
+        info = PROXY.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o027:
+            return None
+        address = ipaddress.IPv4Address(decision(PROXY, key))
+        if address in ipaddress.IPv4Network("100.64.0.0/10"):
+            return str(address)
+    except (ValueError, OSError, TypeError):
+        pass
+    return None
 
 
 def now():
