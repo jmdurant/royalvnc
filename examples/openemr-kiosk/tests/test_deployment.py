@@ -77,6 +77,18 @@ class DeploymentTests(unittest.TestCase):
             "https://chart.team.example.invalid/oauth2/default/workspace-return",
         )
         self.assertEqual(plan["provider_client"], "west-clinician")
+        provision = plan["provisioning"]
+        self.assertEqual(provision["wake_acl"], "/vms/3421")
+        self.assertEqual(provision["lima"], "mgt-west")
+        self.assertEqual(provision["node"], "lima-mgt-west")
+        self.assertEqual(provision["guest_hostname"], "dod-3421")
+        self.assertEqual(provision["manager_hosts"], "west-wing/manager_hosts")
+        self.assertEqual(provision["template"], 7300)
+        self.assertEqual(provision["subnet"], "10.26.0.0/24")
+        self.assertEqual(
+            provision["peer_names"],
+            ["west-test-broker", "west-test-frontend", "west-test-guests"],
+        )
         self.assertEqual(plan["provider_url"], "https://chart.team.example.invalid")
         self.assertEqual(
             json.loads(self.cli("loopback"))["clinic"], "https://localhost:24114"

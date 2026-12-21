@@ -6,6 +6,7 @@ import plistlib
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -259,6 +260,61 @@ class OperatorTests(unittest.TestCase):
         self.assertNotIn("-k", args)
         self.assertNotIn("--insecure", args)
         self.assertIn("workspace.dod.vr2fit.com:19443:100.64.0.5", args)
+
+    def test_five_signed_out_routes_check_callback_and_pkce_without_following(self):
+        with self.assertRaises(ValueError):
+            self.app.routes()
+        cfg = replace(self.cfg, assignment="https")
+        app = workspace.Workspace(cfg)
+        ip = "100.64.0.7"
+        target = (
+            f"302 {cfg.origin('login')}/oauth2/auth?client_id=netbird-dashboard"
+            f"&redirect_uri={cfg.origin('login')}/api/reverse-proxy/callback"
+            "&code_challenge_method=S256&state=fake&code_challenge=" + "a" * 43
+        )
+        with (
+            patch.object(
+                workspace.socket, "gethostbyname_ex", return_value=("host", [], [ip])
+            ),
+            patch.object(workspace, "output") as run,
+        ):
+            run.side_effect = [ip, target] * 5
+            self.assertEqual(
+                app.routes(), dict.fromkeys(workspace.EMPLOYEE_ROUTES, True)
+            )
+            commands = [c.args[0] for c in run.call_args_list[1::2]]
+            self.assertEqual(
+                [x[-1] for x in commands],
+                [
+                    cfg.origin("workspace") + "/",
+                    cfg.origin("desktop") + "/workspace",
+                    cfg.origin("desktop") + "/open",
+                    cfg.origin("desktop") + "/",
+                    cfg.origin("desktop") + "/workspace/wake",
+                ],
+            )
+            for index, cmd in enumerate(commands):
+                self.assertEqual("POST" in cmd, index == 4)
+                self.assertIn("--resolve", cmd)
+                for flag in ("--location", "-L", "-k", "--insecure", "--cookie"):
+                    self.assertNotIn(flag, cmd)
+            run.side_effect = [
+                ip,
+                target + "#unexpected",
+                ip,
+                target.replace("/callback", "/wrong"),
+                ip,
+                target.replace("S256", "plain"),
+                ip,
+                "200 ",
+                ip,
+                TimeoutError(),
+            ]
+            self.assertEqual(
+                app.routes(), dict.fromkeys(workspace.EMPLOYEE_ROUTES, False)
+            )
+            self.assertEqual(run.call_count, 20)
+            self.assertFalse(app.probe("workspace", bookmark=True, route="wake"))
 
     def test_offline_manager_does_not_report_ready(self):
         self.enterContext(patch.object(self.app, "manager", side_effect=OSError))

@@ -28,6 +28,13 @@ HOME = Path.home()
 BASE = deployment.BASE
 SCRIPT = BASE / "workspace.py"
 CLT_PYTHON = "/Library/Developer/CommandLineTools/usr/bin/python3"
+EMPLOYEE_ROUTES = {
+    "bookmark": ("workspace", "/"),
+    "desktop": ("desktop", "/workspace"),
+    "launcher": ("desktop", "/open"),
+    "viewer": ("desktop", "/"),
+    "wake": ("desktop", "/workspace/wake"),
+}
 LIMA = "/opt/homebrew/bin/limactl"
 LABEL = "com.desktopondemand.openemr"
 PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
@@ -474,9 +481,43 @@ pwd -P""",
             raise RuntimeError("Manager unavailable or automatic forwarding enabled")
         output([LIMA, "start", "--tty=false", "--timeout=180s", self.cfg.manager], 210)
 
-    def probe(self, label, *, discovery=False, bookmark=False):
+    def routes(self):
+        """Exercise the signed-out employee entry points without following redirects."""
+        if self.cfg.assignment != "https":
+            raise ValueError("Requires commissioned HTTPS deployment")
+        results = {}
+        for route, (label, _) in EMPLOYEE_ROUTES.items():
+            try:
+                results[route] = self.probe(label, bookmark=True, route=route)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                results[route] = False
+        return results
+
+    def probe(self, label, *, discovery=False, bookmark=False, route=None):
         if label not in deployment.ROLES or (discovery and label != "login"):
             return False
+        path = "/workspace" if label == "desktop" else "/"
+        extra = []
+        if route is not None:
+            if not bookmark or discovery or route not in EMPLOYEE_ROUTES:
+                return False
+            role, path = EMPLOYEE_ROUTES[route]
+            if label != role:
+                return False
+            # No real identity, credentials or cookies. A forged user header
+            # must never replace the required login redirect.
+            extra = ["-H", "X-NetBird-User: invalid@example.invalid"]
+            if route == "wake":
+                extra.extend(
+                    [
+                        "-X",
+                        "POST",
+                        "-H",
+                        "X-DOD-Request: 1",
+                        "-H",
+                        "Origin: " + self.cfg.origin(label),
+                    ]
+                )
         host = self.cfg.host(label)
         origin = self.cfg.origin(label)
         ip = output(["/usr/local/bin/tailscale", "ip", "-4", self.cfg.controller])
@@ -504,7 +545,8 @@ pwd -P""",
                         "/dev/null",
                         "-w",
                         "%{http_code} %{redirect_url}",
-                        origin + ("/workspace" if label == "desktop" else "/"),
+                        *extra,
+                        origin + path,
                     ]
                     if bookmark
                     else [
@@ -533,6 +575,7 @@ pwd -P""",
                 and url.scheme == "https"
                 and url.netloc == self.cfg.authority("login")
                 and url.path == "/oauth2/auth"
+                and not url.fragment
                 and query.get("client_id") == ["netbird-dashboard"]
                 and query.get("redirect_uri")
                 == [self.cfg.origin("login") + "/api/reverse-proxy/callback"]
@@ -774,6 +817,11 @@ def main():
         print(json.dumps(report, sort_keys=True))
         if any(item["renew_within_30_days"] for item in report.values()):
             sys.exit(2)
+    elif action == "routes":
+        results = app.routes()
+        print(json.dumps(results, sort_keys=True))
+        if not all(results.values()):
+            sys.exit(1)
     elif action == "check":
         report = app.health()
         print(json.dumps(report, sort_keys=True))
@@ -787,7 +835,7 @@ def main():
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
         sys.exit(
-            "Usage: workspace.py install|install-clinic|check|certificates|advisories|start|stop|open|supervise|serve-clinic"
+            "Usage: workspace.py install|install-clinic|check|routes|certificates|advisories|start|stop|open|supervise|serve-clinic"
         )
 
 

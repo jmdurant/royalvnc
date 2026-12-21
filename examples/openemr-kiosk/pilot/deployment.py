@@ -225,6 +225,27 @@ class Deployment:
             == self.authority("desktop"),
             "manager": self.node,
             "guest": self.guest,
+            "provisioning": {
+                "lima": self.manager,
+                "node": self.node,
+                "template": self.template,
+                "vmid": self.vmid,
+                "wake_acl": f"/vms/{self.vmid}",
+                "guest_hostname": self.guest,
+                "guest_ssh_alias": self.desktop,
+                "manager_hosts": f"{self.desktop}/manager_hosts",
+                "bridge": self.bridge,
+                "subnet": str(self.subnet),
+                "gateway": self.gateway,
+                "guest_ip": self.guest_ip,
+                "frontend_ip": self.frontend_ip,
+                "controller_port": self.controller_port,
+                "clinic_port": self.clinic_port,
+                "peer_names": [
+                    f"{self.peer_prefix}-{role}"
+                    for role in ("broker", "frontend", "guests")
+                ],
+            },
         }
 
 

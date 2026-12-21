@@ -1,5 +1,34 @@
 # OpenEMR workspace test record
 
+## December 21 retained session and route recheck
+
+After updating the launcher, the broker declined a session drill for its 310-second sign-in window. Once clear, three new sessions verified the active Chromium profile, configured Selkies restrictions, clean media state, correct session binding and denial of a different session. Each ended with the old session denied, controller revoked, temporary capture directory removed and browser profile gone.
+
+| Trigger | Observed time to cleanup | Starting point |
+| --- | ---: | --- |
+| No further renewals | 1349 ms | Original 30-second lease deadline on the guest |
+| Local offboarding | 2122 ms | Creation of the guest revocation marker |
+| Approval loss | 633 ms | Withdrawal of the one cached Directory approval |
+
+The approval drill required a fresh Directory decision before returning success. The tests do not measure suspension propagation from Google. The live controller trust checks passed again on all three peer processes. No fresh Google login was attempted. The synthetic clinic had no unrevoked access or refresh token rows after the drills.
+
+Both the checkout and the installed Mac operator command verified the [five signed-out routes](pilot/SETUP.md#employee-route-acceptance). The installed command passed with the assigned guest running and again after shutdown. The unauthenticated wake POST left the guest stopped and all 19 checks still passed. The [site plan](pilot/SETUP.md#configure-a-site) now includes the exact provisioning values and wake ACL path. The installed and source plan matched and the alternate-site regression passed. Local suite total was 242 passing tests.
+
+## December 21 faster release while capturing
+
+Retested the stopped, networkless media clone with the same temporary viewer, local Selkies service, synthetic camera and audio, WebRTC pair and Jitsi transforms. The guest monitor still samples every 750 ms and requires both inputs to be idle for 1.5 seconds. The launcher now requests an earlier status check after a verified active marker. Older guests, normal charting, missed responses and the screen-only viewer keep the four-second cadence. The existing Directory, session and stream checks still apply. During capture the viewer can make up to four times as many checks.
+
+| [Offline run](tests/media/proxmox-20261221.csv) | Offset from a status request | Checks before hang-up after that request | Guest signal | Wait for status | Camera ended | Mic ended |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous, colors | 2502 ms | 0 | 1.89 s | 3600 ms | 2.91 s | 5.71 s |
+| Updated, colors | 2502 ms | 2 | 1.92 s | 562 ms | 2.69 s | 2.69 s |
+| Updated, motion and controls | 1001 ms | 1 | 2.11 s | 886 ms | 2.36 s | 3.14 s |
+| Updated, colors | 2501 ms | 2 | 1.94 s | 550 ms | 2.70 s | 2.70 s |
+
+The real page received synthetic status replies based on the guest monitor. All 96 incoming tone samples passed. All four runs decoded 14.91 to 14.99 fps, reported zero transform errors and denied renewed capture while allowing the desktop to continue. Clipboard, file drop and download checks passed in the motion run. The [runner](tests/media/README.md#offline-proxmox-lab) samples every quarter second during hang-up. These targeted timings exclude network transit, physical devices, a real appointment and capture starting and ending entirely between ordinary polls. No memory or CPU improvement is inferred from the first run after boot.
+
+Verified cleanup, shut down the isolated VM and retained snapshot `isolatedrelease` alongside the two prior test states. The restriction checks and synthetic input setup remain confined to the harness. All 24 Chrome page cases passed, including a 1.4-second delayed stream reply, return to screen-only cadence and an access refusal during capture. Installed matching pages on the retained broker and guest with the updated guest launcher and capture monitor. Verified the three hashes and all 19 service checks.
+
 ## December 21 controller certificate inventory
 
 Ran the [controller check](pilot/SETUP.md#check-the-controller-trust-copies) with the assigned VM asleep, then after a controlled 18.5-second cold start to the tunnel, then again after stopping it. Exit codes were 3, 0 and 3. All four running containers could see the exact expected contents of their read-only trust mounts. The manager's broker and frontend and the running guest's NetBird process used the expected public pin path. The separate peer certificate check verified the live broker and launcher, their address bindings and the proxy's CA. All 19 workspace checks passed with the VM running.
@@ -41,6 +70,8 @@ Applied the [three-route idle timeout](netbird/README.md#keep-private-controller
 Counted messages containing timeout in the error or message fields for the named paths. The first minute included connections established before reload. The final interval also had no matching 502 or RST_STREAM messages on the broker. Across 91 observations at two-second intervals the manager always had a valid proxy decision. Maximum observed age was 23.81 seconds. This excludes long idle periods and does not test the new 30-minute boundary.
 
 Installed one hour of aggregate proxy history in the [private operator page](pilot/README.md#operator-dashboard). Reloaded only the Mac workspace supervisor while the guest was idle. Health returned in about four seconds, the bookmark was byte-identical and all five signed-out paths redirected with the expected callback and PKCE. The first status sample showed pending certificate and advisory probes. Chrome checks passed once the second sample arrived, including five viewport widths, historical failures independent of current status, refresh and no external requests.
+
+**Follow-up at the new interval.** From 22:28:20 to 23:01:40 UTC the three routes logged one timeout each, clustered at 22:58:07–15. The Job duration was 1800 seconds with HTTP 502. The change reduced the frequency of quiet-stream reconnects. It did not eliminate them. The Mac sampled 78 valid proxy decisions through 23:01 UTC. The assigned VM woke and the service checks passed across the interval. No employee was in a call. The sampled decisions cannot rule out a brief interruption. Repeat with an active call across that boundary before changing the stream policy again.
 
 ## December 21 pre-shift wake
 
