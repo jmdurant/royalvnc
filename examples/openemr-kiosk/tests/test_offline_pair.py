@@ -1,0 +1,130 @@
+"""Safety checks for the isolated two-guest harness. No actual VM access."""
+
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import offline_pair as pair
+
+
+class OfflinePairTests(unittest.TestCase):
+    def test_guest_exec_requires_an_offline_clone(self):
+        clean = "name: dod-pair-124\nonboot: 0\nserial0: socket\n"
+        with patch.object(pair.subprocess, "check_output") as config:
+            config.return_value = clean
+            pair.verify("124")
+            for bad in (
+                "name: dod-pair-125\nonboot: 0",
+                "name: dod-pair-124\nonboot: 1",
+                clean + "net0: virtio=lab",
+                clean + "net5: virtio=lab",
+                clean + "hostpci0: test",
+                clean + "usb1: test",
+                clean + "args: custom",
+                clean + "serial0: /dev/tty0",
+                clean + "hookscript: custom",
+                clean + "virtiofs0: shared",
+                clean + "template: 1",
+            ):
+                config.return_value = bad
+                with self.subTest(config=bad), self.assertRaises(RuntimeError):
+                    pair.verify("124")
+            with self.assertRaises(RuntimeError):
+                pair.verify("-1")
+
+    def test_all_guest_programs_parse(self):
+        for task in (
+            pair.PREPARE,
+            pair.START,
+            pair.STOP,
+            pair.OBSERVE,
+            pair.CLEANUP,
+            pair.PROVIDER,
+        ):
+            with self.subTest(step=task.splitlines()[1]):
+                subprocess.run(
+                    ["bash", "-n"], input=pair.CHECK + task, text=True, check=True
+                )
+
+    def test_wait_handles_slow_cloud_init_without_starting_a_vm(self):
+        with (
+            patch.object(pair, "verify"),
+            patch.object(
+                pair.subprocess, "check_output", return_value="status: running"
+            ),
+            patch.object(
+                pair, "run", side_effect=[RuntimeError("boot"), [], []]
+            ) as guest,
+            patch.object(pair.time, "sleep") as pause,
+        ):
+            pair.wait_for_pair(["124", "125"])
+            self.assertEqual(guest.call_count, 3)
+            pause.assert_called_once_with(4)
+        with (
+            patch.object(pair, "verify"),
+            patch.object(
+                pair.subprocess, "check_output", return_value="status: stopped"
+            ),
+            patch.object(pair, "run") as guest,
+            self.assertRaises(RuntimeError),
+        ):
+            pair.wait_for_pair(["124", "125"])
+        guest.assert_not_called()
+
+    def test_shutdown_requires_both_profiles_clean_and_verifies_power_state(self):
+        with (
+            patch.object(pair, "verify"),
+            patch.object(pair, "run", side_effect=[[], RuntimeError("busy")]),
+            patch.object(pair.subprocess, "run") as power,
+            self.assertRaises(RuntimeError),
+        ):
+            pair.shutdown(["124", "125"])
+        power.assert_not_called()
+        with (
+            patch.object(pair, "verify"),
+            patch.object(pair, "run", return_value=[]),
+            patch.object(pair.subprocess, "run") as power,
+            patch.object(
+                pair.subprocess, "check_output", return_value="status: stopped"
+            ),
+        ):
+            pair.shutdown(["124", "125"])
+            self.assertEqual(
+                [call.args[0] for call in power.call_args_list],
+                [["qm", "shutdown", vm, "--timeout", "90"] for vm in ("124", "125")],
+            )
+
+    def test_cleanup_failure_on_one_guest_still_cleans_the_other(self):
+        cleared = []
+
+        def run(vm, command):
+            if command == pair.PREPARE:
+                return [vm] * 3
+            if command == pair.CLEANUP:
+                cleared.append(vm)
+                if vm == "125":
+                    raise RuntimeError("Simulated guest shutdown")
+
+        with (
+            patch.object(pair, "run", side_effect=run),
+            patch.object(pair, "measure", side_effect=ValueError("Observation failed")),
+            self.assertRaisesRegex(RuntimeError, "cleanup"),
+        ):
+            pair.check(["124", "125"])
+        self.assertEqual(cleared, ["125", "124"])
+
+    def test_agent_failure_cannot_log_credentials(self):
+        with (
+            patch.object(pair, "verify"),
+            patch.object(
+                pair.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [],
+                    0,
+                    stdout=b'{"exitcode":1,"out-data":"private","err-data":"private"}',
+                ),
+            ),
+            self.assertRaisesRegex(RuntimeError, "^VM 125 failed at observe$"),
+        ):
+            pair.run("125", pair.OBSERVE)
