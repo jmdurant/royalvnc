@@ -8,15 +8,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-if __package__:
-    from launcher import idle
-else:
-    import idle
-
 ROOT = Path("/etc/dod-kiosk")
 
 
-def inventory():
+def inventory(*, allow_unlabelled=False):
     osinfo = platform.freedesktop_os_release()
     if osinfo.get("ID") != "debian" or osinfo.get("VERSION_CODENAME") != "trixie":
         raise ValueError("Expected Debian 13")
@@ -50,9 +45,14 @@ def inventory():
             running = dict(included).get(
                 "linux", revision if source == "linux" else None
             )
+    release = ROOT / "release"
     return {
-        "release": (ROOT / "release").read_text().strip(),
-        "architecture": idle.output("dpkg", "--print-architecture"),
+        "release": "unlabelled"
+        if allow_unlabelled and not release.exists()
+        else release.read_text().strip(),
+        "architecture": subprocess.check_output(
+            ["dpkg", "--print-architecture"], text=True, timeout=5
+        ).strip(),
         "kernel": platform.release(),
         "kernel_source": running,
         "reboot": Path("/run/reboot-required").exists(),
@@ -62,6 +62,11 @@ def inventory():
 
 
 def request(op, asset, ticket):
+    if __package__:
+        from launcher import idle
+    else:
+        import idle
+
     identity = (ROOT / "asset").read_text().strip()
     if identity != asset or not re.fullmatch("[0-9a-f]{64}", identity):
         raise ValueError("Incorrect assignment")

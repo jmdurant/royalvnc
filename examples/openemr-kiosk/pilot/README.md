@@ -23,6 +23,8 @@ The operator controls apply only to the commissioned VM 2102. They compare its n
 
 The installed bookmark is `OpenEMR Workspace.webloc`. Its target comes from the deployment profile. The private edge routes signed-out requests to NetBird. The supervisor checks the workspace and desktop redirects, private clinic service, current reverse proxy source, Directory decision and installed clinic binding. The [clinic login agent](SETUP.md#connect-the-retained-clinic) must also be installed. The [warm Safari acceptance run](../TESTING.md#safari-through-the-retained-https-bookmark) covered Google login, the dashboard, a synthetic search and cleanup.
 
+Use `python3 -B workspace.py advisories` for the [scheduled advisory checks](SETUP.md#schedule-advisory-checks). Review a 10 exit separately from availability. A powered-off desktop can have a fresh scan of an older, cached inventory.
+
 ## Reinstall the supervisor
 
 From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.

@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 advisory monitoring and package correction
+
+The [scheduled checks](pilot/SETUP.md#schedule-advisory-checks) read 531 installed packages, 365 source/version pairs and the running Linux source revision 6.12.111-1 through the assigned VM's agent. The Debian feed timestamp was 2026-12-21 21:11:41 UTC and the CISA KEV catalog was 2026.12.18. Two KEV source matches triggered review. The upstream baseline held 223 OpenEMR and two NetBird notices. A repeat produced no new notices. These counts do not establish applicability.
+
+With the desktop drained, updated only `libbrotli1:arm64` from `1.1.0-2+b7` to [Debian's fixed revision](https://security-tracker.debian.org/tracker/CVE-2026-111497) `1.1.0-2+deb13u1` on the assigned guest and its manager. Verified the archive against signed APT metadata and SHA-256 `a8caceeddd3a407888234ef488e0a773299e05fac703c8695166a0a9bc86587f`. Both package audits were clean. A guest launcher and cleanup trial passed with a first claim in 773 ms. Shut the idle guest down, restarted seven manager services using old mappings and found no stale library mapping. The local management listeners remained on loopback. The disconnected test clone and original template retain the earlier library.
+
+With the guest off, a repeat check used the cached snapshot, kept its prior collection time and left the guest stopped. All 19 service checks passed. A separate start reached the guest tunnel in 18.7 seconds. Both persistent timers were enabled and both oneshot checks ran successfully. Reinstalling from the Mac repeated the live check. Of 4,957 source/advisory pairs, 3,798 had a fixed revision across 15 sources including 3,689 Linux matches. Another 139 source names lacked tracker entries. The remaining KEV match was [OpenSSH CVE-2026-123158](https://security-tracker.debian.org/tracker/CVE-2026-123158). Debian excludes its shipped binaries in the notes. The hosts use glibc and PAM. Retained the raw match. The Mac status command reported review required. Automatic replacement remains disabled.
+
 ## December 21 browser update and rollback
 
 The retained guest had the earlier Debian 13 Arm64 Chromium build. The manager's signed security index and [Debian tracker](https://security-tracker.debian.org/tracker/source-package/chromium) listed `156.0.8078.159-1~deb13u1`. Verified the three candidate archives against that index and the rollback set against the guest's earlier unexpired index. The private manager review directory contains both sets. The manifest digest is `2f9c0c0ea4ba3135e69700badd3b33d90f7003334494c47e8554730f8586a5a7`.

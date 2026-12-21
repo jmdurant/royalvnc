@@ -259,6 +259,14 @@ class LifecycleTests(unittest.TestCase):
             self.schedule()
         self.remote.assert_not_called()
 
+    def test_unlabelled_release_cannot_be_promoted_even_with_matching_review(self):
+        self.snapshot["release"] = "unlabelled"
+        self.report["fingerprint"] = fleet.fingerprint(self.report)
+        fleet.save(self.path, self.report)
+        with self.assertRaisesRegex(fleet.Refusal, "release label"):
+            fleet.eligible(self.new, "unlabelled", self.report["fingerprint"])
+        self.remote.assert_not_called()
+
     def test_failed_collection_rescans_cached_snapshot(self):
         self.remote.side_effect = OSError()
         with (
@@ -277,6 +285,12 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(fleet.refresh(), 10)
             scan.assert_called_once()
             self.assertFalse(fleet.load(self.path)["live"])
+            self.assertEqual(fleet.load(self.path)["collected"], self.now)
+            self.snapshot["asset"] = asset(LOCAL)
+            fleet.save(self.path, self.report)
+            with self.assertRaisesRegex(fleet.Refusal, "different assignment"):
+                fleet.refresh()
+            self.assertFalse(fleet.load(self.root / "refresh.json")["complete"])
 
     def test_duplicate_target_or_assignee_change_rejected(self):
         for desk in [

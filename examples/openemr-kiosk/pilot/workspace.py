@@ -153,6 +153,17 @@ class Workspace:
             raise ValueError("Unexpected manager")
         return row["status"]
 
+    def advisories(self):
+        if self.cfg.assignment != "https":
+            raise ValueError("Requires commissioned HTTPS deployment")
+        command = (
+            "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.package_check status "
+            + self.cfg.fingerprint()
+        )
+        return json.loads(
+            output([*self.manager_ssh(), self.cfg.node, command], timeout=30)
+        )
+
     def certificates(self):
         if self.cfg.assignment != "https":
             raise ValueError("Requires commissioned HTTPS deployment")
@@ -579,6 +590,13 @@ def main():
         app.supervise()
     elif action in ("start", "stop"):
         print(app.manager(action))
+    elif action == "advisories":
+        report = app.advisories()
+        print(json.dumps(report, sort_keys=True))
+        if report["overdue"] or not all(report["timers"].values()):
+            sys.exit(1)
+        if report["review"] or report["inventory_overdue"]:
+            sys.exit(10)
     elif action == "certificates":
         report = app.certificates()
         print(json.dumps(report, sort_keys=True))
@@ -597,7 +615,7 @@ def main():
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
         sys.exit(
-            "Usage: workspace.py install|install-clinic|check|certificates|start|stop|open|supervise|serve-clinic"
+            "Usage: workspace.py install|install-clinic|check|certificates|advisories|start|stop|open|supervise|serve-clinic"
         )
 
 

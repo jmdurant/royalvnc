@@ -87,8 +87,12 @@ def remote(desk, op, ticket=""):
         timeout=45,
         check=True,
     )
-    require(len(result.stdout) < 2_000_000, "Unexpected guest response")
-    response = json.loads(result.stdout)
+    return parse_response(result.stdout, key, op)
+
+
+def parse_response(payload, key, op):
+    require(len(payload) < 2_000_000, "Unexpected guest response")
+    response = json.loads(payload)
     require(response["asset"] == key, "Guest identity changed")
     if op != "inventory":
         return response["state"]
@@ -135,14 +139,14 @@ def watch():
     incoming = advisories.upstream(previous["checked"] - 3600)
     old = previous["notices"]
     changes = {k: v for k, v in incoming.items() if old.get(k) != v}
-    save(path, {"checked": now, "notices": {**old, **changes}})
+    save(path, {"checked": now, "notices": {**old, **changes}, "changed": len(changes)})
     print("Upstream advisories for review", len(changes))
     for name, notice in changes.items():
         print(name, notice["project"])
     return 10 if changes else 0
 
 
-def refresh():
+def refresh(collect=None):
     save(STATE / "refresh.json", {"complete": False})
     assets = inventory()
     tracker, kev, metadata = advisories.feeds()
@@ -151,7 +155,7 @@ def refresh():
         path = STATE / (key + ".json")
         now = int(time.time())
         try:
-            snapshot = remote(desk, "inventory")
+            snapshot = (collect or remote)(desk, "inventory")
             collected = now
             live = True
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
@@ -161,6 +165,10 @@ def refresh():
                 continue
             previous = load(path)
             snapshot, collected = previous["snapshot"], previous["collected"]
+            require(
+                snapshot["asset"] == key,
+                "Cached inventory belongs to a different assignment",
+            )
             live = False
         matches = advisories.scan(snapshot, tracker, kev)
         report = dict(
@@ -206,6 +214,7 @@ def eligible(desk, release, expected):
         "Need a fresh live scan",
     )
     require(snap.get("kernel_source"), "Unknown running kernel")
+    require(snap["release"] != "unlabelled", "No commissioned release label")
     require(
         not (BROKER / "maintenance" / asset(desk)).exists()
         or (STATE / "job.json").exists()

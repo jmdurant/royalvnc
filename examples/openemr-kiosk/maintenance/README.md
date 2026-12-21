@@ -1,5 +1,7 @@
 # Workspace maintenance pilot
 
+For the retained single-VM HTTPS pilot use the [advisory-only installer](../pilot/SETUP.md#schedule-advisory-checks) instead. It reads the existing QEMU guest agent and shares the scanner and state format. Do not run both schedulers on one manager.
+
 This optional controller runs on the Debian 13 management peer beside the [broker](../proxmox/workspace.md). It uses systemd timers, local files and restricted SSH. It has no HTTP listener. The browser can request its assigned desktop and end a session. It cannot select an image, administer hosts or approve a switch.
 
 | Command | Behavior |

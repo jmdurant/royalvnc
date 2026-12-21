@@ -1,0 +1,25 @@
+[Unit]
+Description=Retained workspace advisory check (%i)
+Wants=network-online.target
+After=network-online.target pve-cluster.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/dod-workspace
+ExecStart=/usr/bin/python3 -B -m pilot.package_check %i
+SuccessExitStatus=10
+StateDirectory=dod-fleet
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+MemoryHigh=950M
+MemoryMax=1200M
+Nice=15
+TimeoutStartSec=15min
