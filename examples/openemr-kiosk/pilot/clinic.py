@@ -8,6 +8,7 @@ import json
 import os
 import re
 import secrets
+import selectors
 import shutil
 import signal
 import socket
@@ -17,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from email.parser import BytesParser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler
@@ -270,7 +271,10 @@ def params(query, limit=12):
 
 
 def start_query(cfg, scopes, raw):
-    query = params(raw, 8)
+    return validate_start(cfg, scopes, params(raw, 8))
+
+
+def validate_start(cfg, scopes, query):
     for key in ("state", "code_challenge"):
         require(re.fullmatch("[a-zA-Z0-9_-]{43}", query[key]))
     require(
@@ -709,6 +713,54 @@ class SearchTiming:
                 tmp.unlink(missing_ok=True)
 
 
+class SignIns:
+    """Select one registered client on the shared browser and broker listener."""
+
+    def __init__(self, apps):
+        apps = tuple(apps)
+        require(apps)
+        self.authority = apps[0].cfg.authority("clinic")
+        self.origin = apps[0].cfg.origin("clinic")
+        self.clients = {}
+        seen = set()
+        for app in apps:
+            cfg = app.cfg
+            require(
+                cfg.authority("clinic") == self.authority
+                and cfg.origin("clinic") == self.origin
+                and app.scope == apps[0].scope
+            )
+            for key, value in (
+                ("client", cfg.provider_client),
+                ("callback", cfg.callback()),
+                ("subject", app.uid),
+                ("user", app.binding["uuid"].lower()),
+                ("staff", app.binding["staff_id"]),
+                ("email", app.binding["staff_email"].casefold()),
+            ):
+                require(value and (key, value) not in seen)
+                seen.add((key, value))
+            self.clients[cfg.provider_client] = app
+
+    def client(self, fields):
+        app = self.clients.get(fields["client_id"])
+        require(app and fields["redirect_uri"] == app.cfg.callback())
+        return app
+
+    def browser(self, header):
+        # Cookie parsers can silently choose the last of two identical names.
+        pairs = (part.strip().partition("=") for part in header.split(";"))
+        (cookie,) = (value for key, _, value in pairs if key.strip() == COOKIE)
+        require(re.fullmatch("[A-Za-z0-9_-]+", cookie))
+        (app,) = (
+            app
+            for app in self.clients.values()
+            if app.session
+            and secrets.compare_digest(app.session.get("cookie", ""), cookie)
+        )
+        return app
+
+
 class Handler(BaseHTTPRequestHandler):
     # No access/error log. A request target can contain a Google code or state.
     timeout = 8
@@ -738,9 +790,7 @@ class Handler(BaseHTTPRequestHandler):
             )
         if html:
             action = (
-                self.server.clinic.cfg.callback()
-                if self.path == CONSENT
-                else "https://accounts.google.com"
+                self.callback if self.path == CONSENT else "https://accounts.google.com"
             )
             self.send_header(
                 "Content-Security-Policy",
@@ -784,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
                             "stage": self.path.split("?")[0].split("/")[-1],
                             "type": type(error).__name__,
                             "origin_matches": self.headers.get("Origin")
-                            == self.server.clinic.cfg.origin("clinic"),
+                            == self.server.signins.origin,
                             "same_origin": self.headers.get("Sec-Fetch-Site")
                             == "same-origin",
                             "has_cookie": COOKIE + "="
@@ -802,17 +852,18 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_OPTIONS = dispatch
 
     def route(self):
-        app = self.server.clinic
-        cfg = app.cfg
+        site = self.server.signins
         require(
-            self.one("Host") == cfg.authority("clinic") == self.one("X-DOD-Authority")
+            self.one("Host") == site.authority == self.one("X-DOD-Authority")
             and "Transfer-Encoding" not in self.headers
             and "#" not in self.path
             and self.path.startswith("/")
             and not self.path.startswith("//")
         )
         role = self.one("X-DOD-Clinic")
+        require(role in self.server.roles)
         if role == "check":
+            app = self.server.desktop
             require(self.command == "GET" and self.path == "/_pilot/clinic")
             require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
             app.registration()
@@ -832,6 +883,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             require(self.headers.get_all("Content-Length", ["0"]) == ["0"])
         if role == "api":
+            # The socket, never a request field or bearer, identifies the VM.
+            app = self.server.desktop
             require(
                 not post
                 and self.one("Origin") == GUEST
@@ -851,6 +904,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if role == "token":
             require(post and path == TOKEN and "Origin" not in self.headers)
+            app = site.client(params(body.decode("ascii"), 6))
             return self.reply(200, app.redeem(body, self.one("X-DOD-Lease")))
         require(
             role == "browser"
@@ -860,21 +914,19 @@ class Handler(BaseHTTPRequestHandler):
         )
         if post:
             require(
-                self.one("Origin") == cfg.origin("clinic")
+                self.one("Origin") == site.origin
                 and self.one("Sec-Fetch-Site") == "same-origin"
             )
         if path == START:
-            args = start_query(cfg, app.scope, raw)
+            args = params(raw, 8)
+            app = site.client(args)
+            validate_start(app.cfg, app.scope, args)
             app.verify(raw)
             return self.reply(
                 303, location=app.authorize(args), cookie=app.session["cookie"]
             )
-        cookie = SimpleCookie(self.one("Cookie"))
-        require(
-            COOKIE in cookie
-            and app.session
-            and secrets.compare_digest(app.session["cookie"], cookie[COOKIE].value)
-        )
+        app = site.browser(self.one("Cookie"))
+        self.callback = app.cfg.callback()
         app.verify()
         status, location, data = app.advance(path, raw, body)
         return self.reply(
@@ -887,8 +939,69 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(socketserver.UnixStreamServer):
+    def __init__(self, address, signins, *, desktop=None, timing=None):
+        # One commissioned VM keeps its existing combined listener. A pool
+        # needs a shared sign-in socket plus one private API socket per VM.
+        self.signins = signins
+        self.roles = (
+            {"browser", "token"}
+            if desktop is None or len(signins.clients) == 1
+            else set()
+        )
+        if desktop is not None:
+            require(
+                signins.clients.get(desktop.cfg.provider_client) is desktop
+                and timing is not None
+            )
+            self.desktop = desktop
+            self.search_timing = timing
+            self.roles.update(("check", "api"))
+        super().__init__(str(address), Handler)
+
     def handle_error(self, *args):
         pass
+
+
+@contextmanager
+def listeners(shared, assignments):
+    """Serve one serial state machine across the shared and VM-only sockets.
+
+    Assignments are (app, private socket path, private timing directory).
+    Only a single commissioned VM can reuse the shared socket for its API.
+    """
+    assignments = tuple(assignments)
+    site = SignIns(app for app, _, _ in assignments)
+    shared = Path(shared).resolve()
+    sockets = {Path(path).resolve() for _, path, _ in assignments}
+    folders = {Path(folder).resolve() for _, _, folder in assignments}
+    require(len(folders) == len(sockets) == len(assignments))
+    require((shared in sockets) == (len(assignments) == 1))
+
+    with ExitStack() as stack:
+        selector = stack.enter_context(selectors.DefaultSelector())
+
+        def register(path, **kwargs):
+            path = Path(path)
+            server = Server(path, site, **kwargs)
+            stack.callback(path.unlink, missing_ok=True)
+            stack.enter_context(server)
+            server.timeout = 0
+            selector.register(server, selectors.EVENT_READ)
+
+        if len(assignments) > 1:
+            register(shared)
+        for app, path, folder in assignments:
+            register(path, desktop=app, timing=SearchTiming(folder))
+
+        def poll(timeout=1):
+            # Sweep on idle ticks too, including after the last viewer closes.
+            for event in selector.select(timeout) or [None]:
+                if event is not None:
+                    event[0].fileobj.handle_request()
+                for app, _, _ in assignments:
+                    app.sweep()
+
+        yield poll
 
 
 def serve(app, db):
@@ -897,16 +1010,11 @@ def serve(app, db):
     if SOCKET.exists():
         owned(SOCKET, stat.S_ISSOCK)
         SOCKET.unlink()
-    with Server(str(SOCKET), Handler) as server:
-        server.clinic = app
-        server.search_timing = SearchTiming(LAB)
-        server.timeout = 1
+    with listeners(SOCKET, [(app, SOCKET, LAB)]) as poll:
         try:
             while db.poll() is None:
-                server.handle_request()
-                app.sweep()
+                poll()
         finally:
-            SOCKET.unlink(missing_ok=True)
             if db.poll() is None:
                 app.revoke()
 

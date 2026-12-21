@@ -34,15 +34,26 @@ class ClinicTest(unittest.TestCase):
         )
         self.app = Mock(
             cfg=self.cfg,
+            uid="123",
+            binding={
+                "uuid": "first",
+                "staff_id": 2,
+                "staff_email": "one@example.invalid",
+            },
             session=None,
             bearer=None,
             cleanup_pending=False,
             scope="openid api:oemr user/Patient.read",
         )
         self.socket = self.directory / "c"
-        self.server = self.enterContext(clinic.Server(str(self.socket), clinic.Handler))
-        self.server.clinic = self.app
-        self.server.search_timing = clinic.SearchTiming(self.directory)
+        self.server = self.enterContext(
+            clinic.Server(
+                self.socket,
+                clinic.SignIns([self.app]),
+                desktop=self.app,
+                timing=clinic.SearchTiming(self.directory),
+            )
+        )
         self.args = {
             "client_id": self.cfg.provider_client,
             "redirect_uri": self.cfg.callback(),
@@ -80,6 +91,107 @@ class ClinicTest(unittest.TestCase):
         conn.close()
         thread.join(timeout=4)
         return response.status
+
+    def colleague(self):
+        return Mock(
+            cfg=replace(self.cfg, provider_client="client-c", desktop="another"),
+            uid="456",
+            binding={
+                "uuid": "second",
+                "staff_id": 3,
+                "staff_email": "two@example.invalid",
+            },
+            scope=self.app.scope,
+            session=None,
+        )
+
+    def test_ambiguous_identity_or_mixed_site_rejected_at_startup(self):
+        for field in self.app.binding:
+            other = self.colleague()
+            value = self.app.binding[field]
+            other.binding[field] = value.upper() if isinstance(value, str) else value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                clinic.SignIns([self.app, other])
+        for changes in (
+            {"uid": self.app.uid},
+            {"scope": "openid"},
+            {"cfg": replace(self.cfg, desktop="another")},
+            {"cfg": replace(self.cfg, provider_client="another")},
+            {"cfg": replace(self.colleague().cfg, clinic="other")},
+        ):
+            other = self.colleague()
+            other.configure_mock(**changes)
+            with self.subTest(fields=list(changes)), self.assertRaises(ValueError):
+                clinic.SignIns([self.app, other])
+
+    def test_unknown_duplicate_or_completed_cookie_never_picks_first_account(self):
+        other = self.colleague()
+        site = clinic.SignIns([self.app, other])
+        cookie = clinic.COOKIE + "=second"
+        self.app.session = {"cookie": "first"}
+        other.session = {"cookie": "second"}
+        self.assertIs(site.browser("other=ignore; " + cookie), other)
+        for bad in ("", "wrong=second", cookie + "; " + clinic.COOKIE + "=first"):
+            with self.assertRaises(ValueError):
+                site.browser(bad)
+        for session in (None, {"step": clinic.TOKEN}, {"cookie": "first"}):
+            other.session = session
+            with self.assertRaises(ValueError):
+                site.browser(
+                    cookie if session != self.app.session else clinic.COOKIE + "=first"
+                )
+
+    def test_listener_checks_binding_before_consuming_exchange(self):
+        self.app.redeem.return_value = b"{}"
+        valid = {
+            "client_id": self.cfg.provider_client,
+            "redirect_uri": self.cfg.callback(),
+        }
+        for body in (
+            b"bad",
+            urlencode({**valid, "client_id": "unknown"}).encode(),
+            urlencode(
+                {**valid, "redirect_uri": self.colleague().cfg.callback()}
+            ).encode(),
+            urlencode(valid).encode() + b"&client_id=unknown",
+        ):
+            result = self.request(
+                clinic.TOKEN,
+                method="POST",
+                route="token",
+                body=body,
+                **{"Content-Type": clinic.FORM, "X-DOD-Lease": secrets.token_hex(32)},
+            )
+            self.assertEqual(result, 403)
+        self.app.redeem.assert_not_called()
+
+    def test_listener_layout_and_idle_sweeps(self):
+        other = self.colleague()
+        shared, first, second, folder = (
+            self.directory / name for name in ("shared", "a", "b", "other")
+        )
+        folder.mkdir()
+        one = self.app, first, self.directory
+        two = other, second, folder
+        for wrong in (
+            (other, first, folder),
+            (other, shared, folder),
+            (other, second, self.directory),
+        ):
+            with self.assertRaises(ValueError), clinic.listeners(shared, [one, wrong]):
+                self.fail("Overlapping routes or receipts")
+        with clinic.listeners(shared, [one, two]) as poll:
+            for path in (shared, first, second):
+                self.assertTrue(path.is_socket())
+            poll(0)
+            self.app.sweep.assert_called_once_with()
+            other.sweep.assert_called_once_with()
+        for path in (shared, first, second):
+            self.assertFalse(path.exists())
+        with clinic.listeners(first, [one]) as poll:
+            poll(0)
+            self.assertTrue(first.is_socket())
+        self.assertFalse(first.exists())
 
     def test_mfa_refusal_explains_retry_and_consumes_session(self):
         self.app.advance.side_effect = lambda *args: clinic.Clinic.advance(
@@ -309,10 +421,13 @@ class ClinicTest(unittest.TestCase):
             self.assertEqual(call.call_count, 2)
 
     def test_private_exchange_requires_lease(self):
+        body = urlencode(
+            {"client_id": self.cfg.provider_client, "redirect_uri": self.cfg.callback()}
+        ).encode()
         args = dict(
             method="POST",
             route="token",
-            body=b"request",
+            body=body,
             **{"Content-Type": clinic.FORM},
         )
         self.assertEqual(self.request(clinic.TOKEN, **args), 403)
@@ -322,7 +437,7 @@ class ClinicTest(unittest.TestCase):
         self.assertEqual(
             self.request(clinic.TOKEN, **args, **{"X-DOD-Lease": digest}), 200
         )
-        self.app.redeem.assert_called_once_with(b"request", digest)
+        self.app.redeem.assert_called_once_with(body, digest)
 
     def grant(self):
         (self.directory / "scopes").write_text("openid")

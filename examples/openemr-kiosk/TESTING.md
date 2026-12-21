@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 shared clinic sign-in
+
+The [two-clinician replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) passed twice using the retained inputs and the five-scope provider profile. The old test chose a recipient in the test's token transport. In these runs both authorization flows and the broker's two exchanges reached one HTTP handler on one Unix socket. The handler consumed separate sign-in receipts, emitted each desktop's own consent form policy, and refused mixed callbacks, duplicate cookies and reuse of a completed sign-in cookie.
+
+Each private desktop socket rejected the other grant. The shared socket refused patient searches. Each correct search returned zero records, produced its own completion time and appeared in the stock API audit under the expected staff ID. The idle sweep cleared the first clinician's access and refresh tokens after lease withdrawal while the second still searched. Disabling the second OpenEMR account cleared its tokens. Re-enabling it did not reactivate the previous bearer. No persistent consent remained.
+
+The Python suite passed 251 tests, including rejection of duplicate identities, mixed clinic sites, ambiguous session cookies and reused timing or socket paths. The live pilot still serves one assigned desktop. This exercise used synthetic Google and guest responses and local HTTP over Unix sockets.
+
 ## December 21 manager suspension
 
 Installed the [local suspension policy](pilot/SETUP.md#install-local-suspension) with the assigned VM stopped and no active clinical grants. Verified the previous policy digest, broker receipt and the registered Directory decision under the broker service account. The installed operator lookup returned approved and the private suspension directory was empty. Pre-shift planning succeeded without a start. The signed-out routes and all 19 service checks passed. The tester's assignment, Google account and NetBird permissions were unchanged.

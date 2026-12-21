@@ -8,9 +8,10 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import parse_qs, parse_qsl, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import check as lab
 
@@ -31,6 +32,86 @@ def together(a, b, action):
     with ThreadPoolExecutor(2) as pool:
         left, right = (pool.submit(action, user) for user in (a, b))
         return left.result(), right.result()
+
+
+SHARED = lab.lab / "signin.sock"
+HOST = "clinic.invalid"
+SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
+
+
+class LocalHTTP(http.client.HTTPConnection):
+    """Replace only the reverse proxy's TLS hop with a private Unix socket."""
+
+    def __init__(
+        self, host, port=None, *, timeout=15, context=None, role="token", address=SHARED
+    ):
+        assert host == HOST and port in (None, 443)
+        super().__init__(host, timeout=timeout)
+        self.role = role
+        self.address = str(address)
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.address)
+
+    def request(self, method, path, body=None, headers=None):
+        if self.role == "token":
+            assert method == "POST" and path == lab.prefix + clinic.TOKEN
+            path = clinic.TOKEN
+        super().request(
+            method,
+            path,
+            body,
+            {
+                **(headers or {}),
+                "X-DOD-Authority": HOST,
+                "X-DOD-Clinic": self.role,
+            },
+        )
+
+
+def request(path, *, headers=None, body=None, role="browser", address=SHARED):
+    conn = LocalHTTP(HOST, role=role, address=address)
+    try:
+        conn.request("POST" if body is not None else "GET", path, body, headers)
+        resp = conn.getresponse()
+        return resp.status, resp.headers, resp.read()
+    finally:
+        conn.close()
+
+
+@contextmanager
+def gateway(employees):
+    assignments = [(e.adapter, e.address, e.folder) for e in employees]
+    stop = threading.Event()
+
+    def run(poll):
+        while not stop.is_set():
+            poll(0.05)
+
+    def subject(cfg, fixture, action, digest=None):
+        (e,) = (e for e in employees if e.adapter.cfg is cfg)
+        clinic.require(e.active and fixture is e.record)
+        if action == "claim":
+            manager.claim(e.key, digest, time.clock_gettime(time.CLOCK_BOOTTIME))
+        elif action == "active":
+            clinic.require(digest == e.digest)
+        else:
+            clinic.require(action == "check" and digest is None)
+        return e.subject
+
+    with (
+        patch.object(clinic, "subject", subject),
+        clinic.listeners(SHARED, assignments) as poll,
+        ThreadPoolExecutor(1) as pool,
+    ):
+        thread = pool.submit(run, poll)
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.result(timeout=20)
 
 
 class Employee:
@@ -58,7 +139,16 @@ class Employee:
         self.broker = broker
         self.b = lab.ClinicBrowser("google_only", employee=self.record, clients=clients)
         self.adapter = self.b.adapter
-        self.adapter.lease = self.check
+        self.adapter.cfg.authority = lambda role: HOST
+        self.adapter.cfg.assignment = "https"
+        # Keep the real lease and registration checks. Only the manager's
+        # remote Directory and guest state are supplied by the test.
+        del self.adapter.lease
+        self.folder = lab.lab / ("timing-" + self.session[:8])
+        self.folder.mkdir(mode=0o700)
+        self.address = self.folder / "api"
+        self.clinic_cookie = ""
+        self.b.send = self.browser
         self.claim = {
             "PATH_INFO": "/guest-handoff",
             "HTTP_X_DOD_SESSION": self.session,
@@ -66,8 +156,33 @@ class Employee:
             "HTTP_X_DOD_SERVER": broker.server,
         }
 
-    def check(self, digest):
-        clinic.require(self.active and digest == self.digest)
+    def browser(self, path, query=None, data=None, extra=None):
+        self.b.extra = extra
+        target = clinic.OAUTH + path
+        headers = {}
+        if query:
+            target += "?" + urlencode(query)
+        if self.clinic_cookie:
+            headers["Cookie"] = self.clinic_cookie
+        body = None
+        if data is not None:
+            body = urlencode(data, doseq=True).encode()
+            headers.update(
+                {
+                    "Content-Type": clinic.FORM,
+                    "Origin": self.adapter.cfg.origin("clinic"),
+                    "Sec-Fetch-Site": "same-origin",
+                }
+            )
+        status, reply, content = request(target, headers=headers, body=body)
+        if "Set-Cookie" in reply:
+            assert "Secure; HttpOnly; SameSite=Lax" in reply["Set-Cookie"]
+            self.clinic_cookie = reply["Set-Cookie"].split(";")[0]
+        if path == "scope-authorize-confirm":
+            assert reply["Content-Security-Policy"].endswith(
+                " " + self.record["callback"]
+            )
+        return status, reply.get("Location", ""), content
 
     def handle(self, env):
         return self.broker.handle(self.desk, self.subject, env)
@@ -76,14 +191,10 @@ class Employee:
         rc, url, headers = self.handle({"PATH_INFO": "/signin"})
         assert rc == "200 OK"
         raw = urlsplit(url.decode()).query
-        manager.claim(
-            self.key,
-            hashlib.sha256(raw.encode()).hexdigest(),
-            time.clock_gettime(time.CLOCK_BOOTTIME),
-        )
         self.b.args = dict(parse_qsl(raw))
         self.cookie = headers[0][1].split(";")[0]
         self.values = lab.consent(self.b, recent=True)
+        assert not (lab.lab / (self.key + ".signin")).exists()
 
     def consent(self):
         status, url, _ = self.b.send("device/code", data={**self.values, "proceed": 1})
@@ -123,53 +234,33 @@ class Employee:
         self.auth = "Bearer " + granted["access_token"]
         assert self.handle(self.claim)[0] == "425 Too Early"
 
-    def search(self):
-        status, body = self.adapter.read(
-            clinic.SEARCH, {"name": "labtest", "_count": "50"}, self.auth
+    def api(self, bearer=None, address=None):
+        return request(
+            SEARCH,
+            role="api",
+            address=address or self.address,
+            headers={"Origin": clinic.GUEST, "Authorization": bearer or self.auth},
         )
+
+    def search(self):
+        status, _, body = self.api()
         assert status == 200 and json.loads(body)["total"] == 0
 
+    def timing(self):
+        return json.loads((self.folder / "search-timing.json").read_bytes())
+
     def timed_search(self):
-        """Exercise the production HTTP handler over a private per-employee socket."""
-        folder = lab.lab / ("timing-" + self.session[:8])
-        folder.mkdir(mode=0o700)
-        address = str(folder / "c")
-        self.adapter.cfg.authority = lambda role: "clinic.invalid"
-        with clinic.Server(address, clinic.Handler) as server:
-            server.timeout = 10
-            server.search_timing = clinic.SearchTiming(folder)
-            server.clinic = self.adapter
-            handler = threading.Thread(target=server.handle_request, daemon=True)
-            handler.start()
-            client = http.client.HTTPConnection("localhost")
-            try:
-                client.sock = socket.socket(socket.AF_UNIX)
-                client.sock.settimeout(15)
-                client.sock.connect(address)
-                start = time.time_ns()
-                client.request(
-                    "GET",
-                    clinic.SEARCH + "?name=labtest&_count=50",
-                    headers={
-                        "Host": "clinic.invalid",
-                        "X-DOD-Authority": "clinic.invalid",
-                        "X-DOD-Clinic": "api",
-                        "Origin": clinic.GUEST,
-                        "Authorization": self.auth,
-                    },
-                )
-                reply = client.getresponse()
-                assert reply.status == 200 and json.loads(reply.read())["total"] == 0
-            finally:
-                client.close()
-                handler.join(timeout=15)
-            assert not handler.is_alive()
-            timing = json.loads((folder / "search-timing.json").read_bytes())
-            assert (
-                timing["total"] == 1
-                and start <= timing["completed_ns"] <= time.time_ns()
-            )
-            return timing["run"]
+        start = time.time_ns()
+        self.search()
+        # The handler publishes immediately after writing the response.
+        deadline = time.monotonic() + 2
+        while self.timing()["total"] == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        timing = self.timing()
+        assert (
+            timing["total"] == 1 and start <= timing["completed_ns"] <= time.time_ns()
+        )
+        return timing["run"]
 
     def native_status(self):
         return lab.Browser().send(
@@ -190,10 +281,17 @@ class Employee:
 
     def revoke(self):
         self.active = False
-        self.adapter.next_check = 0
-        self.adapter.sweep()
-        assert not self.adapter.cleanup_pending and self.adapter.bearer is None
+        wait_for_cleanup(self)
         assert self.tokens() == (0, 0) and self.native_status() in (401, 403)
+
+
+def wait_for_cleanup(e):
+    deadline = time.monotonic() + 10
+    while (
+        e.adapter.bearer or e.adapter.cleanup_pending
+    ) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not e.adapter.cleanup_pending and e.adapter.bearer is None
 
 
 def run():
@@ -260,10 +358,29 @@ def run():
     warmup = lab.Browser(clients=clients)
     assert warmup.send("workspace-authorize", warmup.args)[0] == 303
     assert (lab.root / "sites/default/documents/certificates/oapublic.key").is_file()
+    with gateway((a, b)):
+        exercise(a, b, broker)
+
+
+def exercise(a, b, broker):
     together(a, b, Employee.begin)
+    assert a.clinic_cookie != b.clinic_cookie
+    assert (
+        request(
+            clinic.CONSENT, headers={"Cookie": a.clinic_cookie + "; " + b.clinic_cookie}
+        )[0]
+        == 403
+    )
+    old_cookie = a.clinic_cookie
     assert a.b.cookies["authserverOpenEMR"] != b.b.cookies["authserverOpenEMR"]
     assert a.b.args["state"] != b.b.args["state"] and a.cookie != b.cookie
     together(a, b, Employee.consent)
+    assert request(clinic.CONSENT, headers={"Cookie": old_cookie})[0] == 403
+    assert a.clinic_cookie == b.clinic_cookie == clinic.COOKIE + "="
+    print(
+        "PASS shared HTTP sign-in, manager receipts, separate callback policies and expired cookies",
+        flush=True,
+    )
     for e, other in ((a, b), (b, a)):
         refused(
             lambda e=e, other=other: broker.handle(
@@ -305,35 +422,31 @@ def run():
         flush=True,
     )
 
-    class Connection:
-        def __init__(self, host, port, **kwargs):
-            assert host == "clinic.invalid"
-
-        def request(self, method, path, body, headers):
-            assert method == "POST" and path == lab.prefix + clinic.TOKEN
-            fields = dict(parse_qsl(body))
-            target, other = (a, b) if fields["client_id"] == a.client else (b, a)
-            digest = headers["X-DOD-Lease"]
-            refused(lambda: other.adapter.redeem(body.encode(), digest))
-            self.body = target.adapter.redeem(body.encode(), digest)
-
-        def getresponse(self):
-            return self
-
-        status = 200
-
-        def read(self, _limit):
-            return self.body
-
-        def getheader(self, _name, _default):
-            return "application/json"
-
-        def close(self):
-            pass
-
-    with patch("http.client.HTTPSConnection", Connection):
+    for e, other in ((a, b), (b, a)):
+        for client, callback in (
+            (other.client, e.record["callback"]),
+            (e.client, other.record["callback"]),
+        ):
+            status, _, _ = request(
+                lab.prefix + clinic.TOKEN,
+                role="token",
+                body=urlencode(
+                    {"client_id": client, "redirect_uri": callback}
+                ).encode(),
+                headers={"Content-Type": clinic.FORM, "X-DOD-Lease": e.digest},
+            )
+            assert status == 403
+    with patch("http.client.HTTPSConnection", LocalHTTP):
         together(a, b, Employee.redeem)
     assert a.auth != b.auth and not broker.pending
+    for e, other in ((a, b), (b, a)):
+        assert e.api(other.auth)[0] == e.api(address=SHARED)[0] == 403
+        assert request(clinic.CONSENT, address=e.address)[0] == 403
+        assert e.timing()["total"] == 0
+    print(
+        "PASS shared broker exchange, crossed API tokens denied and no API on shared listener",
+        flush=True,
+    )
     first, second = together(a, b, Employee.timed_search)
     assert first != second
     print(
@@ -351,6 +464,7 @@ def run():
         flush=True,
     )
     a.revoke()
+    assert a.api()[0] == 403
     assert b.tokens() == (1, 1)
     b.search()
     assert b.native_status() == 200
@@ -362,11 +476,10 @@ def run():
     # Directory and the desktop lease still report an active assignment.
     assert b.record["username"] == "labsecond"
     lab.db("UPDATE users SET active=0 WHERE username='labsecond'")
-    b.adapter.next_check = 0
-    b.adapter.sweep()
+    wait_for_cleanup(b)
     assert b.adapter.bearer is None and b.tokens() == (0, 0)
     lab.db("UPDATE users SET active=1 WHERE username='labsecond'")
-    refused(b.search)
+    assert b.api()[0] == 403
     assert b.native_status() in (401, 403)
     print(
         "PASS local account disablement revoked the grant with a valid lease",
