@@ -27,6 +27,24 @@ Use this runbook for a private, synthetic pilot. The names, addresses, IDs and p
 
 The Mac supervisor expects `/opt/homebrew/bin/limactl`, `/usr/local/bin/tailscale`, `/usr/bin/python3`, a pinned Tailscale SSH host and its remote user. The [profile](deployment.example.json) selects them. SSH needs both forwarding directions and noninteractive access. Keep the infrastructure link separate from the employee's NetBird authorization. The pilot does not depend on Defguard.
 
+### Recover remote controller access
+
+For the split deployment, an existing tunnel can stay connected while a new SSH session needs verification. One symptom is a failed **Proxy identity** check while the controller and HTTPS checks still pass. Run this from the Mac checkout to check the pinned operator connection. The verification link, if any, appears only in your terminal.
+
+```sh
+python3 -B - <<'PY'
+from pilot import deployment, workspace
+import subprocess
+site = deployment.load()
+if site.controller_transport != "tailscale":
+    raise SystemExit("This check is for the remote controller only")
+ssh, host = workspace.Workspace(site).controller_ssh()
+subprocess.run([*ssh,host,"true"],check=True)
+PY
+```
+
+Complete the Tailscale verification if requested. The supervisor retries automatically. Check `python3 -B pilot/workspace.py check` and `python3 -B pilot/workspace.py routes` after its next refresh. If proxy identity remains missing, use the [recovery drill](#recovery-and-restart-drill) to check the proxy and reader. Keep the identity check enabled. The [one-Mac HTTPS rehearsal](LOCAL-CONTROLLER.md#choose-how-to-reach-the-mac) needs no remote controller login.
+
 ## Configure a site
 
 Choose a private, owner-controlled copy of the [example profile](deployment.example.json). One profile describes one retained installation with a single isolated VM and one DHCP lease. A second site can use other names, ports, groups and VM IDs without source changes. An additional employee on the same manager still needs a separate assignment and capacity. Never clone a signed-in VM or reuse its keys.

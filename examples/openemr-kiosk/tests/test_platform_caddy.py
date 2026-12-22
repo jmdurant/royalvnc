@@ -2,6 +2,7 @@
 
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import runpy
@@ -365,7 +366,17 @@ class LoginRehearsalTests(unittest.TestCase):
     def test_private_lab_certificate_cannot_override_site_or_network_trust(self):
         request = self.probe["request"]
         lab = replace(self.site, zone="example.invalid", domain="next.example.invalid")
-        for site, dest in ((self.site, Path("/tmp/example.sock")), (lab, GATEWAY)):
+        local = replace(lab, controller_transport="lima")
+        loopback = ipaddress.IPv4Address("127.0.0.1")
+        for site, dest in (
+            (self.site, Path("/tmp/example.sock")),
+            (lab, GATEWAY),
+            (lab, loopback),
+            (self.site, loopback),
+            (local, ipaddress.IPv4Address(GATEWAY)),
+            (local, ipaddress.IPv4Address("127.0.0.2")),
+            (replace(local, https_port=443), loopback),
+        ):
             with self.assertRaises(self.probe["Refusal"]):
                 request(
                     dest, site.host("login"), site, "/_pilot/tls", lab_cert="disallowed"

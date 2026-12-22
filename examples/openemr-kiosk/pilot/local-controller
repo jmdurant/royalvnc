@@ -511,8 +511,6 @@ done"""
 
 
 def browser_entry(cfg, paths, message):
-    from netbird.lab_proxy import LocalIssuer
-
     if (
         not message.startswith(b"READY ")
         or len(message) > 12288
@@ -536,36 +534,49 @@ def browser_entry(cfg, paths, message):
                 cert,
             )
         )
+    for index, dest in enumerate(paths):
+        browser_checks(cfg, dest, certs, index, "socket")
+    return certs
+
+
+def browser_checks(cfg, dest, certs, index, route):
+    from netbird.lab_proxy import LocalIssuer
+
     checks = runpy.run_path(str(ROOT / "pilot/check-platform-login"))
     issuer = LocalIssuer(cfg)
-    for index, (dest, cert) in enumerate(zip(paths, certs)):
+    cert = certs[index]
 
-        def fetch(host, uri, method="GET", *, path=dest, pin=cert):
-            return checks["request"](path, host, cfg, uri, method=method, lab_cert=pin)
+    def fetch(host, uri, method="GET"):
+        return checks["request"](dest, host, cfg, uri, method=method, lab_cert=cert)
 
-        checks["entry"](cfg, fetch, direct=index == 0, issuer=issuer)
-        for uri in ("/_pilot/clinic", "/_pilot/site", *deployment.CLINIC_READ_PATHS):
-            need(fetch(cfg.host("clinic"), uri)[0] == 403)
-        status, target, _ = fetch(cfg.host("desktop"), "/workspace/wake", "POST")
-        checks["authorization"](issuer, status, target)
-        try:
-            checks["request"](
-                dest, cfg.host("login"), cfg, "/_pilot/tls", lab_cert=certs[1 - index]
-            )
-        except ssl.SSLCertVerificationError:
-            pass
-        else:
-            raise ValueError("Different gateway certificate accepted")
-        print(
-            "PASS Mac",
-            ("direct", "platform")[index],
-            "HTTPS, issuer, five S256 redirects, private routes denied and wrong trust rejected",
+    checks["entry"](cfg, fetch, direct=index == 0, issuer=issuer)
+    for uri in ("/_pilot/clinic", "/_pilot/site", *deployment.CLINIC_READ_PATHS):
+        need(fetch(cfg.host("clinic"), uri)[0] == 403)
+    status, target, _ = fetch(cfg.host("desktop"), "/workspace/wake", "POST")
+    checks["authorization"](issuer, status, target)
+    try:
+        checks["request"](
+            dest, cfg.host("login"), cfg, "/_pilot/tls", lab_cert=certs[1 - index]
         )
+    except ssl.SSLCertVerificationError:
+        pass
+    else:
+        raise ValueError("Different gateway certificate accepted")
+    print(
+        "PASS Mac",
+        route,
+        ("direct", "platform")[index],
+        "HTTPS, issuer, five S256 redirects, private routes denied and wrong trust rejected",
+    )
 
 
-def browser_trial(cfg, ssh, host):
+def browser_trial(cfg, ssh, host, *, listener=None, peer=None):
     from netbird import lab_gateway
 
+    if listener:
+        from pilot import operator_listener
+
+        operator_listener.preflight(cfg, local=listener == "loopback-operator")
     payload = archive(cfg, "browser-operator")
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="dod-web-") as folder:
         paths = [Path(folder) / label for label in ("direct", "platform")]
@@ -600,7 +611,11 @@ cleanup
                 proc.stdin.flush()
                 if not select.select([proc.stdout], [], [], 240)[0]:
                     raise TimeoutError("Waiting for the private gateway")
-                browser_entry(cfg, paths, proc.stdout.readline(12289))
+                certs = browser_entry(cfg, paths, proc.stdout.readline(12289))
+                if listener == "loopback-operator":
+                    operator_listener.loopback(cfg, ssh, host, certs, browser_checks)
+                elif listener == "vpn-operator":
+                    operator_listener.run(cfg, ssh, host, certs, peer=peer)
                 proc.stdin.write(b"checked\n")
                 proc.stdin.flush()
             finally:
@@ -627,10 +642,16 @@ def candidate_profile(site, machine, path):
     return cfg
 
 
-def operator(cfg, command, disk_root, *, binary=None, image=None):
+def operator(cfg, command, disk_root, *, binary=None, image=None, peer=None):
     """Create or check a separate operator VM without installing any employee profile."""
     template = workspace.operator_template(TEMPLATE.read_bytes(), cfg.ssh_user)
-    if command in ("verify-operator", "edge-operator", "browser-operator"):
+    if command in (
+        "verify-operator",
+        "edge-operator",
+        "browser-operator",
+        "vpn-operator",
+        "loopback-operator",
+    ):
         need(
             cfg.zone == "example.invalid"
             and not cfg.platform_ip
@@ -651,8 +672,14 @@ def operator(cfg, command, disk_root, *, binary=None, image=None):
     if command == "edge-operator":
         return edge(cfg, binary, image, candidate=True)
     ssh, host = app.controller_ssh()
-    if command == "browser-operator":
-        return browser_trial(cfg, ssh, host)
+    if command in ("browser-operator", "vpn-operator", "loopback-operator"):
+        return browser_trial(
+            cfg,
+            ssh,
+            host,
+            listener=None if command == "browser-operator" else command,
+            peer=peer,
+        )
     code = OPERATOR_CHECK
     payload = b""
     if command == "pull-operator":
@@ -864,6 +891,8 @@ def main():
             "verify-operator",
             "edge-operator",
             "browser-operator",
+            "vpn-operator",
+            "loopback-operator",
             "pin",
             "supervise-check",
             "install-recovery",
@@ -879,6 +908,11 @@ def main():
         "--disk-root", type=Path, help="existing private directory for a new VM"
     )
     parser.add_argument("--candidate", type=Path, help="private operator VM profile")
+    parser.add_argument(
+        "--from-controller",
+        action="store_true",
+        help="Probe the temporary Mac VPN endpoint from the installed remote controller",
+    )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--binary", type=Path, help="Caddy output of build-mac-edge")
     source.add_argument("--image", help="Full retained local edge image ID")
@@ -895,10 +929,24 @@ def main():
         args.binary is not None or args.image is not None
     ):
         parser.error("Supply --binary or --image only for an edge check")
+    peer = None
+    if args.from_controller:
+        if args.command != "vpn-operator" or site.controller_transport != "tailscale":
+            parser.error(
+                "Use --from-controller with vpn-operator and a remote pilot only"
+            )
+        peer = workspace.Workspace(site).controller_ssh()
+        ssh, host = peer
+        need(workspace.output([*ssh, host, "printf ready"], timeout=10) == "ready")
     if args.candidate:
         target = candidate_profile(site, args.machine, args.candidate)
         return operator(
-            target, args.command, args.disk_root, binary=args.binary, image=args.image
+            target,
+            args.command,
+            args.disk_root,
+            binary=args.binary,
+            image=args.image,
+            peer=peer,
         )
     if args.command == "create":
         return create(cfg.controller, args.disk_root)

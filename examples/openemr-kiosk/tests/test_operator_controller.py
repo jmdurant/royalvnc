@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from netbird import lab_gateway
-from pilot import deployment, workspace
+from pilot import deployment, operator_listener, workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = runpy.run_path(str(ROOT / "pilot/local-controller"))
@@ -183,7 +183,13 @@ class OperatorTests(unittest.TestCase):
             self.assertFalse(
                 any(name.endswith((".key", ".crt", ".env")) for name in names)
             )
-        for action in ("browser-operator", "verify-operator", "edge-operator"):
+        for action in (
+            "browser-operator",
+            "verify-operator",
+            "edge-operator",
+            "vpn-operator",
+            "loopback-operator",
+        ):
             with (
                 self.subTest(action=action),
                 patch.object(workspace, "Workspace") as app,
@@ -270,6 +276,116 @@ class OperatorTests(unittest.TestCase):
                 [call.kwargs["direct"] for call in probes["entry"].call_args_list],
                 [True, False],
             )
+
+    def test_mac_only_listener_needs_no_vpn_and_refuses_busy_ports(self):
+        with patch.object(workspace, "output") as command, socket.socket() as reserved:
+            reserved.bind(("127.0.0.1", 0))
+            reserved.listen(1)
+            port = reserved.getsockname()[1]
+            cfg = replace(self.cfg, https_port=port)
+            with self.assertRaises(OSError):
+                operator_listener.preflight(cfg, local=True)
+            reserved.close()
+            self.assertEqual(operator_listener.preflight(cfg, local=True), "127.0.0.1")
+            command.assert_not_called()
+        for target in (lab_gateway.INNER, lab_gateway.OUTER):
+            self.assertEqual(
+                operator_listener.forwarding(cfg, "127.0.0.1", target, local=True),
+                f"127.0.0.1:{port}:{target}:{port}",
+            )
+        for ip, target in (
+            ("0.0.0.0", lab_gateway.INNER),
+            ("100.72.8.9", lab_gateway.OUTER),
+            ("127.0.0.1", "127.0.0.1"),
+        ):
+            with self.assertRaises(ValueError):
+                operator_listener.forwarding(cfg, ip, target, local=True)
+
+    def test_vpn_endpoint_requires_online_mac_and_an_unreserved_port(self):
+        cfg = replace(self.cfg, https_port=28444)
+        ip = "100.73.22.4"
+        status = {
+            "BackendState": "Running",
+            "Self": {"Online": True, "TailscaleIPs": [ip, "fd7a::1"]},
+        }
+        check = operator_listener.address
+        other = {"TCP": {"443": {}}, "AllowFunnel": {"example.com:443": True}}
+        self.assertEqual(check(cfg, status, other), ip)
+        for key in ("TCP", "Web", "AllowFunnel"):
+            conflict = {"28444" if key == "TCP" else "other:28444": True}
+            with self.assertRaises(ValueError):
+                check(cfg, status, {key: conflict})
+        for changes in (
+            {"https_port": 443},
+            {"zone": "example.org", "domain": "auth.example.org"},
+            {"platform_ip": "10.0.0.2"},
+            {"controller_transport": "tailscale"},
+        ):
+            with self.assertRaises(ValueError):
+                check(replace(cfg, **changes), status, {})
+        for changes in (
+            {"Online": False},
+            {"TailscaleIPs": []},
+            {"TailscaleIPs": [ip, ip]},
+            {"TailscaleIPs": ["127.0.0.1"]},
+            {"TailscaleIPs": ["192.168.0.3"]},
+        ):
+            with self.assertRaises(ValueError):
+                check(cfg, dict(status, Self={**status["Self"], **changes}), {})
+
+    def test_vpn_only_connects_to_synthetic_browser_addresses(self):
+        cfg = replace(self.cfg, https_port=18450)
+        ip = "100.80.4.2"
+        for target in (lab_gateway.INNER, lab_gateway.OUTER):
+            self.assertEqual(
+                operator_listener.forwarding(cfg, ip, target),
+                f"{ip}:18450:{target}:18450",
+            )
+        for target in ("127.0.0.1", "0.0.0.0", "::1", "example.org"):
+            with self.assertRaises(ValueError):
+                operator_listener.forwarding(cfg, ip, target)
+        for other in ("0.0.0.0", "localhost", "127.0.0.1", "10.0.1.1"):
+            with self.assertRaises(ValueError):
+                operator_listener.forwarding(cfg, other, lab_gateway.INNER)
+        lines = ["p123", "f3", f"n{ip}:18450"]
+        verify = operator_listener.verify_listener
+        verify(lines, 123, ip, 18450)
+        for malformed in (
+            [],
+            ["p123"],
+            ["p123", "n*:18450"],
+            ["p123", "n127.0.0.1:18450"],
+            lines + ["n*:18450"],
+            ["p1", *lines[1:]],
+        ):
+            with self.assertRaises(ValueError):
+                verify(malformed, 123, ip, 18450)
+
+    def test_vpn_closes_failed_forward_before_reusing_port(self):
+        cfg = replace(self.cfg, https_port=18450)
+        ip = "100.80.4.2"
+        with (
+            patch.object(operator_listener, "preflight", return_value=ip),
+            patch.object(subprocess, "Popen") as launch,
+            patch.object(
+                operator_listener.select, "select", return_value=([1], [], [])
+            ),
+            patch.object(workspace, "output", return_value=f"p123\nf3\nn{ip}:18450"),
+        ):
+            child = launch.return_value.__enter__.return_value
+            child.pid = 123
+            child.stdout.readline.return_value = b"ready\n"
+            with (
+                self.assertRaises(TimeoutError),
+                operator_listener.forward(cfg, ["ssh"], "vm", lab_gateway.OUTER),
+            ):
+                raise TimeoutError
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
+            self.assertIn(
+                f"{ip}:18450:{lab_gateway.OUTER}:18450", launch.call_args.args[0]
+            )
+            self.assertNotIn("-g", launch.call_args.args[0])
 
     def test_inventory_failure_never_starts_or_removes_a_project(self):
         probe = LOCAL["EMPTY_OPERATOR"]

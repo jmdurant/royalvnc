@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 local and remote browser access
+
+The [single-Mac HTTPS test](pilot/LOCAL-CONTROLLER.md#choose-how-to-reach-the-mac) passed with the synthetic controller and no VPN calls in the test. The Mac bound its loopback address and forwarded only to the two browser listeners inside Linux, one at a time. Direct and platform Caddy passed the same four hostname checks, discovery, five sign-in redirects, private route denials and rejection of a mismatched certificate as the socket tests. The installed employee pilot continued to run separately.
+
+The [optional remote access test](pilot/LOCAL-CONTROLLER.md#optional-remote-access) passed first from the Mac's own Tailscale address, then from the Alienware workstation over the VPN. Each path returned 204 for TLS, 200 for discovery and 403 for the private clinic check. Both tests verified the listener address and closure. No DNS, public port, OS trust, Google registration or employee site changed. The candidate was stopped after verifying an empty Docker inventory and removal of test files.
+
+During preparation, a new SSH connection to the installed remote controller requested additional Tailscale verification. The employee dashboard reported one failed check, proxy identity. The next successful refresh restored all 19 service checks. All five route checks also passed. [Remote SSH recovery](pilot/SETUP.md#recover-remote-controller-access) applies to the split pilot. Local HTTPS tests can run independently.
+
+These separate checks did not include an employee Google login through the Mac controller. Keep the installed bookmark on the split pilot until the new listener, trusted DNS names, callback registrations, real login, search, logout and rollback have been verified together.
+
 ## December 22 Mac gateway entry
 
 Ran the [Mac HTTPS checks](pilot/LOCAL-CONTROLLER.md#check-both-browser-paths-from-the-mac) against real NetBird and Caddy containers on the empty operator VM. Both paths passed hostname and certificate verification for all four browser names, issuer discovery, five S256 sign-in redirects, denial of private routes and rejection of the other path's certificate. The SSH connection carried only public certificates for client trust. No Google session, employee credentials, browser exceptions or DNS changes were involved.

@@ -151,8 +151,16 @@ def request(destination, host, site, uri, *, method="GET", lab_cert=None):
         trust = ssl.create_default_context()
     else:
         require(
-            site.zone == "example.invalid" and isinstance(destination, Path),
-            "Lab trust requires a private socket and synthetic profile",
+            site.zone == "example.invalid"
+            and (
+                isinstance(destination, Path)
+                or (
+                    destination == ipaddress.IPv4Address("127.0.0.1")
+                    and site.controller_transport == "lima"
+                    and site.https_port >= 1024
+                )
+            ),
+            "Lab trust requires a private socket or Mac loopback for a synthetic profile",
         )
         trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         trust.load_verify_locations(cadata=lab_cert)

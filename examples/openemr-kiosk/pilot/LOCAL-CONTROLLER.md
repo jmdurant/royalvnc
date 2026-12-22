@@ -1,6 +1,6 @@
 # NetBird lab on one Mac
 
-Use this lab to test the controller, proxy, policy and guest enrollment on Apple Silicon. The employee bookmark still reaches the original two-host installation. Leave it running during this rehearsal.
+Use this lab to test the controller, proxy, policy and guest enrollment on Apple Silicon. The employee bookmark still reaches the original two-host installation. Leave it running during this rehearsal. Start with the [local HTTPS test](#choose-how-to-reach-the-mac) for development on the Mac. The remote client check is optional.
 
 | Location | Retained employee pilot | Isolated lab |
 | --- | --- | --- |
@@ -263,6 +263,39 @@ The command starts a temporary NetBird controller, four peers and a registered p
 Expect a pass for each path and a cleanup message. Each path verifies the hostnames and its own temporary certificate, checks NetBird discovery and five sign-in redirects including wake, rejects the other gateway's certificate and checks that private routes stay blocked. A successful TLS probe and redirect alone can hide an unavailable issuer. On failure inspect the disposable project before retrying.
 
 This is a [signed-out HTTPS test](../TESTING.md#december-22-mac-gateway-entry) with a local issuer and reserved names. A real browser login still needs a reachable private listener, a trusted site certificate and the employee Google connector.
+
+### Choose how to reach the Mac
+
+Use the first command for local development. It tests a real HTTPS port on the Mac without Tailscale or a second computer. The Mac connects to its own Linux VM through Lima's pinned SSH connection. NetBird still checks desktop access inside the lab.
+
+| Where the browser would run | How the test reaches Caddy | When to use it |
+| --- | --- | --- |
+| Same Mac | Mac loopback → local controller VM | Local development and repeatable tests |
+| A phone or another workstation | Mac's existing private VPN address → local controller VM | Optional reachability test for remote clients with permission to use that address and port |
+| Behind the existing platform | [Platform Caddy](CADDY.md) → workspace Caddy → NetBird proxy | Keep the existing platform entry point when deploying there |
+
+Each command also runs the private socket checks. Choose a free `https_port` above 1023 in the synthetic profile. The listener opens only during each test, with one gateway at a time. The command checks the listening process and exact bind address, then checks that it can reclaim the port. It refuses to use the VM's private clinic listener. Mac loopback and VM loopback are separate.
+
+```sh
+python3 -B pilot/local-controller "$NEXT" loopback-operator --candidate "$CANDIDATE"
+```
+
+The Mac uses `127.0.0.1` with the lab hostname for TLS and HTTP. This tests the request path. Browser DNS resolution, public certificate issuance, Google MFA and an employee session still require a separate installation. Do not point employee names at the rehearsal or add a trust exception.
+
+#### Optional remote access
+
+Only use these commands on a tailnet whose access rules permit sharing this synthetic test with the intended clients. The test listens briefly on the Mac's Tailscale IPv4 address. Other devices allowed by the network policy can reach that port during the test. The existing Serve and Funnel configuration stays unchanged. A port already assigned there stops this test. No additional VPN client runs in the VM.
+
+```sh
+# Check the Mac's own VPN address from the Mac.
+python3 -B pilot/local-controller "$NEXT" vpn-operator --candidate "$CANDIDATE"
+# Independently prove reachability from the installed remote Linux host.
+python3 -B pilot/local-controller "$NEXT" vpn-operator --candidate "$CANDIDATE" --from-controller
+```
+
+The second command needs a remote pilot with working pinned SSH. It runs a small read-only probe in memory on that host. The probe checks the HTTPS certificate and hostname, discovery response status and denial of a private clinic request. Only the Mac serves the synthetic workspace. Use the [local command](#choose-how-to-reach-the-mac) for routine development. See the [test evidence](../TESTING.md#december-22-local-and-remote-browser-access).
+
+### Park the candidate
 
 After all tests are idle, park only the candidate with `limactl stop "$NEXT"`. Repeat `check-operator` to test a cold Linux start. The [observed results](../TESTING.md#december-22-mac-controller-operator) cover both Linux identities, Caddy and the paired clinic. The candidate has no permanent network identity, employee listener or private CA. It is ready for another rehearsal.
 
