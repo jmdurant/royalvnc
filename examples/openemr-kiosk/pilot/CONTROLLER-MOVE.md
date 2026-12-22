@@ -34,6 +34,29 @@ Run `python3 -B -m pilot.controller_move baseline-check` on the Mac with the ded
 
 The two copies share a physical Mac. They establish the pre-login baseline and cannot protect against loss of that machine. A passing check cannot establish current approvals or revocations. Keep the latest controller data with its matching private configuration before changing trust or planning recovery. Never use the transfer files alone to roll back an active site.
 
+### Capture the current controller
+
+For the transferred, single-desktop pilot, use the [snapshot tool](controller_snapshot.py) during an idle window. Run from the kiosk checkout as the pilot owner with the same MariaDB client path as above. Leave the dedicated Linux VM, Mac agents and management services up. The assigned employee desktop must be asleep, with no pending sign-in, grant, persistent approval or unrevoked clinic token. Pause other administration until it finishes.
+
+```sh
+python3 -B -m pilot.controller_snapshot --capture
+```
+
+The tool checks the installed profile, matching deployment code, browser certificate copies and local controller before capture. The [reader](snapshot_reader.py) runs in the existing non-networked, read-only Linux helper. It holds overlapping SQLite read transactions while copying the pages into memory. It closes those transactions before streaming the archive over the pinned SSH connection. The operator checks the inventory and the clinic again before publishing a validated directory. There is no Compose stop, enrollment or live restore.
+
+Use the UTC identifier printed on success as `SNAPSHOT`. Recheck it from the Mac without starting any VM or contacting the controller.
+
+```sh
+python3 -B -m pilot.controller_snapshot --verify "$SNAPSHOT"
+```
+
+Verification reads the privately stored files, checks the site fingerprint and SHA-256 manifest, validates the code layout and configuration, checks every SQLite database and reads the archived Google connector, registered proxy, launcher and desktop access groups and eligible owner. It uses private scratch files and prints no account names. This proves what the saved configuration contained. Current Directory access and live route checks are still required before opening a restored service.
+
+- Copies are stored under `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/controller-local/snapshots/`. Each successful invocation retains another private directory. There is no automatic deletion. Check disk capacity before repeating.
+- This version expects the tested file inventory, rollback journals in DELETE mode, at most 24 MiB of SQLite files and 192 MiB total input. It requires at least 2 GiB of free space. If an active writer changes the inventory, wait for a quiet interval and retry. Investigate persistent failures and changed TLS material before retrying. Do not relax file checks or switch the live journal mode.
+- The snapshot includes sensitive keys, identity data and access records. Keep it encrypted and out of Git. It covers the controller only. Preserve the manager, clinical app, Mac binding and operational backups separately. Two directories on the same Mac share a failure domain. An independent encrypted backup and a rehearsal on a separate host are still needed.
+- Before a reverse migration, drain access and take a final cold backup. Reconcile offboarding and revoked access against current records before allowing sign-ins. Never start an overlapping controller identity.
+
 ### Check automatic controller recovery
 
 Reserve an idle maintenance window. Ask testers to stay out of the bookmark until the drill finishes. With the same shell and client path, first run the preflight. It requires a current, healthy supervisor report for this deployment, a running login agent, the correct pinned local controller, six services set to resume, the Linux recovery unit, an idle clinic, a stopped desktop and no pending sign-in.

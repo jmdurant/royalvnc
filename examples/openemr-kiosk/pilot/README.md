@@ -8,6 +8,8 @@ The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints,
 
 **Where things run.** The [retained employee site](CONTROLLER-MOVE.md#operating-a-transferred-site) is on this Mac. A dedicated Linux VM runs NetBird and HTTPS. The Mac hosts the synthetic clinic and the Proxmox manager VM hosts the assigned desktop. The six original services on Alienware are stopped with restart disabled. Keep the old volume parked. Neither Tailscale nor a second computer is required for the Mac bookmark. Google login and Directory still need internet access. The [isolated lab](LOCAL-CONTROLLER.md) uses separate credentials for rehearsals.
 
+**Keep the recovery data current.** The original transfer files predate live use. [Capture and verify an updated private controller snapshot](CONTROLLER-MOVE.md#capture-the-current-controller) during an idle interval, especially before changing trust or assignments.
+
 **HTTPS deployment options.** Keep the direct private gateway or [put it behind platform Caddy](CADDY.md). For practice-stack, use [the separate private Compose service](CADDY.md#run-beside-practice-stack). The guide includes the import generator, a repeatable Arm64 build, validation on both HTTPS hops and rollback. Adding the platform listener is optional.
 
 ## Use the existing setup

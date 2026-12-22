@@ -451,6 +451,21 @@ def check_databases(raw):
     return hashes
 
 
+def check_code(raw):
+    # Check the expected transfer layout, independent of later source edits.
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        expected = {
+            *(CONTROL + "/" + x for x in (*CODE, "deployment.py")),
+            *(EDGE + "/" + x for x in SITE),
+        }
+        for entry in archive:
+            require(
+                entry.isfile() and entry.name in expected and 0 < entry.size <= len(raw)
+            )
+            expected.remove(entry.name)
+        require(not expected)
+
+
 def check_baseline(site, target):
     """Verify the original transfer artifacts without stopping or restoring services."""
     app = workspace.Workspace(site)
@@ -485,20 +500,7 @@ sha256sum --check --status -""",
             with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
                 validate(archive, site)
         else:
-            # Check the expected transfer layout, independent of later source edits.
-            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
-                expected = {
-                    *(CONTROL + "/" + x for x in (*CODE, "deployment.py")),
-                    *(EDGE + "/" + x for x in SITE),
-                }
-                for entry in archive:
-                    require(
-                        entry.isfile()
-                        and entry.name in expected
-                        and 0 < entry.size <= len(raw)
-                    )
-                    expected.remove(entry.name)
-                require(not expected)
+            check_code(raw)
     count = sum(name.endswith(".db") for name in files)
     print(f"PASS three matching transfer archives and {count} SQLite integrity checks.")
     print("Pre-login baseline only. Current assignments and revocations may differ.")
