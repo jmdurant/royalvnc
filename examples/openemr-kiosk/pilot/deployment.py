@@ -8,7 +8,7 @@ import os
 import re
 import socket
 import stat
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 BASE = Path.home() / "Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
@@ -17,6 +17,16 @@ MANAGER = Path("/etc/dod-workspace/deployment.json")
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DNS = rf"{LABEL}(?:\.{LABEL})*\.[a-z]{{2,63}}"
 ROLES = ("workspace", "desktop", "clinic", "login")
+MAX_DESKTOPS = 8
+
+
+@dataclass(frozen=True)
+class Desktop:
+    desktop: str
+    vmid: int
+    guest_ip: str
+    provider_client: str
+    tester_group: str
 
 
 def unique(pairs):
@@ -54,6 +64,7 @@ class Deployment:
     guest_ip: str
     frontend_ip: str
     provider_client: str
+    additional_desktops: tuple = ()
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -131,8 +142,66 @@ class Deployment:
                 for g in groups
             )
             or len({g.lower() for g in groups}) != 2
+            or {g.casefold() for g in groups}
+            & {
+                "all",
+                "dod users",
+                "dod guests",
+                "dod broker",
+                "dod frontend",
+                "dod mobile",
+            }
         ):
             raise ValueError("Expected distinct desktop groups")
+        if self.additional_desktops:
+            if (
+                self.assignment != "https"
+                or len(self.additional_desktops) >= MAX_DESKTOPS
+                or not all(type(d) is Desktop for d in self.additional_desktops)
+            ):
+                raise ValueError("Expected a bounded HTTPS desktop list")
+            # Each derived profile passes all the single-desktop checks too.
+            members = self.profiles()
+            for field in Desktop.__annotations__:
+                values = [getattr(m, field) for m in members]
+                if field == "tester_group":
+                    values = [v.casefold() for v in values]
+                if len(set(values)) != len(members):
+                    raise ValueError("Duplicate desktop setting: " + field)
+
+    def profiles(self):
+        """One narrow guest profile per pinned desktop, sharing the site settings."""
+        if not self.additional_desktops:
+            return (self,)
+        base = replace(self, additional_desktops=())
+        return (
+            base,
+            *(
+                replace(base, peer_prefix=f"{self.peer_prefix}-{d.vmid}", **asdict(d))
+                for d in self.additional_desktops
+            ),
+        )
+
+    def for_desk(self, desk):
+        if desk.provider != "proxmox":
+            raise ValueError("Expected a commissioned Proxmox desktop")
+        member = next((m for m in self.profiles() if m.vmid == desk.vmid), None)
+        if member is None:
+            raise ValueError("Unknown desktop")
+        member.require_desk(desk)
+        return member
+
+    def require_assignments(self, desks):
+        if (
+            len(desks) != len(self.profiles())
+            or any(
+                email != d.email or d.provider != "proxmox"
+                for email, d in desks.items()
+            )
+            or len({d.vmid for d in desks.values()}) != len(desks)
+        ):
+            raise ValueError("Expected one assignment per commissioned desktop")
+        return {email: self.for_desk(desk) for email, desk in desks.items()}
 
     @property
     def subnet(self):
@@ -189,9 +258,15 @@ class Deployment:
     def callback(self, loopback=False):
         return self.origin("desktop", loopback) + "/workspace/callback"
 
+    def settings(self):
+        data = asdict(self)
+        if not self.additional_desktops:
+            del data["additional_desktops"]
+        return data
+
     def fingerprint(self):
         return hashlib.sha256(
-            json.dumps(vars(self), sort_keys=True).encode()
+            json.dumps(self.settings(), sort_keys=True).encode()
         ).hexdigest()
 
     def clinic_settings(self, loopback=False):
@@ -203,7 +278,7 @@ class Deployment:
         }
 
     def plan(self):
-        return {
+        plan = {
             "bookmark": self.origin("workspace") + "/",
             "dns": [self.host(role) for role in ROLES],
             "google": {
@@ -247,6 +322,24 @@ class Deployment:
                 ],
             },
         }
+        if self.additional_desktops:
+            members = self.profiles()
+            plan["dns"].extend(m.host("desktop") for m in members[1:])
+            plan["desktops"] = [
+                {
+                    "authority": m.assigned("desktop"),
+                    "callback": m.callback(),
+                    "provider_client": m.provider_client,
+                    "vmid": m.vmid,
+                    "guest_ip": m.guest_ip,
+                    "ssh_alias": m.desktop,
+                    "wake_acl": f"/vms/{m.vmid}",
+                    "netbird_group": m.tester_group,
+                    "netbird_peer": m.peer_prefix + "-guests",
+                }
+                for m in members
+            ]
+        return plan
 
 
 def load(path=MAC, *, owner=None):
@@ -259,9 +352,19 @@ def load(path=MAC, *, owner=None):
     ):
         raise ValueError("Expected an owner-controlled deployment file")
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
-    if not isinstance(data, dict) or data.keys() != Deployment.__annotations__.keys():
+    if not isinstance(data, dict):
+        raise TypeError("Invalid deployment settings")
+    additional = data.pop("additional_desktops", [])
+    if data.keys() != Deployment.__annotations__.keys() - {"additional_desktops"}:
         raise ValueError("Missing or unknown deployment settings")
-    return Deployment(**data)
+    if not isinstance(additional, list) or any(
+        not isinstance(row, dict) or row.keys() != Desktop.__annotations__.keys()
+        for row in additional
+    ):
+        raise ValueError("Expected desktop settings only")
+    return Deployment(
+        **data, additional_desktops=tuple(Desktop(**row) for row in additional)
+    )
 
 
 def main():
@@ -270,6 +373,7 @@ def main():
         "action",
         choices=[
             "plan",
+            "guest-profile",
             "role",
             "network",
             "bridge",
@@ -280,16 +384,28 @@ def main():
         ],
     )
     parser.add_argument("path", type=Path, nargs="?", default=MAC)
+    parser.add_argument("--desktop")
     args = parser.parse_args()
     cfg = load(args.path)
+    if (args.action == "guest-profile") != bool(args.desktop):
+        parser.error("Use --desktop with guest-profile only")
     if args.action == "plan":
         print(json.dumps(cfg.plan(), indent=2))
+    elif args.action == "guest-profile":
+        member = next((m for m in cfg.profiles() if m.desktop == args.desktop), None)
+        if member is None:
+            parser.error("Unknown desktop label")
+        print(json.dumps(member.settings(), indent=2))
     elif args.action == "role":
         name = socket.gethostname()
-        if name not in (cfg.node, cfg.guest):
+        if name != cfg.node and (cfg.additional_desktops or name != cfg.guest):
             raise ValueError("Wrong machine for deployment")
         print("manager" if name == cfg.node else "guest")
     elif args.action == "network":
+        if cfg.additional_desktops:
+            parser.error(
+                "Provision an isolated network for each desktop before activation"
+            )
         print(
             cfg.bridge,
             cfg.gateway,
@@ -301,6 +417,8 @@ def main():
             cfg.peer_prefix,
         )
     elif args.action == "bridge":
+        if cfg.additional_desktops:
+            parser.error("The single-guest DHCP bridge cannot serve a desktop pool")
         unit = Path(__file__).with_name("dod-lab-bridge.service.in").read_text()
         print(
             unit.replace("@BRIDGE@", cfg.bridge)

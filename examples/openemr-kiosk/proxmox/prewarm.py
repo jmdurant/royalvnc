@@ -320,8 +320,7 @@ def main():
 
         cfg = deployment.load(deployment.MANAGER, owner=0)
         require(embedded == "1" and cfg.assignment == "https")
-        (desk,) = desks.values()
-        cfg.require_desk(desk)
+        cfg.require_assignments(desks)
         require(cfg.assigned("workspace") == os.environ["DOD_ENTRY_HOST"])
         require(os.environ["DOD_PVE_HOST"] == "localhost")
     rows = (CONFIG / "prewarm.list").read_text().splitlines()

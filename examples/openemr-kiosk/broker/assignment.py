@@ -22,8 +22,12 @@ def hostname(value, role=None):
         from pilot.deployment import load
 
         cfg = load(profile, owner=0)
+        if profile == GUEST_PROFILE and cfg.additional_desktops:
+            raise ValueError("Guest requires its own deployment profile")
         roles = ("desktop", "workspace") if role is None else (role,)
-        if not isinstance(value, str) or value not in {cfg.assigned(r) for r in roles}:
+        if not isinstance(value, str) or value not in {
+            member.assigned(r) for member in cfg.profiles() for r in roles
+        }:
             raise ValueError("Origin differs from the installed deployment")
         return value
     label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -51,7 +55,9 @@ class Assignment:
             not isinstance(ip, str) or ipaddress.IPv4Address(ip) not in VPN
             for ip in (self.peer, self.proxy)
         ):
-            raise ValueError("Expected distinct desktop and proxy NetBird tunnel IPv4 addresses")
+            raise ValueError(
+                "Expected distinct desktop and proxy NetBird tunnel IPv4 addresses"
+            )
 
 
 def read(file):
@@ -82,4 +88,13 @@ def directory(folder, entry):
         by_user[desk.email] = desk
     if not by_user:
         raise ValueError("No desktop assignments")
+    try:
+        PROFILE.lstat()
+    except FileNotFoundError:
+        return by_user
+    from pilot import deployment
+
+    cfg = deployment.load(PROFILE, owner=0)
+    for desk in by_user.values():
+        cfg.for_desk(desk)
     return by_user

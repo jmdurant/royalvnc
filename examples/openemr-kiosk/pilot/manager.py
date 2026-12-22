@@ -28,11 +28,6 @@ RUNTIME = Path("/run/dod-workspace")
 def publish_proxy(cfg, report):
     from access import policy
 
-    (desk,) = directory(CONFIG / "assignments", None).values()
-    cfg.require_desk(desk)
-    if cfg.assignment != "https" or desk.node != os.uname().nodename:
-        raise ValueError("Wrong manager")
-    key = asset(desk)
     path = policy.PROXY
     path.parent.mkdir(mode=0o755, exist_ok=True)
     if (
@@ -42,12 +37,16 @@ def publish_proxy(cfg, report):
     ):
         raise ValueError("Untrusted proxy state")
     try:
+        desks = directory(CONFIG / "assignments", None)
+        cfg.require_assignments(desks)
+        if cfg.assignment != "https" or cfg.node != os.uname().nodename:
+            raise ValueError("Wrong manager")
         if report.get("profile") != cfg.fingerprint():
             raise ValueError("Different controller")
         address = str(ipaddress.IPv4Address(report["ip"]))
-        if address in (desk.peer, desk.proxy) or ipaddress.ip_address(
-            address
-        ) not in ipaddress.ip_network("100.64.0.0/10"):
+        if any(
+            address in (desk.peer, desk.proxy) for desk in desks.values()
+        ) or ipaddress.ip_address(address) not in ipaddress.ip_network("100.64.0.0/10"):
             raise ValueError("Unexpected embedded address")
         accepted = subprocess.check_output(
             ["iptables-save", "-t", "filter"], timeout=4, text=True
@@ -58,11 +57,12 @@ def publish_proxy(cfg, report):
         if rule not in accepted:
             raise ValueError("Broker has no matching NetBird route")
         tmp = path.with_suffix(".next")
-        tmp.write_text(json.dumps({"checked": policy.now(), "assets": {key: address}}))
+        sources = {asset(desk): address for desk in desks.values()}
+        tmp.write_text(json.dumps({"checked": policy.now(), "assets": sources}))
         os.chown(tmp, 0, grp.getgrnam("dod-workspace").gr_gid)
         tmp.chmod(0o640)
         tmp.replace(path)
-        if policy.proxy_source(key) != address:
+        if any(policy.proxy_source(key) != address for key in sources):
             raise ValueError("Failed to publish source")
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         path.unlink(missing_ok=True)
@@ -194,7 +194,7 @@ def clinician(cfg, request):
     desk = directory(CONFIG / "assignments", None).get(request["email"])
     if not desk:
         raise ValueError("Clinic unavailable")
-    cfg.require_desk(desk)
+    cfg = cfg.for_desk(desk)
     key = asset(desk)
     subject = policy.subject(key)
     if (

@@ -121,14 +121,17 @@ def audit(fingerprint):
         and cfg.node == os.uname().nodename
     )
     desks = directory(CONFIG / "assignments", entry)
-    (desk,) = desks.values()
-    cfg.require_desk(desk)
+    members = cfg.require_assignments(desks)
     invocation = prewarm.broker_receipt(desks)
     access = roster.private(renewable.CONFIG / "access.json")
     clinic = read_loaded("clinic.json", "handoff.json")
     require(
         clinic["server"] == cfg.origin("clinic")
-        and clinic["bindings"][asset(desk)]["client_id"] == cfg.provider_client
+        and all(
+            clinic["bindings"][asset(desk)]["client_id"]
+            == members[email].provider_client
+            for email, desk in desks.items()
+        )
     )
     profile = read_loaded("oauth-client-profiles.json", "oauth-client-profiles.json")
     warm = CONFIG / "prewarm.list"
@@ -177,40 +180,54 @@ def preserve(current, machines, employees, access, clinic):
 def rehearse(fingerprint):
     """Rebuild the commissioned assignment in tmpfs, compare and discard it."""
     before = audit(fingerprint)
-    require(before["approved"] == before["assigned"] == 1)
+    require(before["approved"] == before["assigned"] > 0)
     entry, proxy = settings()
-    (desk,) = directory(CONFIG / "assignments", entry).values()
-    key = asset(desk)
+    desks = directory(CONFIG / "assignments", entry)
+    cfg = deployment.load(deployment.MANAGER, owner=0)
+    members = cfg.require_assignments(desks)
     clinic = read_loaded("clinic.json", "handoff.json")
     profile = read_loaded("oauth-client-profiles.json", "oauth-client-profiles.json")
     access = roster.private(renewable.CONFIG / "access.json")
-    binding = clinic["bindings"][key]
-    machine = asdict(desk)
-    email = machine.pop("email")
-    employee = {
-        "email": email,
-        "warm": bool(before["selected"]),
-        "google_id": access["bindings"][key]["google_id"],
-        "registration": {
-            "staffEmail": email,
-            "client": binding["client_id"],
-            "secret": binding["secret"],
-            "uuid": binding["uuid"],
-            "callback": deployment.load(deployment.MANAGER, owner=0).callback(),
-        },
-    }
+    selected = (
+        prewarm.select(
+            desks, peer_tls.read(CONFIG / "prewarm.list").decode().splitlines()
+        )
+        if before["selected"]
+        else {}
+    )
+    machines, employees = [], []
+    for desk in [*selected, *(d for d in desks.values() if d not in selected)]:
+        key = asset(desk)
+        binding = clinic["bindings"][key]
+        machine = asdict(desk)
+        email = machine.pop("email")
+        machines.append(machine)
+        employees.append(
+            {
+                "email": email,
+                "warm": desk in selected,
+                "google_id": access["bindings"][key]["google_id"],
+                "registration": {
+                    "staffEmail": email,
+                    "client": binding["client_id"],
+                    "secret": binding["secret"],
+                    "uuid": binding["uuid"],
+                    "callback": members[email].callback(),
+                },
+            }
+        )
     with tempfile.TemporaryDirectory(dir="/run", prefix="dod-rehearse-") as tmp:
         version = roster.stage(
             Path(tmp),
             entry=entry,
             proxy=proxy,
             server=clinic["server"],
-            machines=[machine],
-            employees=[employee],
+            machines=machines,
+            employees=employees,
             profile=profile,
             lookup=reader(),
         )
-        require(directory(version / "assignments", entry) == {email: desk})
+        require(directory(version / "assignments", entry) == desks)
         require(roster.private(version / "clinic.json") == clinic)
         require(roster.private(version / "access.json") == access)
         if before["selected"]:
@@ -267,17 +284,26 @@ def stage(source, retiring):
             and entry == cfg.assigned("workspace")
             and data["server"] == cfg.origin("clinic")
         )
+        members = {m.assigned("desktop"): m for m in cfg.profiles()}
+        require(len(data["machines"]) == len(members))
+        clients = {m.callback(): m.provider_client for m in members.values()}
     pve = provider()
     for machine in data["machines"]:
         node, vmid = machine["node"], machine["vmid"]
         require(node == os.uname().nodename)
         if cfg:
-            require(machine["host"] == cfg.assigned("desktop") and vmid == cfg.vmid)
+            require(
+                machine["host"] in members and vmid == members[machine["host"]].vmid
+            )
         require(clone_uuid(pve.api, node, vmid) == machine["uuid"])
         require(tunnel_ip(pve.api, vm_path(node, vmid)) == machine["peer"])
     for employee in data["employees"]:
         if cfg:
-            require(employee["registration"]["client"] == cfg.provider_client)
+            record = employee["registration"]
+            require(
+                record["callback"] in clients
+                and record["client"] == clients[record["callback"]]
+            )
         marker = policy.suspension(employee["google_id"])
         require(not marker.exists() and not marker.is_symlink())
     STAGING.mkdir(mode=0o700, exist_ok=True)

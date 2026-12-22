@@ -1,11 +1,12 @@
 """A second site must work without editing any Python, shell, or PHP source."""
 
+import hashlib
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +14,7 @@ from unittest.mock import patch
 from broker import assignment
 from netbird import pilot
 from pilot import deployment, manager, workspace
+from proxmox.desktop import ProxmoxDesktop
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "pilot/deployment.example.json"
@@ -57,6 +59,177 @@ class DeploymentTests(unittest.TestCase):
             [sys.executable, "-B", ROOT / "pilot/deployment.py", command, self.path],
             text=True,
         )
+
+    def pair(self):
+        additional = deployment.Desktop(
+            desktop="east-wing",
+            vmid=3422,
+            guest_ip="10.26.0.4",
+            provider_client="east-clinician",
+            tester_group="Another assigned group",
+        )
+        return replace(self.cfg, https_port=19444, additional_desktops=(additional,))
+
+    def test_single_fingerprint_unchanged_and_each_guest_has_a_narrow_profile(self):
+        original = self.cfg.settings()
+        self.assertNotIn("additional_desktops", original)
+        digest = hashlib.sha256(
+            json.dumps(original, sort_keys=True).encode()
+        ).hexdigest()
+        self.assertEqual(self.cfg.fingerprint(), digest)
+        cfg = self.pair()
+        self.path.write_text(json.dumps(cfg.settings()))
+        self.assertEqual(deployment.load(self.path), cfg)
+        primary, secondary = cfg.profiles()
+        self.assertEqual(primary, replace(self.cfg, https_port=19444))
+        self.assertNotEqual(cfg.fingerprint(), primary.fingerprint())
+        plan = json.loads(self.cli("plan"))
+        self.assertEqual(plan["dns"][-1], secondary.host("desktop"))
+        self.assertEqual(
+            plan["desktops"][1]["netbird_peer"], secondary.peer_prefix + "-guests"
+        )
+        self.assertEqual(plan["desktops"][1]["callback"], secondary.callback())
+        self.assertEqual(plan["google"], primary.plan()["google"])
+        guest = self.folder / "guest.json"
+        guest.write_bytes(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    "-B",
+                    ROOT / "pilot/deployment.py",
+                    "guest-profile",
+                    self.path,
+                    "--desktop",
+                    secondary.desktop,
+                ]
+            )
+        )
+        self.assertEqual(deployment.load(guest), secondary)
+        self.assertNotIn(primary.desktop, guest.read_text())
+        deployment_load = deployment.load
+        with (
+            patch.multiple(
+                assignment, PROFILE=self.folder / "none", GUEST_PROFILE=guest
+            ),
+            patch.object(
+                deployment, "load", wraps=lambda path, owner: deployment_load(path)
+            ),
+        ):
+            self.assertEqual(
+                assignment.hostname(secondary.assigned("desktop")),
+                secondary.assigned("desktop"),
+            )
+            with self.assertRaises(ValueError):
+                assignment.hostname(primary.assigned("desktop"))
+            guest.write_text(self.path.read_text())
+            with self.assertRaises(ValueError):
+                assignment.hostname(secondary.assigned("desktop"))
+
+    def test_extra_profile_refuses_reused_identifiers_and_unknown_overrides(self):
+        cfg = self.pair()
+        (extra,) = cfg.additional_desktops
+        for field in deployment.Desktop.__annotations__:
+            duplicate = getattr(cfg, field)
+            if field == "tester_group":
+                duplicate = duplicate.swapcase()
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                replace(
+                    cfg, additional_desktops=(replace(extra, **{field: duplicate}),)
+                )
+        for change in (
+            {"vmid": cfg.template},
+            {"vmid": True},
+            {"guest_ip": cfg.gateway},
+            {"guest_ip": "10.27.0.22"},
+            {"desktop": cfg.clinic},
+            {"tester_group": cfg.provider_group},
+            {"provider_client": "ordinary-test"},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                replace(cfg, additional_desktops=(replace(extra, **change),))
+        with self.assertRaises(ValueError):
+            replace(cfg, assignment="loopback")
+        for extra_rows in (
+            [dict(asdict(extra), domain="other.invalid")],
+            [dict(asdict(extra), secret="x")],
+            {},
+            None,
+            [None],
+        ):
+            self.path.write_text(
+                json.dumps({**cfg.settings(), "additional_desktops": extra_rows})
+            )
+            with self.assertRaises(ValueError):
+                deployment.load(self.path)
+
+    def test_directory_and_clinician_bind_host_vm_and_lease_to_same_member(self):
+        from uuid import uuid4
+
+        from access import policy
+        from maintenance.identity import asset
+
+        cfg = self.pair()
+        self.path.write_text(json.dumps(cfg.settings()))
+        self.enterContext(patch.object(assignment, "PROFILE", self.path))
+        self.enterContext(patch.object(deployment, "load", return_value=cfg))
+        self.enterContext(patch.object(manager, "CONFIG", self.folder))
+        self.enterContext(
+            patch.object(
+                manager.os, "uname", return_value=SimpleNamespace(nodename=cfg.node)
+            )
+        )
+        self.enterContext(patch.object(policy, "subject", return_value="321"))
+        folder = self.folder / "assignments"
+        folder.mkdir()
+        for i, member in enumerate(cfg.profiles(), 1):
+            desk = ProxmoxDesktop(
+                f"user{i}@example.invalid",
+                member.assigned("desktop"),
+                f"100.81.0.{i}",
+                "100.81.0.15",
+                member.node,
+                member.vmid,
+                str(uuid4()),
+            )
+            (folder / f"{i}.json").write_text(json.dumps(asdict(desk)))
+        desks = assignment.directory(folder, cfg.assigned("workspace"))
+        self.assertEqual(cfg.require_assignments(desks)[desk.email], member)
+        with self.assertRaises(ValueError):
+            cfg.require_assignments({desk.email: desk})
+        row = {
+            "client_id": member.provider_client,
+            "google_id": "321",
+            "uuid": str(uuid4()),
+        }
+        request = {
+            "action": "active",
+            "email": desk.email,
+            "uuid": row["uuid"],
+            "digest": "a" * 64,
+        }
+        lease = self.enterContext(patch.object(manager, "verify_lease"))
+        for client in (cfg.provider_client, member.provider_client):
+            row["client_id"] = client
+            (self.folder / "clinic.json").write_text(
+                json.dumps(
+                    {"server": cfg.origin("clinic"), "bindings": {asset(desk): row}}
+                )
+            )
+            if client == cfg.provider_client:
+                with self.assertRaises(ValueError):
+                    manager.clinician(cfg, request)
+                lease.assert_not_called()
+        self.assertEqual(manager.clinician(cfg, request), "321")
+        lease.assert_called_once_with(member, desk, asset(desk), request["digest"])
+        (folder / "1.json").unlink()
+        for fields in (
+            {"vmid": cfg.vmid},
+            {"node": "another-node"},
+            {"host": cfg.assigned("desktop")},
+        ):
+            (folder / "2.json").write_text(json.dumps({**asdict(desk), **fields}))
+            with self.assertRaises(ValueError):
+                assignment.directory(folder, None)
 
     def test_second_site_and_authorized_redirects(self):
         plan = json.loads(self.cli("plan"))
@@ -168,6 +341,8 @@ class DeploymentTests(unittest.TestCase):
             {"assignment": "automatic"},
             {"loopback_domain": "example.org"},
             {"tester_group": "Staff East"},
+            {"tester_group": "DOD users"},
+            {"tester_group": "ALL"},
             {"loopback_port": "1234"},
             {"workspace": "login\nX"},
         ):

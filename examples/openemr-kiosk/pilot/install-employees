@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Install only the manager's employee tools, without restarting any service."""
 
+import argparse
 import io
 import shlex
 import subprocess
@@ -11,7 +12,14 @@ import deployment
 from workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("pilot/employees.py", "pilot/roster.py", "proxmox/prewarm.py")
+FILES = (
+    "pilot/deployment.py",
+    "broker/assignment.py",
+    "pilot/manager.py",
+    "pilot/roster.py",
+    "proxmox/prewarm.py",
+    "pilot/employees.py",
+)
 INSTALL = r"""
 set -euo pipefail
 umask 077
@@ -22,37 +30,41 @@ for unit in dod-prewarm@plan.service dod-prewarm@run.service dod-prewarm.timer; 
     if systemctl is-active --quiet "$unit"; then exit 1; fi
 done
 stage=$(mktemp -d /root/dod-employees.XXXXXXXX)
+if [[ $2 == check ]]; then
+    trap 'rm -rf -- "$stage"' EXIT
+fi
 tar --no-same-owner -xf - -C "$stage"
-python3 -B - "$stage" "$1" <<'PY'
+python3 -B - "$stage" "$@" <<'PY'
 import importlib,os,sys,shutil
 from pathlib import Path
-import pilot,proxmox
-from pilot import deployment,manager
+import broker,pilot,proxmox
 
 dest=Path.cwd()
 stage=Path(sys.argv[1])
-profile=sys.argv[2]
-cfg=deployment.load(deployment.MANAGER,owner=0)
-if cfg.fingerprint()!=profile or cfg.assignment!="https":
-    sys.exit("Wrong deployment")
-pve,desk=manager.target(cfg)
-if pve.api.request("GET",desk.path+"/status/current")["status"]!="stopped":
-    sys.exit("Wait until the commissioned desktop is asleep")
-files=[Path("proxmox/prewarm.py"),Path("pilot/roster.py"),Path("pilot/employees.py")]
+profile,mode=sys.argv[2:4]
+files=list(map(Path,sys.argv[4:]))
 for item in files:
     if (dest/item).is_symlink() or (stage/item).is_symlink():
         sys.exit("Unexpected link")
     compile((stage/item).read_bytes(),str(item),"exec")
-    if (dest/item).exists():
+    if mode=="install" and (dest/item).exists():
         shutil.copy2(dest/item,stage/("previous-"+item.name))
-# Resolve the new modules against the existing broker and Directory reader.
-for package, folder in ((pilot,"pilot"), (proxmox,"proxmox")):
+# Load all candidate modules together before importing any consumers.
+for package, folder in ((pilot,"pilot"), (proxmox,"proxmox"), (broker,"broker")):
     package.__path__=[str(stage/folder),*package.__path__]
-from pilot import employees
+from pilot import deployment,employees
 for item in files:
     if Path(importlib.import_module(".".join(item.with_suffix("").parts)).__file__) != stage/item:
         sys.exit("Unexpected staged module")
-employees.audit(profile)
+cfg=deployment.load(deployment.MANAGER,owner=0)
+if cfg.fingerprint()!=profile or cfg.assignment!="https":
+    sys.exit("Wrong deployment")
+if mode=="check":
+    report=employees.rehearse(profile)
+    print("Staged roster matched",report["assigned"],"commissioned desktop(s).")
+    sys.exit(0)
+if mode!="install" or employees.audit(profile)["running"]:
+    sys.exit("Wait until all commissioned desktops are asleep")
 installed=[]
 try:
     for item in files:
@@ -70,11 +82,18 @@ except BaseException:
         else: (dest/item).unlink()
     raise
 PY
-echo "Manager checks passed. Backup in $stage."
+if [[ $2 == install ]]; then echo "Manager checks passed. Backup in $stage."; fi
 """
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Rehearse with staged modules, then discard them",
+    )
+    args = parser.parse_args()
     cfg = deployment.load()
     if cfg.assignment != "https":
         raise SystemExit("Requires commissioned HTTPS deployment")
@@ -85,7 +104,19 @@ def main():
             if source.resolve() != source or not source.is_file():
                 raise SystemExit("Expected a regular file")
             archive.add(source, arcname=name, recursive=False)
-    cmd = "sudo -n bash -c " + shlex.quote(INSTALL) + " -- " + cfg.fingerprint()
+    cmd = shlex.join(
+        [
+            "sudo",
+            "-n",
+            "bash",
+            "-c",
+            INSTALL,
+            "--",
+            cfg.fingerprint(),
+            "check" if args.check else "install",
+            *FILES,
+        ]
+    )
     result = subprocess.run(
         [*Workspace(cfg).manager_ssh(), cfg.node, cmd],
         input=payload.getvalue(),
@@ -94,7 +125,7 @@ def main():
     )
     if result.returncode:
         raise SystemExit(
-            "Employee tools did not install. Check manager configuration and broker state."
+            "Employee tools check failed. Check manager configuration and broker state."
         )
 
 

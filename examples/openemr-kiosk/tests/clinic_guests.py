@@ -475,18 +475,55 @@ class ClinicPool:
 
 def clinic_roster(root, vms, prefix):
     """Match independent fixture registrations to the retained VM inventory."""
+    from dataclasses import replace
     from uuid import uuid4
 
-    from pilot import roster
+    from broker import assignment
+    from pilot import deployment, roster
+
+    # Use the manager's actual node, port, bridge and template constraints.
+    # The file and all identities remain private to this drill.
+    site = deployment.load(deployment.MANAGER, owner=0)
+    address = next(
+        str(ip)
+        for ip in site.subnet.hosts()
+        if str(ip) not in (site.gateway, site.frontend_ip, site.guest_ip)
+    )
+    pair = replace(
+        site,
+        zone="example.invalid",
+        domain="clinic.example.invalid",
+        workspace="workspace",
+        login="login",
+        clinic="chart",
+        desktop="room-a",
+        vmid=int(vms[0]),
+        provider_client="clinic-a",
+        provider_group="Fixture providers",
+        tester_group="Fixture staff A",
+        additional_desktops=(
+            deployment.Desktop(
+                "room-b",
+                int(vms[1]),
+                address,
+                "clinic-b",
+                "Fixture staff B",
+            ),
+        ),
+    )
+    check(assignment.PROFILE.parent == root, "Expected a private test profile")
+    roster.save(assignment.PROFILE, pair.settings())
+    cfg = deployment.load(assignment.PROFILE, owner=0)
+    check(cfg == pair and cfg.assignment == "https", "Unexpected test deployment")
 
     machines, staff, directory = [], [], {}
-    for i, vm in enumerate(vms, 1):
-        host = f"room{i}.example.invalid"
+    for i, member in enumerate(cfg.profiles(), 1):
+        vm = str(member.vmid)
         email = f"employee{i}@example.invalid"
         uid = str(i)
         machines.append(
             {
-                "host": host,
+                "host": member.assigned("desktop"),
                 "peer": f"100.64.0.{i}",
                 "proxy": "100.64.0.10",
                 "node": os.uname().nodename,
@@ -509,8 +546,8 @@ def clinic_roster(root, vms, prefix):
                 "warm": True,
                 "registration": {
                     "staffEmail": email,
-                    "callback": f"https://{host}/workspace/callback",
-                    "client": f"clinic{i}",
+                    "callback": member.callback(),
+                    "client": member.provider_client,
                     "uuid": str(uuid4()),
                     "secret": os.urandom(24).hex(),
                 },
@@ -518,15 +555,15 @@ def clinic_roster(root, vms, prefix):
         )
     folder = roster.stage(
         root,
-        entry="workspace.example.invalid",
+        entry=cfg.assigned("workspace"),
         proxy="100.64.0.10",
-        server="https://clinic.example.invalid",
+        server=cfg.origin("clinic"),
         machines=machines[::-1],
         employees=staff,
         profile={"provider": {"role": "user", "scopes": roster.SCOPES}},
         lookup=directory.get,
     )
-    return folder, directory
+    return folder, directory, cfg
 
 
 def pool(vms, prefix):
@@ -559,10 +596,20 @@ def pool(vms, prefix):
         ),
     ):
         policy.SUSPENSIONS.mkdir(mode=0o700)
-        folder, users = clinic_roster(Path(tmp), vms, prefix)
+        folder, users, cfg = clinic_roster(Path(tmp), vms, prefix)
         (folder / "maintenance").mkdir()
         roster.save(folder / "prewarm-limits.json", limits)
-        desks = assignment.directory(folder / "assignments", None)
+        desks = assignment.directory(folder / "assignments", cfg.assigned("workspace"))
+        members = cfg.require_assignments(desks)
+        bindings = roster.private(folder / "clinic.json")["bindings"]
+        check(
+            all(
+                bindings[asset(d)]["client_id"] == members[email].provider_client
+                for email, d in desks.items()
+            ),
+            "Crossed clinic registrations",
+        )
+        print("PASS two pinned desktop profiles and clinic clients", flush=True)
         rows = (folder / "prewarm.list").read_text().splitlines()
         targets = prewarm.select(desks, rows)
         check([str(d.vmid) for d in targets] == vms, "Lost roster priority")

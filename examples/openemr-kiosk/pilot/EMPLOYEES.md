@@ -19,9 +19,36 @@ The optional second command uses the existing read-only Directory credential on 
 ## Install or update
 
 1. Use the commissioned HTTPS profile and the [warm-up job](SETUP.md#prepare-an-assigned-desktop-before-a-shift). Wait for the assigned guest to be idle and stopped. Pause a recurring warm-up timer if one is enabled.
-2. From the kiosk checkout on the Mac, run `python3 -B pilot/install-employees`. It verifies the installed manager and broker, tests the staged and installed code and saves replaced files under a private directory on the manager. No service is restarted. Keep the backup path. Restore the previous copies to their original locations if needed.
+2. From the kiosk checkout on the Mac, run `python3 -B pilot/install-employees --check`. This loads the candidate modules together in a temporary directory, rehearses the live roster with a fresh Directory lookup and removes the candidate files. Then run `python3 -B pilot/install-employees` to update the manager's profile reader, assignment reader, manager commands, roster, employee tools and scheduler. It requires all assigned VMs to be asleep, saves previous files under a private directory, verifies the installed copies and restores replaced files on a failed audit. Keep the backup path. No service restarts. Long-running processes such as the broker keep their loaded code until the next planned restart. Do not change the live roster or profile during this update.
 3. Back up the installed Mac copies of `workspace.py`, `status_view.py` and `status.html`. Verify that `deployment.py` matches the installed revision. Deploy the three files from `pilot/` with the original private permissions and restart only the workspace supervisor with `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"`. The clinic agent can remain running. To roll back, restore those three files and restart the supervisor again.
 4. Run the two commands above, then `python3 -B workspace.py check` and `python3 -B workspace.py routes`. Allow the background checks to finish and refresh the local page. With `CHROME_BIN` and Puppeteer configured, run `node tests/status-view.cjs "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/OpenEMR Status.html"` from the checkout.
+
+## Plan additional desktops
+
+Work on a private **copy** of the HTTPS deployment JSON. Keep the existing top-level desktop as the primary. Add the optional `additional_desktops` array. Each row has exactly five fields. Supply a new desktop DNS label, Proxmox VM number, unused address on the site subnet, dedicated OpenEMR client ID and dedicated NetBird user group. Use the values reserved for your site. This example illustrates one extra row.
+
+```json
+{
+  "desktop": "east-wing",
+  "vmid": 3422,
+  "guest_ip": "10.26.0.4",
+  "provider_client": "east-clinician",
+  "tester_group": "East office staff"
+}
+```
+
+Set `CANDIDATE` to the private file, `LABEL` to the desired desktop label and `GUEST_PROFILE` to a new private path. Run from the kiosk checkout.
+
+```sh
+umask 077
+python3 -B pilot/deployment.py plan "$CANDIDATE"
+python3 -B pilot/deployment.py guest-profile "$CANDIDATE" --desktop "$LABEL" > "$GUEST_PROFILE"
+python3 -B pilot/deployment.py plan "$GUEST_PROFILE"
+```
+
+Review the `desktops` list, including every callback, peer name, VM permission path and SSH alias. A guest profile contains only its own desktop. Additional peer prefixes incorporate the VM number. The manager profile covers the full list. Keep identities and client secrets in the private roster. The original single-desktop profile keeps its previous fingerprint. Adding a row changes the manager and controller fingerprint and requires coordinated commissioning.
+
+The limit is eight profiles including the primary, matching the scheduled start list. It does not represent measured capacity. **Keep the live pilot on its current profile.** The [two-profile drill](../TESTING.md#december-21-commissioned-profile-checks) uses isolated VMs. The single-guest DHCP bridge and shared clinic relay cannot be used for this cutover. Separate guest networks, individual clinic sockets, controller policies and verified browser sessions are still required.
 
 ## Prepare a private revision
 

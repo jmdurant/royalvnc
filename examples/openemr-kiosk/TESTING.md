@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 commissioned profile checks
+
+Rehearsed the [manager update](pilot/EMPLOYEES.md#install-or-update) from a temporary directory against the one live assignment and fresh Google Directory data. Profile identity, broker receipt, assigned VM, clinic credentials, policy and reviewed list matched. The installed manager had an older single-entry clinician lookup. Installed the updated tools with the employee VM stopped. Matched all six installed module digests to the checkout and repeated the live roster rehearsal. No running service was restarted. A proxy observation was missing before installation and recovered before the update. The five signed-out routes continued to redirect during that interval. The cause is unresolved.
+
+Ran the [one-slot check](pilot/SETUP.md#test-two-assignments-with-one-warm-slot) in reverse VM order with an actual two-desktop profile in the test process. It used the installed manager node and HTTPS port, placeholder domains and synthetic registration, Directory and proxy data. Both distinct client matches passed. The VMs booted in 23.50 and 23.49 seconds and the process reuse checks took 1.24 and 1.23 seconds. The first suspension deferred the second until shutdown. Both VMs were retained and stopped. Temporary networks and the test roster were gone. The live employee stayed eligible, with 19 green health checks and five successful route checks. Available memory changed from 3165 to 3266 MiB in four seconds, enough to change a deferral into an allowed start.
+
+The 323 local tests included wrong VM, client, host and node rejection, guest profile isolation and compatibility with the original fingerprint. This test did not activate a second employee, NetBird peer, DNS record or live clinic client.
+
 ## December 21 two assignments and one warm slot
 
 Ran the [one-slot drill](pilot/SETUP.md#test-two-assignments-with-one-warm-slot) on the two retained clinic clones. The installed roster builder matched synthetic staff registrations to a reversed inventory. The installed scheduling code used real Proxmox state, two vCPUs and 1152 MiB per guest, the manager's 1024 MiB reserve and a one-guest cap scoped to the test process. No employee VM, live broker configuration or network enrollment changed.
