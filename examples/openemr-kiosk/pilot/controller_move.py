@@ -72,7 +72,7 @@ def private(folder):
     )
 
 
-def pair(*, snapshot=False):
+def pair(*, allow_application=False):
     private(BASE)
     site = deployment.load()
     target = deployment.load(BASE / "destination.json")
@@ -82,7 +82,7 @@ def pair(*, snapshot=False):
         and (
             not site.additional_desktops
             or (
-                snapshot
+                allow_application
                 and len(site.profiles()) == 2
                 and not site.application
                 and site.profiles()[-1].application
@@ -835,7 +835,7 @@ def agent_tools():
 def idle(site):
     # The standalone updater imports its sibling deployment module as a script.
     agent = agent_tools()
-    cfg = agent["deployment"].parse(site.settings())
+    cfg = agent["deployment"].parse(json.loads(json.dumps(site.settings())))
     agent["idle"](agent["workspace"].Workspace(cfg))
 
 
@@ -1176,7 +1176,10 @@ def main():
     if args.stop_controller and args.action != "restart-check":
         parser.error("--stop-controller requires restart-check")
     os.umask(0o077)
-    site, target = pair()
+    site, target = pair(
+        allow_application=args.action
+        in ("verify", "google", "recovery", "restart-check")
+    )
     # Keep the open descriptor for the duration of the operation. A second
     # invocation must never roll back the first while it is starting services.
     with (BASE / "migration.lock").open("a") as lock:

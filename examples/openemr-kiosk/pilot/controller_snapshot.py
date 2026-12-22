@@ -264,7 +264,7 @@ def main():
     with (move.BASE / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.capture:
-            capture(*move.pair(snapshot=True))
+            capture(*move.pair(allow_application=True))
         else:
             require(re.fullmatch(NAME, args.verify))
             parent = move.BASE / "snapshots"

@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 live two-application release
+
+The [coordinated change](pilot/EMPLOYEES.md#switch-the-transferred-controller-for-one-application) published OpenEMR and Workspace status for one approved employee on separate retained VMs. Parked the old isolated lab network and kept the lab VM and its identity. Verified both commissioned guests were stopped and kept scheduled starts off. The manager loaded the two assignments and held sign-ins closed.
+
+The reader imported the deployment port into its environment, which stopped the first gateway restart. The controller had recorded the grant and switched its files. After checking the port, resumed under the same hold without duplicating the grant. Compose now gets a clean copy of the environment. The replacement proxy reused the existing registration. The active reader confirmed both owners. The controller restart unit, Mac agents, clinic binding and all nine signed-out routes passed before release.
+
+After release, verified two approved assignments, no suspension or hold, all 19 health checks, nine signed-out routes, the signed-out Google response, isolated Caddy validation for both gateway modes and sufficient disk space. The first snapshot attempt stopped at the agent's idle check because the in-memory list of applications was a tuple. Passing it through the same JSON representation as the installed file fixed that check. A fresh capture verified all five databases and the same Google owner on both services. Its isolated restore passed three boots including key replacement and rollback for 11 encrypted fields. The empty recovery VM was stopped. All 696 tests passed.
+
+Verify the employee-facing chooser and launch each application with the same Google login. Confirm the nonclinical guest cannot obtain a clinic session. Concurrent use, individual withdrawal, a second enrolled employee and physical reboot testing remain separate. A signed-out route check does not establish an employee session.
+
 ## December 22 controller switch preparation
 
 The [controller operator](pilot/EMPLOYEES.md#switch-the-transferred-controller-for-one-application) verified the running gateway and proxy against the installed Compose mounts. Only the ingress directory permits writes. Confirmed the live Docker network, read back the actual Google owner through the API and independent route reader, then replaced and reversed 11 files on a private RAM copy. Repeated preparation against the saved backup. The live manager refused both switch directions without a hold. Both employee guests remained stopped. The 694-test suite passed, including mixed-file recovery, changed files, linked files and missing approvals.

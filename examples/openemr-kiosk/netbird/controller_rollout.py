@@ -39,9 +39,21 @@ def step(label):
     print("step=rollout-" + label, file=sys.stderr, flush=True)
 
 
-def command(*args, cwd=None, timeout=15):
+def compose_environment(site):
+    # Importing demo for the pinned reader sets this one value. Compose
+    # must read all settings from the verified edge file.
+    env = os.environ.copy()
+    require(
+        env.pop("DOD_CONTROLLER_PORT", str(site.controller_port))
+        == str(site.controller_port)
+    )
+    require(not any(name.startswith(("DOD_", "COMPOSE_")) for name in env))
+    return env
+
+
+def command(*args, cwd=None, timeout=15, env=None):
     return subprocess.check_output(
-        args, cwd=cwd, timeout=timeout, stderr=subprocess.DEVNULL, text=True
+        args, cwd=cwd, timeout=timeout, env=env, stderr=subprocess.DEVNULL, text=True
     ).strip()
 
 
@@ -310,6 +322,7 @@ def switch(before, after, request, folder, original, proposed):
     site = after if candidate else before
     edge = Path.home() / "dod-private-edge"
     step("preflight")
+    env = compose_environment(site)
     check_gateway(request["image"])
     proxy = check_proxy(before, after)
     step("memberships")
@@ -329,7 +342,7 @@ def switch(before, after, request, folder, original, proposed):
         and pilot.deployment.load(edge / "deployment.json") == site
     )
     step("gateway")
-    require(not any(name.startswith(("DOD_", "COMPOSE_")) for name in os.environ))
+    require(compose_environment(site) == env)
     command(
         "docker",
         "compose",
@@ -345,6 +358,7 @@ def switch(before, after, request, folder, original, proposed):
         "--no-build",
         "tls",
         cwd=edge,
+        env=env,
         timeout=75,
     )
     check_gateway(request["image"])

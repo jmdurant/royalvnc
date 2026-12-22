@@ -43,13 +43,7 @@ exec(compile(sys.stdin.buffer.read({len(raw)}),'{name}.py','exec'),mod.__dict__)
 out = os.dup(1)
 os.dup2(2,1)
 request=json.load(sys.stdin.buffer)
-try:
-    result=mod.run(request)
-except Exception as exc:
-    import traceback
-    frame=traceback.extract_tb(exc.__traceback__)[-1]
-    print("step=failure-"+type(exc).__name__.lower()+"-"+str(frame.lineno),file=sys.stderr)
-    raise
+result=mod.run(request)
 os.write(out,json.dumps(result).encode())
 """
     data = dict(

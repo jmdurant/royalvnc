@@ -175,7 +175,7 @@ def main():
     if args.rehearse_access and not args.staged_application:
         parser.error("--rehearse-access requires --staged-application")
     os.umask(0o077)
-    site, target = move.pair(snapshot=True)
+    site, target = move.pair(allow_application=True)
     require(re.fullmatch(snapshot.NAME, args.snapshot))
     parent = move.BASE / "snapshots"
     move.private(parent)

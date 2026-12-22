@@ -1,12 +1,14 @@
 """Test controller file rollback and manager controls for the application switch."""
 
 import itertools
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from netbird import controller_rollout as remote
 from netbird import rollout_files as files
 from pilot import controller_rollout as change
 
@@ -64,6 +66,20 @@ class RolloutTests(unittest.TestCase):
             self.assertNotEqual(
                 original, files.manifest(request, self.old, {**self.new, k: b"edit"})
             )
+
+    def test_compose_environment_does_not_inherit_live_reader_settings(self):
+        site = SimpleNamespace(controller_port=31234)
+        with patch.dict(os.environ, {"PATH": "/bin"}, clear=True):
+            clean = remote.compose_environment(site)
+            os.environ["DOD_CONTROLLER_PORT"] = str(site.controller_port)
+            self.assertEqual(remote.compose_environment(site), clean)
+            self.assertEqual(os.environ["DOD_CONTROLLER_PORT"], "31234")
+            for name in ("DOD_CONTROLLER_PORT", "DOD_CONTROLLER_IP", "COMPOSE_FILE"):
+                with (
+                    patch.dict(os.environ, {name: "override"}),
+                    self.assertRaises(ValueError),
+                ):
+                    remote.compose_environment(site)
 
     def test_manager_must_confirm_review_before_switch(self):
         site = SimpleNamespace(settings=dict)

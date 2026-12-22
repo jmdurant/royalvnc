@@ -83,6 +83,24 @@ class ControllerMoveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             workspace.local_binding(self.site, file)
 
+    def test_idle_uses_json_desktop_list_for_agent_module(self):
+        site = replace(
+            self.site, additional_desktops=self.roster().additional_desktops[:1]
+        )
+        with (
+            patch.object(
+                move,
+                "agent_tools",
+                return_value={
+                    "deployment": deployment,
+                    "workspace": workspace,
+                    "idle": lambda app: self.assertEqual(app.cfg, site),
+                },
+            ),
+            patch.object(workspace, "local_binding", return_value=None),
+        ):
+            move.idle(site)
+
     def test_local_names_round_trip_without_changing_unrelated_names(self):
         original = "127.0.0.1 localhost\n10.1.2.3 other.example.org\n"
         local = move.edit_hosts(original, self.site, True)
