@@ -270,6 +270,15 @@ def prepare(source, baseline, folder, review, *, verify_archives=archives):
         "genisoimage", "-quiet", "-R", "-V", "DODKERNEL", "-o", str(iso), str(folder)
     )
     require(verify_archives(folder, review) == files, "Media changed")
+    return new_offline_clone(source, media), media, files
+
+
+def new_offline_clone(source, media):
+    require(
+        re.fullmatch("[1-9][0-9]{2,8}", source)
+        and re.fullmatch(r"local:iso/kernel-[0-9a-f]{16}\.iso", media),
+        "Check source and package ISO",
+    )
     vm = images.command("pvesh", "get", "/cluster/nextid")
     require(re.fullmatch("[1-9][0-9]{2,8}", vm) and vm != source, "Expected new target")
     print(
@@ -309,7 +318,7 @@ def prepare(source, baseline, folder, review, *, verify_archives=archives):
     )
     images.command("qm", "set", vm, "--boot", "order=scsi0")
     isolated(vm, source, media, "stopped")
-    return vm, media, files
+    return vm
 
 
 GUEST = r"""

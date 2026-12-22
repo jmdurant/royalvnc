@@ -20,7 +20,7 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 FILES = ("review.json", "before.json", "after.json")
 
 
-def read_records(folder, fingerprint, names):
+def read_records(folder, fingerprint, names, *, max_bytes=1_000_000):
     info = folder.lstat()
     require(
         folder.resolve() == folder
@@ -38,7 +38,7 @@ def read_records(folder, fingerprint, names):
             and info.st_uid == os.geteuid()
             and not info.st_mode & 0o077
             and info.st_nlink == 1
-            and 0 < info.st_size < 1_000_000,
+            and 0 < info.st_size < max_bytes,
             "Untrusted kernel report",
         )
         contents.append(path.read_bytes())
@@ -234,7 +234,26 @@ def check_source(review):
     )
 
 
-def rehearse(review, before, after, provider, out):
+def verify_efi(vm, expected):
+    require(re.fullmatch(HEX, expected), "Invalid EFI digest")
+    result = offline.run(
+        vm,
+        r"""
+stopped
+[[ $(findmnt -no SOURCE /boot/efi) == /dev/sda15 && $(findmnt -no FSTYPE /boot/efi) == vfat ]]
+cmp /usr/lib/grub/arm64-efi/normal.mod /boot/grub/arm64-efi/normal.mod
+cmp /usr/lib/shim/shimaa64.efi.signed /boot/efi/EFI/BOOT/BOOTAA64.EFI
+cmp /usr/lib/shim/shimaa64.efi.signed /boot/efi/EFI/debian/shimaa64.efi
+for path in /boot/efi/EFI/{BOOT,debian}/grubaa64.efi /usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed; do
+  sha256sum "$path" | cut -c1-64
+done
+""",
+        label="installed EFI programs",
+    )
+    require(result == [expected] * 3, "EFI program differs from signed package")
+
+
+def rehearse(review, before, after, provider, out, *, reserve_mib=0):
     vm, source, media = (review[k] for k in ("vm", "source", "media"))
     boots = set()
     sessions = set()
@@ -243,7 +262,8 @@ def rehearse(review, before, after, provider, out):
     for index, label in enumerate(("patched", "fallback", "restored")):
         kernel.idle_manager()
         require(
-            shutil.disk_usage("/var/lib/vz").free > 10 * 2**30
+            shutil.disk_usage("/var/lib/vz").free
+            > max(10 * 2**30, (reserve_mib + 512) * 2**20)
             and int(
                 Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
             )
@@ -260,6 +280,12 @@ def rehearse(review, before, after, provider, out):
             (snapshot := kernel.image_inventory.collect(vm)) == expected,
             "Unexpected boot or package changes",
         )
+        if "efi" in review:
+            verify_efi(vm, review["efi"])
+            print(
+                "PASS signed GRUB payload in both EFI paths and installed module",
+                flush=True,
+            )
         boot, hashes, entry = boot_state(vm, after["kernel"], before["kernel"])
         require(boot not in boots, "Boot ID repeated")
         boots.add(boot)
@@ -303,6 +329,7 @@ def rehearse(review, before, after, provider, out):
                     "kernel_source": expected["kernel_source"],
                     "packages": len(expected["packages"]),
                     "boot_files": hashes,
+                    **({"efi": review["efi"]} if "efi" in review else {}),
                     "provider": provider,
                     "stopped": True,
                 },

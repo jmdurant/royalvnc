@@ -146,10 +146,10 @@ From the kiosk checkout on the Mac use the pinned Lima manager and the same priv
 set -eo pipefail
 MANAGER=$(python3 -B -c 'from pilot.deployment import load; print(load().manager)')
 dir=$(COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
-  tests/{kernel_rollback,kernel_rehearsal,debian_rehearsal,image_inventory,clinic_guests}.py \
+  tests/{kernel_rollback,kernel_rehearsal,debian_rehearsal,debian_image,image_inventory,clinic_guests}.py \
   pilot/{guest_network,browser_update}.py \
-  proxmox/{__init__,provision,image_update,image_guest}.py \
-  maintenance/{__init__,advisories,guest}.py |
+  proxmox/{__init__,provision,image_update,image_guest}.py proxmox/first-boot \
+  broker/{__init__,assignment}.py maintenance/{__init__,advisories,guest,fleet,identity}.py |
   limactl shell --workdir=/tmp "$MANAGER" -- sudo -n bash -ec '
     umask 077
     dir=$(mktemp -d /root/dod-fallback.XXXXXXXX)
@@ -245,3 +245,56 @@ tail -20 run.log
 ```
 
 Require three boots, three successful Flutter runs, single-use selection, automatic return, a stopped guest and an unchanged source template. Check the final scan result separately. The three private `*-scan.json` files use the same feed snapshot, with each running kernel checked independently. On the middle boot, findings for the previous kernel count as running. All installed source matches still count. A failed or interrupted test needs the [interrupted test checks](#verify-a-one-boot-fallback-with-the-flutter-provider). The result covers one temporary kernel selection on the updated image. Enrolled desktop replacement and image rollback are separate exercises.
+
+## Build and verify an independent Debian template
+
+Keep the enrolled VM and the unassigned source intact. Run this on an idle Arm64 lab manager with local directory storage. This procedure requires the [full Debian fallback test](#verify-a-fallback-after-the-full-debian-update) and the same signed indexes and archives. Upgrading the GRUB packages alone can leave the old executable on the EFI partition. Only this additional procedure installs both copies explicitly and verifies them on a fresh clone.
+
+From the Mac create a **fresh** private runner using the [fallback transfer](#verify-a-one-boot-fallback-with-the-flutter-provider). Enter that directory as root on the manager. Reuse `REPORT` and `DEBIAN_REPORT` and set `BOOTS` to the absolute private results directory printed by the full Debian fallback test. Check the four digests in `inputs.json` against the kernel review, Debian review, plan and Customizer archive. Confirm each kernel selection, stopped state, scan totals, common feed inputs and prior successful log. Inspect the media reference in the reviewed Debian guest record. Retain these checksums separately from the files.
+
+```bash
+set -euo pipefail
+umask 077
+(cd "$BOOTS" && sha256sum inputs.json patched.json fallback.json restored.json \
+  patched-scan.json fallback-scan.json restored-scan.json | sha256sum)
+media=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["media"])' \
+  "$DEBIAN_REPORT/guest.json")
+sha256sum "$(pvesm path "$media")"
+df -m /var/lib/vz
+```
+
+Set `BOOT_PIN` and `MEDIA_PIN` to the reviewed digests in that order. Set `RESERVE` to the site's manager reserve in MiB. Check Mac storage too. The preview budgets for a sparse uncompressed copy plus 1,152 MiB beyond the reserve. The three-boot exercise also needs more than 10 GiB available and a margin above the reserve. Keep provisioning, scheduled starts and other guest workloads out of this maintenance window.
+
+```bash
+args=(tests/debian_image.py "$REPORT" "$DEBIAN_REPORT" "$BOOTS"
+      "$BOOT_PIN" "$MEDIA_PIN" --reserve-mib "$RESERVE")
+/usr/bin/python3 -Bu "${args[@]}"
+run_template_step() {
+  local step=$1
+  shift
+  local unit="$(basename "$PWD")-$step"
+  test ! -e "$step.log" || return 1
+  systemd-run --unit="$unit" --working-directory="$PWD" --property=UMask=0077 \
+    --property=StandardOutput=append:"$PWD/$step.log" --property=StandardError=inherit \
+    /usr/bin/python3 -Bu "${args[@]}" "$@"
+}
+run_template_step prepare --prepare
+```
+
+A successful `systemd-run` invocation only starts the job. **After every step**, set `step` to the first argument of that invocation, check the unit and read its private log. Require completion and the expected receipt or success line before proceeding. A finished transient unit may be unloaded. Check its journal and the actual disk and guest state before retrying.
+
+```bash
+unit="$(basename "$PWD")-$step"
+systemctl show "$unit.service" -p ActiveState -p MainPID -p Result -p ExecMainStatus
+journalctl -u "$unit.service" --no-pager -n 8
+tail -20 "$step.log"
+```
+
+1. **Prepare.** The runner reserves a new VM identity, makes an independent compressed disk and compares its logical contents with the source before attaching it to a fresh, disconnected helper. Only the helper runs. Compare `sha256sum prepared.json` to the printed digest and review the two new VM IDs, configuration digests, originals and media. Save the digest as `PREPARED`. Do not boot or change the candidate while its disk is attached to the helper.
+2. **Check.** Run `run_template_step check --check "$PREPARED"`. Require the reviewed Debian update check. It mounts the unbooted volumes read-only, verifies the entire package list, checks the EFI paths and simulates APT using only the exact approved archives.
+3. **Apply once.** Run `run_template_step apply --apply "$PREPARED"`. The runner repeats preflight, records `started.json`, installs the packages, writes both GRUB paths without editing firmware variables and regenerates the menu. It checks the new and fallback entries, partition ID, package set, EFI partition, loader and module. It shuts down the helper, returns the disk, checks the original digest and seals a new unassigned template. Review `candidate.json`, its printed checksum and both disk hashes. Save that receipt checksum as `CANDIDATE_PIN`.
+4. **Test the sealed template.** Run `run_template_step proof --prove "$CANDIDATE_PIN"`. This creates one disconnected linked clone. Require three distinct boots, two installed GRUB copies matching the reviewed archive on each boot, a successful Flutter session and cleanup on every boot, a single consumed fallback selection, automatic return, both templates unchanged and the clone stopped. Inspect `proof/*-scan.json` and the final PASS. Keep all logs and receipts private. No identity, network, release label or employee assignment is issued.
+
+**Interrupted build.** Preserve the directory, disks and helper. Check the journal, guest attachments, package audit, boot files and menu before doing anything else. Never replay APT after `started.json`. The only automated recovery is for a completed package and EFI install with the original one-kernel menu still present. With the original running helper and both receipt pins unchanged, run `run_template_step finish --finish-menu "$PREPARED"`. It verifies the exact post-update inventory, both installed loaders, the old menu and the proposed two-kernel menu before writing only the menu and resuming final checks and sealing. For any other failure keep the disks isolated. An interrupted proof may have a [pending single-use boot](#verify-a-one-boot-fallback-with-the-flutter-provider). Check before powering the clone on again.
+
+The [first run](../TESTING.md#december-22-independent-debian-template) used menu recovery. Rehearse the uninterrupted path before relying on it. Matching EFI bytes do not establish firmware Secure Boot enforcement. A successful offline test still requires advisory review, separate enrollment, route checks, employee sign-in and a full replacement and rollback exercise.

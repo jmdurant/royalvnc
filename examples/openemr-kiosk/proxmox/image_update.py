@@ -198,7 +198,7 @@ def guest(helper, data, apply):
             "--pass-stdin",
             "1",
             "--timeout",
-            "275",
+            "760" if "debian" in data else "275",
             "--",
             "unshare",
             "--mount",
@@ -215,22 +215,41 @@ def guest(helper, data, apply):
         ],
         input=json.dumps(payload).encode(),
         stdout=subprocess.PIPE,
-        timeout=290,
+        timeout=790 if "debian" in data else 290,
         check=True,
     )
     result = json.loads(proc.stdout)
     expected = "applied" if apply else "checked"
-    if result.get("exitcode") != 0 or result.get("out-data", "").strip() != expected:
+    if (
+        result.get("exited") != 1
+        or result.get("exitcode") != 0
+        or result.get("out-truncated") != 0
+        or result.get("out-data", "").strip() != expected
+    ):
         # Do not print the guest's command line or full traceback.
         errors = result.get("err-data", "").splitlines()
         for line in errors:
             if line.startswith(
-                ("ValueError: ", "E: ", "mount:", "umount:", "dpkg: error")
+                (
+                    "ValueError: ",
+                    "E: ",
+                    "mount:",
+                    "umount:",
+                    "dpkg: error",
+                    "grub-probe:",
+                    "grub-install:",
+                    "grub-mkconfig:",
+                    "grub-script-check:",
+                    "update-initramfs:",
+                    "FileNotFoundError:",
+                    "PermissionError:",
+                    "OSError:",
+                )
             ):
                 print(line[:180], flush=True)
         raise RuntimeError("Inspect isolated helper and candidate before proceeding")
     print(
-        "Reviewed browser update",
+        "Reviewed Debian update" if "debian" in data else "Reviewed browser update",
         expected,
         data["before"],
         "->",
@@ -317,6 +336,7 @@ def finish(source, helper, image, baseline):
     require(disk_check(new, image) == updated, "Check converted disk")
     print(f"Retained original template {source} SHA256 {baseline}", flush=True)
     print(f"Unassigned candidate template {image} SHA256 {updated}", flush=True)
+    return updated
 
 
 def fresh_clone(source, role, *options):
@@ -338,7 +358,7 @@ def fresh_clone(source, role, *options):
     return vm
 
 
-def build(source, media, data, baseline):
+def start_helper(source, media):
     helper = fresh_clone(source, "builder", "--full", "0")
     command(
         "qm",
@@ -359,9 +379,10 @@ def build(source, media, data, baseline):
     command("qm", "set", helper, "--boot", "order=scsi0")
     layout(config(helper), helper, "builder", source)
     command("qm", "start", helper, timeout=100)
-    image = fresh_clone(
-        source, "candidate", "--full", "1", "--storage", "local", "--format", "qcow2"
-    )
+    return helper
+
+
+def attach_candidate(source, helper, image):
     target = config(image)
     layout(target, image, "candidate", source)
     disk_check(target, image)
@@ -375,6 +396,14 @@ def build(source, media, data, baseline):
     layout(config(helper, "running", current=True), helper, "builder", source)
     require(config(image)["digest"] == target["digest"], "Candidate changed")
     move(image, target, "scsi0", helper, build_cfg, "scsi1")
+
+
+def build(source, media, data, baseline):
+    helper = start_helper(source, media)
+    image = fresh_clone(
+        source, "candidate", "--full", "1", "--storage", "local", "--format", "qcow2"
+    )
+    attach_candidate(source, helper, image)
     for apply in (False, True):
         attached(source, helper, image)
         guest(helper, data, apply)
