@@ -30,9 +30,34 @@ On the operator Mac, a staff listing confirms the clinic link only. Saving check
 
 Run `python3 -B -m unittest discover -s tests -p test_onboarding.py` in the kiosk test environment to repeat the mixed-account checks without a live sign-in. Two simultaneous employee logins still require two separate Google identities that pass the live checks and have matching OpenEMR records and commissioned routes.
 
+### Prepare unassigned desktops
+
+The permanent network depends on an active assignment. The admin screen needs a running peer to stage that assignment. Use a temporary controller connection for the first start. Leave the current site profile installed throughout this step. No employee can launch a new desktop from this procedure alone.
+
+1. Set `CANDIDATE` to the private [site profile](#plan-additional-desktops) on the operator Mac. It must preserve every installed desktop in order and append at least one new desktop. [Provision a stopped full clone](../proxmox/README.md#stage-an-additional-desktop) for each addition. Keep the UUIDs from provisioning. Use this path only with the reviewed Arm64 template, local disks, serial console and the pilot's isolated bridge layout. Give the existing manager wake token only `VM.Audit`, `VM.PowerMgmt` and `VM.GuestAgent.Audit` on each additional VM. Verify the [manager tools](#install-or-update), supervisor and controller are ready.
+2. Run the read-only review from the kiosk checkout. Compare each VM number and UUID against the provisioning record. Check the template and the operator key separately. The check rejects an existing network pin, shared bridge, linked lab clone, pending configuration, unexpected wake permissions or insufficient capacity. If a check fails, correct the issue and repeat the review.
+
+   ```sh
+   python3 -B pilot/deployment.py plan "$CANDIDATE"
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE"
+   ```
+
+3. Set `REVIEW` to the displayed digest. It covers the active site and assignments, proposed profile, frontend address and each reviewed VM configuration. Keep this terminal open.
+
+   ```sh
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --begin "$REVIEW"
+   ```
+
+4. The manager starts the reviewed VMs with a controller relay only, including clinical guests. It checks the guest identity, first boot, network isolation and controller TLS through the gateway and a transient localhost listener. The probe uses a temporary copy of the public CA. It does not install NetBird or configure permanent trust.
+5. From the trusted guest administration console, follow the [guest enrollment procedure](SETUP.md) for each new peer. Verify the controller certificate independently and install it on the guest. Use the displayed localhost controller origin and per-VM peer name, the assigned guest group and a separate one-time key per VM. Store the peer configuration privately. Keep setup keys out of the Mac prompt, inventory and logs. Verify each peer is connected to the intended controller. Never reuse another VM's identity.
+6. Enter `read` on the Mac. The manager checks the VM identity and unique tunnel address twice, then writes a private `setup-<digest>.json` inventory under `/root/dod-roster-inputs/`. The Mac opens the [admin screen](#stage-additions-from-the-operator-screen) directly. Continue at step 4 of that procedure. The console rechecks each peer and Google eligibility before staging. Use test staff without MFA only with the disposable clinic.
+7. Wait for the staging result and record the revision. Press Return in the terminal to close the console, shut down the setup VMs and remove the temporary relays and bridges. Pressing Return instead of `read` exits without staging. After interruption, confirm each VM's identity and power state and inspect the temporary network before retrying. A changed identity or uncertain shutdown requires operator review. No force-stop is requested. A saved peer, inventory or staged roster survives shutdown. Follow the separate [release procedure](#load-verify-and-release-an-application-assignment) and applicable [clinical steps](#connect-a-second-clinical-desktop) before allowing sign-ins.
+
+**Rehearsal.** On an idle manager with an unassigned, retained [application lab VM](#test-the-secondary-vm), set `LABEL` to its saved label. Run `python3 -B pilot/setup-desktops --lab "$LABEL"`. This starts a background job and prints the private manager log path. Check the final result with `sudo tail -n 20 "$LOG"` on the manager and run `python3 -B pilot/install-secondary-network check --lab "$LABEL"` on the Mac. Require successful controller probes, a stopped VM, restored lab network and unchanged assignments. The harness temporarily stops only the identified lab network. It uses a separate lab identity check and never enrolls a peer. The production command must continue to refuse that VM.
+
 ### Stage additions from the operator screen
 
-Use this after commissioning the new VMs. Keep the existing profile installed. Set `CANDIDATE` on the Mac to a private [site profile](#plan-additional-desktops) that appends new desktops in priority order. The [manager tools](#install-or-update) must match this checkout. The operator's Mac needs a working clinic directory, the existing manager SSH connection and the candidate profile. The manager needs read access to the new VMs' configuration and guest agents. Start the new VMs and verify their NetBird enrollment. Existing VMs may stay asleep.
+If the [setup tool](#prepare-unassigned-desktops) opened the console, skip to step 4. Otherwise use the manual inventory procedure for independently prepared VMs. Keep the existing profile installed. Set `CANDIDATE` on the Mac to a private [site profile](#plan-additional-desktops) that appends new desktops in priority order. The [manager tools](#install-or-update) must match this checkout. The operator's Mac needs a working clinic directory, the existing manager SSH connection and the candidate profile. The manager needs read access to the new VMs' configuration and guest agents. Start the new VMs and verify their NetBird enrollment. Existing VMs may stay asleep.
 
 1. From the kiosk checkout, inspect the candidate settings and obtain the exact profile fingerprint.
 
@@ -49,7 +74,7 @@ Use this after commissioning the new VMs. Keep the existing profile installed. S
    | `desktops` | Object keyed by each new desktop label from the profile |
    | `desktops.<label>.uuid` | Verified SMBIOS UUID of the dedicated Proxmox clone |
    | `desktops.<label>.peer` | IPv4 address of the enrolled guest on `wt0` |
-   | `desktops.<label>.proxy` | Independently verified desktop proxy source IPv4 address |
+   | `desktops.<label>.proxy` | Retained frontend peer IPv4 address verified against the installed HTTPS assignments and `DOD_ENTRY_PROXY`. The controller checks the rotating embedded proxy separately at release. |
    | `desktops.<label>.registration` | For OpenEMR set `"prepare"` for [automatic registration](#connect-a-second-clinical-desktop) or supply the exact five-field object for a pre-existing disabled client. Omit this field for a named application. |
 
 3. Check the connections and open the local console. Use `--install` on the second command to replace the review launcher with this configuration. Keep the candidate file available at its original path.

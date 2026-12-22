@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 temporary enrollment network
+
+The [first-start procedure](pilot/EMPLOYEES.md#prepare-unassigned-desktops) lets the operator prepare a VM before it has a permanent network. The clinical or application assignment remains inactive until a separate release.
+
+**Retained Proxmox manager.** The normal candidate review refused the pinned application lab VM, including through the Mac SSH command. It issued no review digest. The separate lab harness matched the receipt, clone UUID, bridge and site, temporarily stopped the lab network and started VM 115. The guest reached the controller with verified TLS at the gateway and over localhost. It had no default route, clinic or management listener on the tested ports, or assignment. The guest shut down, the original enabled bridge and relay returned and the employee roster was unchanged. The manager job returned success. A separate network check passed. All 23 VMs were stopped. All 19 service checks and five signed-out routes passed. One employee was approved and assigned. No new live peer was enrolled.
+
+**Automated coverage.** All 469 local Python tests passed. With simulated Proxmox, Directory and clinic inputs, a clinical VM and a named application produced a private inventory for the existing operator workflow. The non-MFA selection was rejected before client preparation. The eligible selection staged both additions without changing the active roster. Tests also exercised permissions, resource limits, duplicate peers, changed assignments, interrupted setup, failed probes, duplicate publication and refusal to shut down a changed VM.
+
+**Open acceptance.** The real lab VM uses a linked disk and a separate identity check. A newly provisioned full clone still needs an end-to-end rehearsal with its own NetBird identity, controller policy, Google login and release. The live test did not exercise the admin browser, assign a second employee or establish two concurrent Google sessions.
+
 ## December 22 independent Debian template
 
 **Correction to the earlier [Debian fallback exercise](#december-22-debian-fallback-and-monitoring).** The GRUB packages and kernel changed on clone 117, but the EFI partition retained the previous loader. A read of the first 128 MiB of the powered-off clone and source 110 found identical bytes. Both copies of GRUB still had SHA-256 `3db6ed77b8de1677708189f8bac0fffdf0abb3b7886039231aa8a4acac8e0c22`. The Debian cloud hook skipped installation without its enable flag. A test of package versions and successful boots alone would have missed this.
