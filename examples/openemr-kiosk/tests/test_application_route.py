@@ -12,8 +12,8 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from maintenance.identity import asset
+from netbird import access_trial, enroll, proxy_check
 from netbird import application_route as controller
-from netbird import enroll, proxy_check
 from pilot import application_route as operator
 from pilot import deployment, roster
 from proxmox.desktop import ApplicationDesktop
@@ -133,6 +133,150 @@ class RouteTests(unittest.TestCase):
             self.source,
             nonce,
         )
+
+    def test_offline_inventory_still_requires_both_guests_stopped(self):
+        args = self.before, self.after, self.group, self.peers, self.services
+        with patch.dict(self.peers[0], connected=False):
+            with self.assertRaises(ValueError):
+                controller.inventory(*args)
+            controller.inventory(*args, offline_restore=True)
+        for peer in self.peers[2:]:
+            with patch.dict(peer, connected=True), self.assertRaises(ValueError):
+                controller.inventory(*args, offline_restore=True)
+
+    def test_access_drill_rejects_a_routed_container_before_login(self):
+        cid = "a" * 64
+        info = {
+            "Id": cid,
+            "Name": "/dod-offline-" + "b" * 24,
+            "HostConfig": {
+                "NetworkMode": "none",
+                "PortBindings": {},
+                "LogConfig": {"Type": "none"},
+            },
+            "State": {"Running": True},
+        }
+        with patch.object(access_trial.subprocess, "check_output") as run:
+            for field, value in (
+                ("NetworkMode", "bridge"),
+                ("PortBindings", {"80/tcp": []}),
+                ("LogConfig", {"Type": "local"}),
+            ):
+                with (
+                    patch.dict(info["HostConfig"], {field: value}),
+                    self.subTest(field=field),
+                    self.assertRaises(ValueError),
+                ):
+                    run.return_value = json.dumps([info]).encode()
+                    access_trial.channel(cid)
+            self.assertEqual(run.call_count, 3)
+            run.return_value = json.dumps([info]).encode()
+            request = access_trial.channel(cid)
+            for path in (
+                "/api/users",
+                "/oauth2/authorize\r\nHeader",
+                "//elsewhere.invalid",
+            ):
+                with self.assertRaises(ValueError):
+                    request(path)
+            self.assertEqual(run.call_count, 4)
+
+    def cycle(self, change=None):
+        import copy
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        ids, _ = controller.inventory(
+            self.before, self.after, self.group, self.peers, self.services
+        )
+        groups, services, users = copy.deepcopy((self.group, self.services, self.users))
+        calls = []
+        states = []
+
+        def api(path, method="GET", body=None):
+            if method == "GET":
+                if path == access_trial.GROUPS:
+                    return [{"name": name, "id": gid} for name, gid in groups.items()]
+                if path == access_trial.SERVICES:
+                    return services
+                self.assertEqual(path, access_trial.USERS)
+                return users
+            calls.append((method, path))
+            if method == "POST" and path == access_trial.GROUPS:
+                self.assertEqual(body, {"name": self.app.tester_group, "peers": []})
+                groups[self.app.tester_group] = "extra"
+                return {**body, "id": "extra"}
+            if method == "POST" and path == access_trial.SERVICES:
+                new = {**services[-1], **body, "id": "created"}
+                for target in new["targets"]:
+                    target["options"] = {}
+                if change == "route":
+                    new["targets"][-1]["target_id"] = self.peers[2]["id"]
+                services.append(new)
+                return new
+            if method == "PUT":
+                self.assertEqual(path, access_trial.USERS + "/" + self.user["id"])
+                self.assertEqual(
+                    body,
+                    {
+                        "role": "user",
+                        "is_blocked": False,
+                        "auto_groups": body["auto_groups"],
+                    },
+                )
+                users[0].update(body)
+                if change == "blocked":
+                    users[0]["is_blocked"] = True
+                if change == "withdrawal":
+                    users[0]["auto_groups"] = ["general", "one", "extra"]
+            elif path == access_trial.SERVICES + "/created":
+                services.pop()
+            elif path == access_trial.GROUPS + "/extra":
+                del groups[self.app.tester_group]
+            else:
+                self.fail("Unexpected operation")
+
+        stream = StringIO()
+
+        def check():
+            access_trial.grant_cycle(
+                api,
+                self.before,
+                self.after,
+                ids,
+                self.group,
+                self.services,
+                self.users,
+                self.user,
+                lambda groups, granted: states.append(granted),
+            )
+
+        with redirect_stderr(stream):
+            if change:
+                with self.assertRaises(ValueError):
+                    check()
+            else:
+                check()
+        self.assertNotIn(self.user["id"], stream.getvalue())
+        self.assertNotIn(self.app.tester_group, stream.getvalue())
+        return calls, states
+
+    def test_withdraw_before_delete_and_only_touch_the_added_records(self):
+        calls, states = self.cycle()
+        self.assertEqual(
+            [c[0] for c in calls], ["POST", "POST", "PUT", "PUT", "DELETE", "DELETE"]
+        )
+        self.assertEqual(
+            [c[1] for c in calls[-2:]],
+            [access_trial.SERVICES + "/created", access_trial.GROUPS + "/extra"],
+        )
+        self.assertEqual(states, [False, False, False, True, False, False, False])
+
+    def test_rehearsal_stops_on_wrong_route_or_unexpected_grant(self):
+        for change, count in (("route", 2), ("blocked", 3), ("withdrawal", 4)):
+            with self.subTest(change=change):
+                calls, _ = self.cycle(change)
+                self.assertEqual(len(calls), count)
 
     def test_route_plan_is_bound_to_current_services_and_uses_fresh_comparisons(self):
         first = self.plan()

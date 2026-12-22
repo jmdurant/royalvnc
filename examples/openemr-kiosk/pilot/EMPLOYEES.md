@@ -217,7 +217,7 @@ The [controller review](../netbird/application_route.py) uses the existing priva
 
 The digest binds the existing and proposed roster, service plan, peer addresses, configured groups, service identities and proxy review. The extra check applies only to this single-employee addition. Pass the same `--route-review "$ROUTE_REVIEW"` option to `load` when ready for the coordinated change. Omitting it uses the regular roster preflight. No application group, membership or service is created by review. Verify the actual live route and membership separately during release.
 
-Before publishing the group or service, take a fresh controller snapshot and [rehearse recovery with the enrolled application](CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it). Keep the lab VM profile separate from the proposed deployment. Keep both employee guests stopped for the route review.
+Before publishing the group or service, [rehearse the grant and withdrawal](CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) on a fresh controller snapshot. This includes the [recovery checks](CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it). Keep the lab VM profile separate from the proposed deployment. Keep both employee guests stopped for the route review.
 
 ### Load, verify and release an application assignment
 

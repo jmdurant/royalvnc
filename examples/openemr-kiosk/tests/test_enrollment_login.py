@@ -58,10 +58,10 @@ class EnrollmentLogin(unittest.TestCase):
                 + urlencode(
                     {
                         "state": "cookie",
-                        "back": login.AUTH
-                        + "?"
-                        + self.query
-                        + "&prompt=select_account",
+                        "back": {"cold": "", "unexpected": "https://bad.invalid"}.get(
+                            self.change,
+                            login.AUTH + "?" + self.query + "&prompt=select_account",
+                        ),
                     }
                 )
             )
@@ -116,6 +116,26 @@ class EnrollmentLogin(unittest.TestCase):
             with self.subTest(change=self.change), self.assertRaises(ValueError):
                 login.authorize(self.request, ORIGIN, ISSUER)
         self.private.assert_not_called()
+
+    def test_only_offline_copy_accepts_a_missing_switch_provider_link(self):
+        self.change = "cold"
+        with self.assertRaises(ValueError):
+            login.authorize(self.request, ORIGIN, ISSUER)
+        self.private.assert_not_called()
+        self.assertEqual(
+            login.authorize(self.request, ORIGIN, ISSUER, offline_restore=True),
+            self.session,
+        )
+        for self.change in (
+            "unexpected",
+            "redirect",
+            "state",
+            "callback",
+            "challenge",
+            "action",
+        ):
+            with self.subTest(change=self.change), self.assertRaises(ValueError):
+                login.authorize(self.request, ORIGIN, ISSUER, offline_restore=True)
 
     def test_stop_at_challenge_or_changed_callback(self):
         for self.change in ("challenge", "callback", "state"):

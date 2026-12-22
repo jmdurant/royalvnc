@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 application grant and withdrawal
+
+Ran the [NetBird access rehearsal](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) with the pinned server and a real copy of the transferred controller, with networking disabled. The first attempt stopped before credential submission. On a cold start the Dex login form returned an empty link for switching providers. The offline operator now accepts that case. The live operator still requires the validated link. A repeat with an expired proxy heartbeat stopped before group creation.
+
+On fresh copies, the recovery owner created the separate group and service with the three intended targets. The tester received the new group last and lost it first during withdrawal. API checks compared all user memberships, approval, blocking and role fields and each service and target after every operation. The workspace ownership reader independently confirmed the same Google subject on both grants, then just the original grant. The service and empty group were removed. Repeated this complete check twice. The original backup, replacement keys and rollback passed their boot checks. The empty recovery VM was stopped.
+
+The live manager refused an incorrect review digest and accepted the unchanged two-desktop plan with all five browser names. The retained roster still reported one desktop. All 19 health checks and five signed-out checks passed. The suite passed 673 tests. No live access was granted. Proxy forwarding, a two-tile Google session and live session withdrawal remain open.
+
 ## December 22 recovery before application access
 
 The [isolated restore drill](pilot/CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it) initially stopped at the peer count. The application had enrolled after the original three-peer snapshot. Verified all five databases in both backups. The original snapshot passed the default drill. The new one still stopped before boot without an explicit proposal, then passed with the matching application profile. Both successful runs booted the pinned NetBird server on the separate Linux VM from original, rotated and restored inputs. Each verified ten encrypted fields and three signed-out discovery responses and removed the temporary containers and scratch files.

@@ -24,7 +24,26 @@ def docker(*args):
     return call("docker", *args).strip()
 
 
-def boot(root, cfg, image, staged):
+def rehearse(cid, root, access):
+    """The operator and the login file are never mounted in the test container."""
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        folder = Path(tmp)
+        for name, source in access["modules"].items():
+            require(name.isidentifier())
+            (folder / (name + ".py")).write_text(source)
+        (folder / "deployment.json").write_text(json.dumps(access["site"]))
+        (folder / "private").mkdir(mode=0o700)
+        (folder / "private/owner.json").write_text(json.dumps(access["owner"]))
+        sys.path.insert(0, tmp)
+        try:
+            import access_trial
+
+            access_trial.exercise(cid, root, access["proposed"])
+        finally:
+            sys.path.remove(tmp)
+
+
+def boot(root, cfg, image, staged, access=None):
     token = secrets.token_hex(12)
     name = "dod-offline-" + token
     path = root.parent / "config.yaml"
@@ -96,6 +115,9 @@ def boot(root, cfg, image, staged):
                 time.sleep(0.5)
         else:
             raise ValueError()
+        if access is not None:
+            print("step=access", file=sys.stderr)
+            rehearse(cid, root, access)
         print("step=stop", file=sys.stderr)
         docker("stop", "--time=15", cid)
         require(docker("inspect", "-f", "{{.State.ExitCode}}", cid) in (b"0", b"143"))
@@ -144,7 +166,8 @@ def trial(image, cfg_size, expected):
         hashlib.sha256(payload).hexdigest() == expected
         and shutil.disk_usage("/dev/shm").free > len(payload) * 3
     )
-    cfg, staged = json.loads(payload[:cfg_size])
+    cfg, staged, access = json.loads(payload[:cfg_size])
+    require(access is None or staged is not None)
     require(
         cfg["server"]["listenAddress"] == "127.0.0.1:8080"
         and cfg["server"]["dataDir"] == "/var/lib/netbird"
@@ -163,7 +186,7 @@ def trial(image, cfg_size, expected):
                 settings, n = rotate(root, cfg, staged=staged)
             else:
                 settings = cfg
-            boot(root, settings, image, staged)
+            boot(root, settings, image, staged, access if step == "restore" else None)
             shutil.rmtree(root)
     require(not docker("ps", "-aq") and not docker("volume", "ls", "-q"))
-    print(json.dumps({"boots": 3, "fields": n}))
+    print(json.dumps({"boots": 3, "fields": n, "access": access is not None}))

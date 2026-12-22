@@ -112,7 +112,7 @@ def parse(raw):
     return json.loads(raw, object_pairs_hook=pilot.deployment.unique)
 
 
-def authorize(request, origin, issuer):
+def authorize(request, origin, issuer, *, offline_restore=False):
     """One local authorization-code flow using the registered dashboard client."""
 
     def fetch(path):
@@ -160,7 +160,10 @@ def authorize(request, origin, issuer):
         and fields["state"][0]
     )
     (back,) = fields["back"]
-    require(query(back, AUTH) == {**values, "prompt": ["select_account"]})
+    # On a networkless cold boot Dex has only initialized its local connector.
+    # Its optional link to switch providers is then empty (handlers.go).
+    if not (offline_restore and back == ""):
+        require(query(back, AUTH) == {**values, "prompt": ["select_account"]})
     page = fetch(form).decode()
     (tag,) = re.findall(r"<form\b[^>]*>", page)
     (action,) = re.findall(r'action="([^"]+)"', tag)

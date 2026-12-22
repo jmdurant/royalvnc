@@ -49,7 +49,7 @@ def tester(site, groups, users, connector):
     return uid
 
 
-def inventory(before, after, groups, peers, services):
+def inventory(before, after, groups, peers, services, *, offline_restore=False):
     """Keep the existing services exact and the intended guest unassigned."""
     require(
         before.assignment == "https"
@@ -74,14 +74,24 @@ def inventory(before, after, groups, peers, services):
     for profile, role in roles:
         name = profile.peer_prefix + "-" + role
         (peer,) = [p for p in peers if p["name"] == name]
+        online = role != "guests"
+        if offline_restore and online:
+            # Only the saved heartbeat is available for infrastructure peers.
+            require(type(peer["connected"]) is bool)
+            online = peer["connected"]
         identifier, address = enroll.validate_peer(
-            peer, name, groups["DOD " + role], online=role != "guests"
+            peer, name, groups["DOD " + role], online=online
         )
         require(identifier not in ids.values() and address not in addresses.values())
         key = name if role == "guests" else role
         ids[key] = identifier
         addresses[key] = address
-    specs = proxy_check.service_specs(ids, groups, deployment=before)
+    check_services(before, ids, groups, services)
+    return ids, addresses
+
+
+def check_services(site, ids, groups, services):
+    specs = proxy_check.service_specs(ids, groups, deployment=site)
     require(
         len(services) == len(specs)
         and len({s["id"] for s in services}) == len(services)
@@ -90,7 +100,7 @@ def inventory(before, after, groups, peers, services):
         (actual,) = [s for s in services if s["domain"] == spec["domain"]]
         retained_proxy.validate_service(spec, actual)
         require(
-            actual["proxy_cluster"] == before.domain
+            actual["proxy_cluster"] == site.domain
             and actual["terminated"] is False
             and actual["private"] is False
             and actual["listen_port"] == 0
@@ -100,7 +110,6 @@ def inventory(before, after, groups, peers, services):
                 for t in actual["targets"]
             )
         )
-    return ids, addresses
 
 
 def plan(site, candidate, groups, users, connector, peers, services, source, nonce):

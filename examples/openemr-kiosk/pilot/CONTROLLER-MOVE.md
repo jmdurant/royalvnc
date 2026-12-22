@@ -111,6 +111,26 @@ The default drill still requires three permanent peers. This option checks exact
 
 Only the isolated VM uses this option. The live key rotation procedure below still requires the original three-peer layout. After publication the new service, membership and rollback need separate validation.
 
+### Rehearse a grant and withdrawal against the NetBird API
+
+Complete the [application review](EMPLOYEES.md#match-the-current-tester-to-one-proposed-application) first. This optional extension needs the same empty lab, one staged application and a **fresh** snapshot. Have the lab ready before capture. The NetBird 0.85.2 service manager checks that a proxy reported in the previous two minutes. The offline copy relies on the last saved heartbeat. It never starts a second proxy or changes timestamps. Run these commands together from the kiosk checkout with the clinic dependencies on PATH.
+
+```sh
+(
+  set -euo pipefail
+  SNAPSHOT=$(python3 -B -m pilot.controller_snapshot --capture | awk '/^Controller snapshot saved / {print $4}')
+  test -n "$SNAPSHOT"
+  python3 -B -m pilot.controller_restore --candidate "$LAB" --snapshot "$SNAPSHOT" \
+    --staged-application "$CANDIDATE" --rehearse-access
+)
+```
+
+Only this option transfers the snapshot's recovery login to the dedicated VM over the pinned SSH pipe. The operator uses private RAM storage outside the container and sends requests to the container's own loopback using standard input. The container has no external network, published ports or Docker logs. The operator checks the local owner and the original Google assignment before writing to the copy. A cold start can omit the provider switch link in the local login form. Only the offline login accepts an empty link. The redirect, state, form action and PKCE checks remain in force.
+
+The [drill](../netbird/access_trial.py) adds an empty group, creates the application service, then grants the existing tester membership. It withdraws membership before deleting that service and group. It reads the API after each change and compares desktop ownership using the workspace reader. A failure discards the disposable copy. If the drill stops at `step=access-proxy`, check the live proxy and snapshot age. Use a fresh capture if the saved heartbeat expired. Remember that each capture retains a private backup.
+
+A pass establishes the configuration changes and their reversal on the copy. The offline proxy cannot forward traffic or report a new service as active. Recheck the live manager plan, test both tiles through Google, and exercise withdrawal during a session separately.
+
 ### Rotate keys and controller trust
 
 Use only on the transferred single-desktop pilot with the reviewed NetBird 0.85.2 image and database layout. Schedule downtime, keep testers out and suspend other administration. Run the drill first. Keep the desktop **asleep** during key maintenance. The first command checks readiness. The second changes credentials and invalidates existing controller cookies.

@@ -66,7 +66,33 @@ def staged_network(site, proposed):
     }
 
 
-def run(site, target, candidate, folder, *, proposed=None):
+def access_inputs(site, proposed, archive):
+    """Only ship the operator code from this checkout, never from the archive."""
+    require(proposed is not None)
+    modules = {"deployment": move.ROOT / "pilot/deployment.py"}
+    for name in (
+        "pilot",
+        "proxy_check",
+        "proxy_source",
+        "retained_proxy",
+        "enrollment_login",
+        "enroll",
+        "application_route",
+        "access_trial",
+    ):
+        modules[name] = move.ROOT / "netbird" / (name + ".py")
+    return {
+        "modules": {name: path.read_text() for name, path in modules.items()},
+        "site": site.settings(),
+        "proposed": proposed.settings(),
+        "owner": json.load(
+            archive.extractfile(move.CONTROL + "/private/owner.json"),
+            object_pairs_hook=move.deployment.unique,
+        ),
+    }
+
+
+def run(site, target, candidate, folder, *, proposed=None, rehearse_access=False):
     require(
         candidate.controller_transport == "lima"
         and candidate.controller != target.controller
@@ -76,12 +102,15 @@ def run(site, target, candidate, folder, *, proposed=None):
         and not candidate.platform_ip
     )
     move.workspace.require_lab_machine(site, candidate.controller)
+    staged = staged_network(site, proposed)
+    require(not rehearse_access or staged is not None)
     snapshot.verify(folder, site)
     payload = snapshot.read(folder / "credentials.tar", 4 * 1024**2)
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as tape:
         cfg = tape.extractfile(move.CONTROL + "/private/config.yaml").read()
+        access = access_inputs(site, proposed, tape) if rehearse_access else None
     raw = snapshot.read(folder / "database.tar", 256 * 1024**2)
-    cfg = json.dumps([json.loads(cfg), staged_network(site, proposed)]).encode()
+    cfg = json.dumps([json.loads(cfg), staged, access]).encode()
     payload = cfg + raw
     args = (image(), len(cfg), hashlib.sha256(payload).hexdigest())
     app = move.workspace.Workspace(candidate)
@@ -93,7 +122,15 @@ def run(site, target, candidate, folder, *, proposed=None):
         timeout=180,
     )
     report = json.loads(result)
-    require(report["boots"] == 3 and report["fields"] >= 2)
+    require(
+        report["boots"] == 3
+        and report["fields"] >= 2
+        and report["access"] is rehearse_access
+    )
+    if rehearse_access:
+        print(
+            "PASS isolated NetBird application group, service, tester membership and withdrawal. Original access retained."
+        )
     print(
         "PASS isolated restore, three new keys and rollback. Verified",
         report["fields"],
@@ -110,7 +147,14 @@ def main():
         type=Path,
         help="Exact proposed site for a fourth enrolled peer with no assigned service",
     )
+    parser.add_argument(
+        "--rehearse-access",
+        action="store_true",
+        help="Exercise the application grant and withdrawal on a fresh offline copy only",
+    )
     args = parser.parse_args()
+    if args.rehearse_access and not args.staged_application:
+        parser.error("--rehearse-access requires --staged-application")
     os.umask(0o077)
     site, target = move.pair()
     require(re.fullmatch(snapshot.NAME, args.snapshot))
@@ -129,6 +173,7 @@ def main():
             move.deployment.load(args.candidate),
             parent / args.snapshot,
             proposed=proposed,
+            rehearse_access=args.rehearse_access,
         )
 
 
