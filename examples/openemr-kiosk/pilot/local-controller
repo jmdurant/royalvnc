@@ -7,8 +7,11 @@ import io
 import json
 import os
 import re
+import runpy
+import select
 import shlex
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -117,10 +120,20 @@ PAYLOADS = {
 def archive(cfg, command="init"):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as bundle:
-        files = (*FILES, *PROBES) if command == "verify-operator" else PAYLOADS[command]
+        if command == "browser-operator":
+            files = tuple(
+                dict.fromkeys((*FILES, *GATEWAY, "netbird/operator_browser.py"))
+            )
+        elif command == "verify-operator":
+            files = (*FILES, *PROBES)
+        else:
+            files = PAYLOADS[command]
         for file in files:
-            bundle.add(ROOT / file, arcname=Path(file).name, recursive=False)
-        if command in ("init", "verify-operator"):
+            name = Path(file).name
+            if command == "browser-operator" and file == "pilot/Caddyfile":
+                name = "workspace.Caddyfile"
+            bundle.add(ROOT / file, arcname=name, recursive=False)
+        if command in ("init", "verify-operator", "browser-operator"):
             raw = json.dumps(cfg.settings()).encode()
             info = tarfile.TarInfo("deployment.json")
             info.size = len(raw)
@@ -497,6 +510,110 @@ done"""
     )
 
 
+def browser_entry(cfg, paths, message):
+    from netbird.lab_proxy import LocalIssuer
+
+    if (
+        not message.startswith(b"READY ")
+        or len(message) > 12288
+        or not message.endswith(b"\n")
+    ):
+        raise ValueError("Expected two lab certificates over the pinned channel")
+    certs = json.loads(message[6:])
+    need(
+        isinstance(certs, list)
+        and len(certs) == len(paths) == 2
+        and certs[0] != certs[1]
+    )
+    for dest, cert in zip(paths, certs):
+        need(
+            not dest.is_symlink()
+            and dest.is_socket()
+            and dest.stat().st_uid == os.getuid()
+            and isinstance(cert, str)
+            and re.fullmatch(
+                r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+-----END CERTIFICATE-----\n",
+                cert,
+            )
+        )
+    checks = runpy.run_path(str(ROOT / "pilot/check-platform-login"))
+    issuer = LocalIssuer(cfg)
+    for index, (dest, cert) in enumerate(zip(paths, certs)):
+
+        def fetch(host, uri, method="GET", *, path=dest, pin=cert):
+            return checks["request"](path, host, cfg, uri, method=method, lab_cert=pin)
+
+        checks["entry"](cfg, fetch, direct=index == 0, issuer=issuer)
+        for uri in ("/_pilot/clinic", "/_pilot/site", *deployment.CLINIC_READ_PATHS):
+            need(fetch(cfg.host("clinic"), uri)[0] == 403)
+        status, target, _ = fetch(cfg.host("desktop"), "/workspace/wake", "POST")
+        checks["authorization"](issuer, status, target)
+        try:
+            checks["request"](
+                dest, cfg.host("login"), cfg, "/_pilot/tls", lab_cert=certs[1 - index]
+            )
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise ValueError("Different gateway certificate accepted")
+        print(
+            "PASS Mac",
+            ("direct", "platform")[index],
+            "HTTPS, issuer, five S256 redirects, private routes denied and wrong trust rejected",
+        )
+
+
+def browser_trial(cfg, ssh, host):
+    from netbird import lab_gateway
+
+    payload = archive(cfg, "browser-operator")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="dod-web-") as folder:
+        paths = [Path(folder) / label for label in ("direct", "platform")]
+        forwards = []
+        for path, address in zip(paths, (lab_gateway.INNER, lab_gateway.OUTER)):
+            forwards.extend(
+                ["-L", f"{workspace.private_socket(path)}:{address}:{cfg.https_port}"]
+            )
+        # Only the public certificates are returned to the Mac. Bootstrap and
+        # cleanup diagnostics go to stderr, leaving one bounded protocol line.
+        code = (
+            OPERATOR_CHECK
+            + EMPTY_OPERATOR
+            + OPERATOR_PREPARE
+            + """
+python3 -Bu operator_browser.py
+trap - EXIT
+cleanup
+"""
+        )
+        code = "exec 3>&1\nexec 1>&2\n" + code
+        command = shlex.join(
+            ["bash", "-ec", code, "--", cfg.ssh_user, str(len(payload)), *images()]
+        )
+        with subprocess.Popen(
+            [*ssh, *forwards, host, command],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as proc:
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+                if not select.select([proc.stdout], [], [], 240)[0]:
+                    raise TimeoutError("Waiting for the private gateway")
+                browser_entry(cfg, paths, proc.stdout.readline(12289))
+                proc.stdin.write(b"checked\n")
+                proc.stdin.flush()
+            finally:
+                proc.stdin.close()
+                try:
+                    result = proc.wait(timeout=120)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    raise
+            need(result == 0)
+    print("PASS closed both Mac sockets and the disposable controller")
+
+
 def candidate_profile(site, machine, path):
     cfg = deployment.load(path)
     need(
@@ -513,7 +630,7 @@ def candidate_profile(site, machine, path):
 def operator(cfg, command, disk_root, *, binary=None, image=None):
     """Create or check a separate operator VM without installing any employee profile."""
     template = workspace.operator_template(TEMPLATE.read_bytes(), cfg.ssh_user)
-    if command in ("verify-operator", "edge-operator"):
+    if command in ("verify-operator", "edge-operator", "browser-operator"):
         need(
             cfg.zone == "example.invalid"
             and not cfg.platform_ip
@@ -534,6 +651,8 @@ def operator(cfg, command, disk_root, *, binary=None, image=None):
     if command == "edge-operator":
         return edge(cfg, binary, image, candidate=True)
     ssh, host = app.controller_ssh()
+    if command == "browser-operator":
+        return browser_trial(cfg, ssh, host)
     code = OPERATOR_CHECK
     payload = b""
     if command == "pull-operator":
@@ -543,7 +662,7 @@ def operator(cfg, command, disk_root, *, binary=None, image=None):
         code += EMPTY_OPERATOR + OPERATOR_PROBE
     args = ["bash", "-ec", code, "--", cfg.ssh_user]
     if payload:
-        args.extend(images())
+        args.extend([str(len(payload)), *images()])
     subprocess.run(
         [*ssh, host, shlex.join(args)],
         input=payload,
@@ -583,14 +702,19 @@ volumes=$(docker volume ls -q)
 """
 
 
-OPERATOR_PROBE = r"""
-for image in "${@:2}"; do
+OPERATOR_PREPARE = r"""
+for image in "${@:3}"; do
     ref=${image%%@*}
     docker image inspect "${ref%%:*}@${image#*@}" >/dev/null
 done
 stage=$(mktemp -d "$HOME/.dod-operator.XXXXXXXX")
+clear_stage() {
+    cd "$HOME"
+    python3 -IB -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$stage"
+}
+trap clear_stage EXIT
 cd "$stage"
-tar --no-same-owner -xf -
+head -c "$2" | tar --no-same-owner -xf -
 export COMPOSE_PROJECT_NAME="dod-preview-$(python3 -B -c 'import secrets;print(secrets.token_hex(10))')"
 python3 -B pilot.py configure
 project=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
@@ -602,14 +726,19 @@ cleanup() {
         left=$(docker "$resource" ls -q --filter "label=com.docker.compose.project=$project") || return 1
         [[ -z $left ]] || return 1
     done
-    cd "$HOME"
-    python3 -IB -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$stage"
+    clear_stage
     echo "PASS disposable operator trial removed"
 }
 trap cleanup EXIT
 python3 -B pilot.py bootstrap
 python3 -B pilot.py baseline
 python3 -B pilot.py check-device
+"""
+
+
+OPERATOR_PROBE = (
+    OPERATOR_PREPARE
+    + r"""
 for variant in access proxy; do
     python3 -Bu - "$variant" <<'CHECK'
 import json,os,subprocess,sys
@@ -628,6 +757,7 @@ done
 trap - EXIT
 cleanup
 """
+)
 
 
 INSTALL_RECOVERY = r"""
@@ -733,6 +863,7 @@ def main():
             "pull-operator",
             "verify-operator",
             "edge-operator",
+            "browser-operator",
             "pin",
             "supervise-check",
             "install-recovery",

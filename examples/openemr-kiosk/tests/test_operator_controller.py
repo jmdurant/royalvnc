@@ -3,14 +3,17 @@
 import io
 import json
 import runpy
+import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from netbird import lab_gateway
 from pilot import deployment, workspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -145,6 +148,128 @@ class OperatorTests(unittest.TestCase):
         subprocess.run(
             ["bash", "-n", str(ROOT / "pilot/bootstrap-controller")], check=True
         )
+
+    def test_gateway_checks_refuse_live_listener_and_reuse_closed_connections(self):
+        with patch.object(lab_gateway, "INNER", "127.0.0.1"):
+            with socket.socket() as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind((lab_gateway.INNER, 0))
+                address = listener.getsockname()
+                listener.listen(1)
+                with self.assertRaises(OSError):
+                    lab_gateway.check_listener(*address)
+                with socket.create_connection(address, timeout=3) as client:
+                    connection, _ = listener.accept()
+                    connection.close()
+                    self.assertEqual(client.recv(1), b"")
+            lab_gateway.check_listener(*address)
+            with self.assertRaises(ValueError):
+                lab_gateway.check_listener("0.0.0.0", address[1])
+
+    def test_browser_archive_separates_gateway_and_controller_files(self):
+        payload = LOCAL["archive"](self.cfg, "browser-operator")
+        with tarfile.open(fileobj=io.BytesIO(payload)) as bundle:
+            names = bundle.getnames()
+            self.assertEqual(len(names), len(set(names)))
+            self.assertNotIn("Caddyfile", names)
+            for source, name in (
+                ("pilot/Caddyfile", "workspace.Caddyfile"),
+                ("netbird/Caddyfile.in", "Caddyfile.in"),
+                ("pilot/platform.Caddyfile", "platform.Caddyfile"),
+            ):
+                self.assertEqual(
+                    bundle.extractfile(name).read(), (ROOT / source).read_bytes()
+                )
+            self.assertFalse(
+                any(name.endswith((".key", ".crt", ".env")) for name in names)
+            )
+        for action in ("browser-operator", "verify-operator", "edge-operator"):
+            with (
+                self.subTest(action=action),
+                patch.object(workspace, "Workspace") as app,
+            ):
+                with self.assertRaises(ValueError):
+                    LOCAL["operator"](
+                        replace(
+                            self.cfg, zone="example.org", domain="site.example.org"
+                        ),
+                        action,
+                        None,
+                    )
+                app.assert_not_called()
+
+    def test_browser_requires_distinct_certificates_and_real_socket_paths(self):
+        check = LOCAL["browser_entry"]
+        paths = [self.root / name for name in ("direct", "platform")]
+        cert = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n"
+        other = cert.replace("QUJD", "REVG")
+
+        def hello(data):
+            return b"READY " + json.dumps(data).encode() + b"\n"
+
+        with socket.socket(socket.AF_UNIX) as one, socket.socket(socket.AF_UNIX) as two:
+            one.bind(str(paths[0]))
+            two.bind(str(paths[1]))
+            for line in (
+                b"",
+                b"READY []",
+                hello([cert]),
+                hello([cert, cert]),
+                hello([cert, cert + other]),
+                hello([cert, other + "PRIVATE KEY"]),
+                hello(["x" * 13000, other]),
+                hello([cert, []]),
+            ):
+                with self.assertRaises(ValueError):
+                    check(self.cfg, paths, line)
+            alias = self.root / "alias"
+            alias.symlink_to(paths[0])
+            with self.assertRaises(ValueError):
+                check(self.cfg, [alias, paths[1]], hello([cert, other]))
+
+    def test_browser_refuses_clinic_leak_and_wrong_trust_acceptance(self):
+        check = LOCAL["browser_entry"]
+        paths = [self.root / name for name in ("direct", "platform")]
+        certs = [
+            "-----BEGIN CERTIFICATE-----\n" + s + "\n-----END CERTIFICATE-----\n"
+            for s in ("QUJD", "REVG")
+        ]
+        message = b"READY " + json.dumps(certs).encode() + b"\n"
+
+        def request(path, host, cfg, uri, *, method="GET", lab_cert):
+            if lab_cert != certs[paths.index(path)]:
+                if wrong_trust:
+                    return (204, "", b"")
+                raise ssl.SSLCertVerificationError()
+            if uri == "/workspace/wake":
+                self.assertEqual(method, "POST")
+                return (302, "location", b"")
+            return (200 if uri == leak else 403, "", b"")
+
+        probes = {"request": request, "entry": Mock(), "authorization": Mock()}
+        with (
+            socket.socket(socket.AF_UNIX) as one,
+            socket.socket(socket.AF_UNIX) as two,
+            patch.object(runpy, "run_path", return_value=probes),
+            patch("builtins.print"),
+        ):
+            one.bind(str(paths[0]))
+            two.bind(str(paths[1]))
+            for leak, wrong_trust in (
+                ("/_pilot/site", False),
+                (deployment.CLINIC_READ_PATHS[0], False),
+                (None, True),
+            ):
+                with self.assertRaises(ValueError):
+                    check(self.cfg, paths, message)
+            wrong_trust = False
+            leak = None
+            probes["entry"].reset_mock()
+            check(self.cfg, paths, message)
+            self.assertEqual(
+                [call.kwargs["direct"] for call in probes["entry"].call_args_list],
+                [True, False],
+            )
 
     def test_inventory_failure_never_starts_or_removes_a_project(self):
         probe = LOCAL["EMPTY_OPERATOR"]

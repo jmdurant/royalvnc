@@ -250,6 +250,20 @@ python3 -B pilot/local-controller "$NEXT" edge-operator --candidate "$CANDIDATE"
 
 Both exercises require an empty machine with no existing containers, volumes or employee service directories. Run them sequentially. For [two Flutter desktops](../sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic), export `DOD_PAIR_CONTROLLER="$NEXT"` in the test shell and run both assignment orders. The clinic test uses a separate offline Caddy with Unix sockets. It supplies synthetic identities. Unset the variable afterward. Check that both test guests stopped and the controller has no remaining test containers.
 
+### Check both browser paths from the Mac
+
+Run this separately on the same empty candidate using the synthetic profile from [first setup](#first-setup). It uses the pinned controller images. No Cloudflare credentials, DNS changes, browser settings or Mac trust store changes are needed.
+
+```sh
+python3 -B pilot/local-controller "$NEXT" browser-operator --candidate "$CANDIDATE"
+```
+
+The command starts a temporary NetBird controller, four peers and a registered proxy. From the Mac it sends HTTPS requests over two private Unix sockets through the pinned SSH connection. Inside the VM, one path reaches workspace Caddy directly at `127.0.0.3`. The other goes through platform Caddy at `127.0.0.2`. Both addresses are reserved for this test. Never forward browser requests to `127.0.0.1`, where Caddy allows private clinic operations.
+
+Expect a pass for each path and a cleanup message. Each path verifies the hostnames and its own temporary certificate, checks NetBird discovery and five sign-in redirects including wake, rejects the other gateway's certificate and checks that private routes stay blocked. A successful TLS probe and redirect alone can hide an unavailable issuer. On failure inspect the disposable project before retrying.
+
+This is a [signed-out HTTPS test](../TESTING.md#december-22-mac-gateway-entry) with a local issuer and reserved names. A real browser login still needs a reachable private listener, a trusted site certificate and the employee Google connector.
+
 After all tests are idle, park only the candidate with `limactl stop "$NEXT"`. Repeat `check-operator` to test a cold Linux start. The [observed results](../TESTING.md#december-22-mac-controller-operator) cover both Linux identities, Caddy and the paired clinic. The candidate has no permanent network identity, employee listener or private CA. It is ready for another rehearsal.
 
 ## Moving the employee bookmark later

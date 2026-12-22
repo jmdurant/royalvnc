@@ -2,6 +2,8 @@
 
 The same OpenEMR workspace can use its own private HTTPS gateway or sit behind an existing platform Caddy. Keep the workspace gateway in both cases. It connects the NetBird proxy, private controller and per-desktop clinic sockets. The optional platform layer handles browser traffic only. For our existing public stack, [run the private listener beside practice-stack](#run-beside-practice-stack).
 
+To compare both paths from the Mac before changing any employee settings, [run the signed-out gateway check](LOCAL-CONTROLLER.md#check-both-browser-paths-from-the-mac) on an empty candidate.
+
 | Profile choice | Employee browser path | Current evidence |
 | --- | --- | --- |
 | Omit `platform_ip` | Private network → workspace Caddy | Retained employee pilot on Mac and Alienware |

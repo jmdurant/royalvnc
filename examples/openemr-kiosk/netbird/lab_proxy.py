@@ -257,7 +257,7 @@ def remove_cluster(domain):
         pilot.api(proxy.CLUSTERS + "/" + domain, "DELETE")
 
 
-def exercise(root, cfg, clients, original, gateway=None):
+def exercise(root, cfg, clients, original, gateway=None, *, rotate=True):
     broker = certificates(root, cfg)
     targets = {role: row[0] for role, row in clients.identity.items()}
     targets[cfg.peer_prefix + "-guests"] = targets.pop("guests")
@@ -307,6 +307,8 @@ def exercise(root, cfg, clients, original, gateway=None):
                 )
 
         phase("original", original)
+        if not rotate:
+            return
         clients.stop()
         with tls.temporary_leaf() as replacement:
             clients.restart(replacement)
@@ -318,39 +320,43 @@ def exercise(root, cfg, clients, original, gateway=None):
 
 def main(gateway=None):
     with tls.locked_lab():
-        providers, groups, _ = pilot.inspect_pilot()
-        require(
-            not providers
-            and not os.path.lexists(retained_proxy.ROOT)
-            and not any(pilot.PRIVATE.glob("proxy-test-*"))
+        registered(gateway, rotate=True)
+
+
+def registered(gateway, *, rotate):
+    """Use only an empty lab under the caller's exclusive maintenance lock."""
+    pilot.require_empty()
+    providers, groups, _ = pilot.inspect_pilot()
+    require(
+        not providers
+        and not os.path.lexists(retained_proxy.ROOT)
+        and not any(pilot.PRIVATE.glob("proxy-test-*"))
+    )
+    cfg = pilot.profile()
+    original = tls.restricted(pilot.PRIVATE / tls.CRT)
+    require(cfg.tester_group not in groups)
+    with contextlib.ExitStack() as cleanup:
+        tmp = cleanup.enter_context(
+            tempfile.TemporaryDirectory(dir=pilot.PRIVATE, prefix="proxy-test-")
         )
-        cfg = pilot.profile()
-        original = tls.restricted(pilot.PRIVATE / tls.CRT)
-        require(cfg.tester_group not in groups)
-        with contextlib.ExitStack() as cleanup:
-            tmp = cleanup.enter_context(
-                tempfile.TemporaryDirectory(dir=pilot.PRIVATE, prefix="proxy-test-")
-            )
-            group = pilot.api(
-                "/api/groups", "POST", {"name": cfg.tester_group, "peers": []}
-            )
-            cleanup.callback(pilot.api, "/api/groups/" + group["id"], "DELETE")
-            groups[cfg.tester_group] = group["id"]
-            # The existing launcher reads its working directory from this module
-            # variable. Give this single-use process only the temporary path.
-            retained_proxy.ROOT = Path(tmp)
-            os.environ["DOD_PILOT_TESTER"] = "test@example.invalid"
-            clients = Clients(Path(tmp), groups)
-            try:
-                clients.register(original)
-                exercise(Path(tmp), cfg, clients, original, gateway)
-            finally:
-                remove_test_peers(clients.label, clients.names)
-        pilot.require_empty()
-        require(
-            not any(g["name"] == cfg.tester_group for g in pilot.api("/api/groups"))
+        group = pilot.api(
+            "/api/groups", "POST", {"name": cfg.tester_group, "peers": []}
         )
-        print("PASS removed test identities, proxy, routes and credentials")
+        cleanup.callback(pilot.api, "/api/groups/" + group["id"], "DELETE")
+        groups[cfg.tester_group] = group["id"]
+        # The existing launcher reads its working directory from this module
+        # variable. Give this single-use process only the temporary path.
+        retained_proxy.ROOT = Path(tmp)
+        os.environ["DOD_PILOT_TESTER"] = "test@example.invalid"
+        clients = Clients(Path(tmp), groups)
+        try:
+            clients.register(original)
+            exercise(Path(tmp), cfg, clients, original, gateway, rotate=rotate)
+        finally:
+            remove_test_peers(clients.label, clients.names)
+    pilot.require_empty()
+    require(not any(g["name"] == cfg.tester_group for g in pilot.api("/api/groups")))
+    print("PASS removed test identities, proxy, routes and credentials")
 
 
 if __name__ == "__main__":

@@ -140,14 +140,22 @@ def connect(destination, port):
             yield raw
 
 
-def request(destination, host, site, uri, *, method="GET"):
+def request(destination, host, site, uri, *, method="GET", lab_cert=None):
     """Verify browser TLS for the original hostname. Do not follow redirects or save cookies."""
     # Reject unencoded controls or spaces in links from upstream pages.
     require(
         re.fullmatch(r"/[!-~]{0,16384}", uri) and not uri.startswith("//"),
         "unexpected request path",
     )
-    trust = ssl.create_default_context()
+    if lab_cert is None:
+        trust = ssl.create_default_context()
+    else:
+        require(
+            site.zone == "example.invalid" and isinstance(destination, Path),
+            "Lab trust requires a private socket and synthetic profile",
+        )
+        trust = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        trust.load_verify_locations(cadata=lab_cert)
     with (
         connect(destination, site.https_port) as raw,
         trust.wrap_socket(raw, server_hostname=host) as sock,

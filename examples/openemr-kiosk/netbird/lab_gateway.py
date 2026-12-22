@@ -28,10 +28,10 @@ INNER, OUTER = "127.0.0.3", "127.0.0.2"
 DISCOVERY = "/oauth2/.well-known/openid-configuration"
 
 
-def configs(cfg):
+def configs(cfg, *, filename="Caddyfile"):
     # Retain the private listeners, matchers and TLS transports. Use two test
     # loopback addresses and local certificates instead of publishing names.
-    inner = (ROOT / "Caddyfile").read_text()
+    inner = (ROOT / filename).read_text()
     inner = (
         inner[: inner.index("    cert_issuer")] + inner[inner.index("    servers {") :]
     )
@@ -77,17 +77,27 @@ def configs(cfg):
     return inner, outer
 
 
-def prepare(root, cfg, record):
+def check_listener(address, port):
+    """Match Caddy's TCP bind across short replays, without sharing a live port."""
+    require(address in (INNER, OUTER))
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((address, port))
+        sock.listen(1)
+
+
+def prepare(root, cfg, record, *, filename="Caddyfile"):
     names = cfg.plan()["dns"]
-    for address, config in zip((INNER, OUTER), configs(cfg), strict=True):
+    for address, config in zip(
+        (INNER, OUTER), configs(cfg, filename=filename), strict=True
+    ):
         folder = root / address
         folder.mkdir()
         trial.create_cert(
             folder / "server", cfg.domain, "subjectAltName=DNS:" + ",DNS:".join(names)
         )
         (folder / "Caddyfile").write_text(config)
-        with socket.socket() as sock:
-            sock.bind((address, cfg.https_port))
+        check_listener(address, cfg.https_port)
     render = runpy.run_path(str(ROOT / "render-routes"))["render"]
     routes = render(cfg, root / "tls/tls.crt", record["port"])
     (root / "employees.caddy").write_text(routes)

@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 Mac gateway entry
+
+Ran the [Mac HTTPS checks](pilot/LOCAL-CONTROLLER.md#check-both-browser-paths-from-the-mac) against real NetBird and Caddy containers on the empty operator VM. Both paths passed hostname and certificate verification for all four browser names, issuer discovery, five S256 sign-in redirects, denial of private routes and rejection of the other path's certificate. The SSH connection carried only public certificates for client trust. No Google session, employee credentials, browser exceptions or DNS changes were involved.
+
+The first staging attempt found a collision between the controller and workspace Caddyfiles. They now have distinct archive names. After the first successful run an immediate replay reported a busy port. Linux showed only closed connections in `TIME_WAIT`. The preflight now uses `SO_REUSEADDR` and checks that it can listen. A real listener still prevents startup. The immediate replay passed. The separate controller check also passed and the candidate was parked with no containers, volumes or test directories left.
+
+Repeated the certificate replacement and rollback on the original lab. Both paths rejected stale trust even when TLS probes and redirects still succeeded. Discovery recovered with the correct trust. All four peer identities, groups, addresses and proxy policies survived the changes. The lab had no peers, setup keys, proxy tokens, clusters or services after cleanup. The installed split pilot passed all 19 service checks and five route checks with the assigned desktop stopped.
+
 ## December 22 Mac controller operator
 
 Built [a separate controller candidate](pilot/LOCAL-CONTROLLER.md#prepare-a-separate-controller-operator) from the cached Arm64 Debian image. The verified sparse disk used about 3 GiB on the external volume after loading the images. The stock lab still signs in as UID 501 and uses a separate locked Docker owner. The new VM's SSH account, home directory and proxy file owner matched UID 1000. One already-open Lima shell lacked the new group until reconnect. A fresh pinned SSH connection and a subsequent Linux boot both confirmed Docker access.

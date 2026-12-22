@@ -362,6 +362,15 @@ class LoginRehearsalTests(unittest.TestCase):
             )
         return 302, self.auth + self.query, b""
 
+    def test_private_lab_certificate_cannot_override_site_or_network_trust(self):
+        request = self.probe["request"]
+        lab = replace(self.site, zone="example.invalid", domain="next.example.invalid")
+        for site, dest in ((self.site, Path("/tmp/example.sock")), (lab, GATEWAY)):
+            with self.assertRaises(self.probe["Refusal"]):
+                request(
+                    dest, site.host("login"), site, "/_pilot/tls", lab_cert="disallowed"
+                )
+
     def test_check_each_candidate_ip_without_dns_wake_or_google(self):
         run = self.probe["candidate_checks"]
         site = replace(self.site, platform_ip=LISTENER)
