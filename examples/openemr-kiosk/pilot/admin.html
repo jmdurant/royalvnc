@@ -77,6 +77,12 @@ button.caution {color:#993e1e;border-color:#cd8c74;margin-top:13px}
 <div class="bar"><div><h1 id="heading">Desktop assignments</h1><p id="intro">Review OpenEMR staff groups and choose who should get each desktop.</p></div>
 <button id="refresh" disabled>Refresh records</button></div>
 <div id="notice" class="notice" role="status" aria-live="polite">Checking the clinic and Proxmox manager…</div>
+<section id="onboard" class="panel" hidden aria-labelledby="next">
+<h2 id="next">Prepare the new roster?</h2>
+<p>Staging saves a private copy on the manager. Employees keep their current access until an operator activates the new roster.</p>
+<ul id="additions"></ul>
+<div class="actions"><button id="discard">Back to records</button><button class="primary" id="stage">Stage roster</button></div>
+</section>
 <section id="confirm" class="panel" hidden aria-labelledby="question">
 <h2 id="question"></h2><p id="impact"></p>
 <strong id="who"></strong><ul id="targets"></ul>
@@ -115,7 +121,15 @@ function note(message) { $('notice').hidden=!message; $('notice').textContent=me
 async function call(path,payload) {
  const res=await fetch(path,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
  headers:{'Content-Type':'application/json','X-Operator':key},body:JSON.stringify(payload)});
- if(!res.ok) throw Error('Review unavailable');
+ if(!res.ok) {
+   const failure=new Error('Review unavailable');
+   if(res.status===409){
+     const data=await res.json();
+     if(data.two_step==='enrollment')failure.next='Ask '+data.email+' to turn on Google two-step verification, then refresh records.';
+     if(data.two_step==='enforcement')failure.next='Ask the Google Workspace administrator to enforce two-step verification for '+data.email+', then refresh records.';
+   }
+   throw failure;
+ }
  return res.json();
 }
 function field(title,id,hint) {
@@ -198,6 +212,10 @@ function card(m){
 }
 function render(data) {
  model=data; picks=[];
+ if(model.onboarding) {
+   $('mode').textContent='Onboarding';
+   $('intro').textContent='Choose staff for each new desktop. Save all assignments together to prepare a roster for deployment.';
+ }
  if(model.manage) {
    document.title=$('heading').textContent='Employee access';
    $('mode').textContent='Live assignments';$('mode').className='pill warning';
@@ -222,7 +240,8 @@ function render(data) {
  $('time').textContent='Last checked '+new Date().toLocaleTimeString()+' · Refresh records to discard unsaved choices.';
 }
 function clear() {
- $('board').hidden=$('confirm').hidden=true;
+ $('board').hidden=$('confirm').hidden=$('onboard').hidden=true;
+ $('additions').replaceChildren();
  $('match').value='';$('apply').disabled=true;
  for(const id of ['staff','changes','cards','time','who','targets']) $(id).replaceChildren();
  model=null;picks=[];pending=null;
@@ -263,14 +282,37 @@ async function load(){
 }
 $('save').onclick=async()=>{
  if(!model)return;
+ const rows=[...$('changes').children].map(row=>row.cloneNode(true));
+ const onboarding=model.onboarding;
  const changes=picks.filter(r=>r.user.value).map(r=>({machine:r.m.key,person:r.user.value,group:r.group.value,warm:r.warm.checked}));
  const version=model.version;
  clear();$('refresh').disabled=true;note('Rechecking staff groups and assignments…');
  try {
    const result=await call('/save',{version,changes});
-   note('Plan saved for review · '+result.revision+'. No live access changed.');
- } catch {note('Plan not saved. Check the OpenEMR groups, the Google primary email and two-step verification, then refresh records.');}
+   note('Plan saved for review · '+result.revision+'. No live access changed.'+(onboarding&&!result.can_stage?' Choose staff for every new desktop to enable staging.':''));
+   if(result.can_stage) {
+     pending={revision:result.revision};
+     for(const row of rows) {
+       const li=el('li');
+       li.append(row);$('additions').append(li);
+     }
+     $('onboard').hidden=false;
+     $('stage').focus();
+   }
+ } catch (error) {note('Plan not saved. '+(error.next||'Check the OpenEMR groups, the Google primary email and two-step verification, then refresh records.'));}
  finally {$('refresh').disabled=false;}
+};
+$('discard').onclick=load;
+$('stage').onclick=async()=>{
+ if(!pending?.revision)return;
+ const {revision}=pending;
+ clear();$('refresh').disabled=true;note('Rechecking staff, Google accounts and enrolled desktops…');
+ try {
+   const result=await call('/stage',{revision});
+   note('Roster staged · '+result.roster+'. No live access changed. Verify the routes and sign-in settings before activation.');
+ } catch (error) {
+   note(error.next?'Roster not staged. '+error.next:'Staging unconfirmed for '+revision+'. Check the manager audit before trying again.');
+ } finally {$('refresh').disabled=false;}
 };
 $('refresh').onclick=load;
 window.onpagehide=()=>{key='';clear();note('Reopen Workspace administration to review assignments.');};

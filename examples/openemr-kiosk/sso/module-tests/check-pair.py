@@ -15,12 +15,12 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 from uuid import uuid4
 
 import check as lab
 
-from access import policy, refresh, suspension
+from access import policy, refresh, renewable, suspension
 from broker.assignment import directory
 from broker.handoff import Handoff
 from broker.workspace import Workspace
@@ -237,6 +237,22 @@ def gateway(site, employees):
 
                 edge = isolated_edge(lab.lab, links)
             with edge as test, patch.object(LocalHTTP, "edge", test):
+                # Check the per-VM route even on machines without Proxmox.
+                expected = set()
+                for employee in employees:
+                    status, _, body = request(
+                        "/_pilot/clinic", role="check", address=employee.address
+                    )
+                    assert (
+                        status == 200
+                        and body == employee.adapter.cfg.fingerprint().encode()
+                    )
+                    assert body != site.fingerprint().encode() and body not in expected
+                    expected.add(body)
+                print(
+                    "PASS distinct clinic checks on each private desktop connection",
+                    flush=True,
+                )
                 if test and "DOD_PAIR_VMS" in os.environ:
                     from pair_vms import connected
 
@@ -550,8 +566,6 @@ def scope_manifest():
 
 def review_providers(a, b, site, machines, employees):
     """Use the disposable clinic's staff records. Never send these to Google."""
-    from urllib.parse import quote
-
     linked = json.loads(Path("staff-review.json").read_bytes())
     current = replace(site, additional_desktops=())
     existing = {
@@ -646,6 +660,160 @@ def review_providers(a, b, site, machines, employees):
     )
 
 
+def stage_provider(a, b, site, current):
+    """Exercise the operator path from one registered provider to two."""
+    cfg = replace(site, additional_desktops=())
+    candidate = lab.lab / "next-site.json"
+    roster.save(candidate, site.settings())
+    linked = json.loads(Path("staff-review.json").read_bytes())
+    inputs = lab.lab / "additions"
+    inputs.mkdir(mode=0o700)
+    name = "provider.json"
+    record = {
+        key: b.record[key]
+        for key in ("staffEmail", "uuid", "callback", "client", "secret")
+    }
+    roster.save(
+        inputs / name,
+        {
+            "profile": site.fingerprint(),
+            "desktops": {
+                site.profiles()[1].desktop: {
+                    "uuid": b.desk.uuid,
+                    "peer": b.desk.peer,
+                    "proxy": b.desk.proxy,
+                    "registration": record,
+                }
+            },
+        },
+    )
+    review = admin.Review(
+        candidate=candidate,
+        folder=lab.lab.resolve() / "administration",
+        enrollment=name,
+    )
+    lookup = directory_lookup((a, b))
+    parse = deployment.parse
+    chrome = os.environ.get("DOD_PAIR_ADMIN_CHROME") == "1"
+    missing = ["isEnrolledIn2Sv", "isEnforcedIn2Sv"] if chrome else []
+
+    def google(key):
+        if key == quote(b.desk.email, safe=""):
+            user = lookup(b.subject)
+            if missing:
+                return {**user, missing.pop(0): False}
+            return user
+        return lookup(key)
+
+    def mounted(data):
+        return MountedClinic(**vars(parse(data)))
+
+    def load(path=None, **kwargs):
+        assert path in (None, deployment.MANAGER, candidate)
+        return mounted(roster.private(path)) if path == candidate else cfg
+
+    def transport(config, label, addresses=(), comparison=None, command=None):
+        assert config == cfg and not label
+        # Exercise the same JSON boundary as the pinned SSH transport.
+        result = admin_inventory.report(
+            config.fingerprint(),
+            label,
+            *json.loads(json.dumps([addresses, comparison, command])),
+        )
+        assert all(e.record["secret"] not in json.dumps(result) for e in (a, b))
+        return json.loads(json.dumps(result))
+
+    def loaded(file, _):
+        return (
+            scope_manifest()
+            if file == "oauth-client-profiles.json"
+            else roster.private(current / file)
+        )
+
+    with (
+        patch.object(deployment, "parse", side_effect=mounted),
+        patch.object(deployment, "load", side_effect=load),
+        patch.object(admin, "staff", return_value=linked),
+        patch.object(admin, "inventory", side_effect=transport),
+        patch.object(admin_inventory, "INPUTS", inputs),
+        patch.object(admin_inventory, "syslog"),
+        patch.object(admin_inventory.socket, "gethostname", return_value=cfg.node),
+        patch.object(admin_inventory, "clone_uuid", return_value=b.desk.uuid),
+        patch.object(admin_inventory, "tunnel_ip", return_value=b.desk.peer),
+        patch.object(admin_inventory.peer_tls, "read", side_effect=Path.read_bytes),
+        patch.object(renewable, "CONFIG", current),
+        patch.object(policy, "subject", return_value=a.subject),
+        patch.object(policy, "proxy_source", return_value=a.desk.proxy),
+        patch.multiple(
+            employees,
+            CONFIG=current,
+            STAGING=lab.lab,
+            provider=Mock(),
+            settings=lambda: (ENTRY, PROXY),
+            reader=lambda: google,
+            read_loaded=loaded,
+            audit=lambda _: {"selected": 1},
+        ),
+    ):
+        if chrome:
+            script = Path(admin.__file__).resolve().parents[1] / "tests/admin-view.cjs"
+            with admin.Console(review) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    subprocess.run(
+                        ["node", script, "onboard"],
+                        input=f"http://{server.authority}/#{server.key}".encode(),
+                        timeout=55,
+                        check=True,
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join(3)
+        else:
+            model = review.show()
+            proposal = review.save(
+                {
+                    "version": model["version"],
+                    "changes": [
+                        {
+                            "machine": model["machines"][1]["key"],
+                            "person": next(
+                                p["key"]
+                                for p in model["people"]
+                                if p["email"] == b.desk.email
+                            ),
+                            "group": "Clinicians",
+                            "warm": True,
+                        }
+                    ],
+                }
+            )
+            review.stage({"revision": proposal["revision"]})
+    assert not missing
+    (proposal,) = review.folder.glob("proposal-*.json")
+    revision = roster.private(proposal)["revision"]
+    version = lab.lab / ("roster-" + revision)
+    assert roster.private(version / "review.json")["base"] == cfg.fingerprint()
+    assert directory(DESKS, ENTRY) == {a.desk.email: a.desk}
+    assert directory(version / "assignments", ENTRY) == {
+        a.desk.email: a.desk,
+        b.desk.email: b.desk,
+    }
+    audit = (review.folder / "audit.jsonl").read_text()
+    assert audit.count("two-step-required") == (2 if chrome else 0)
+    assert (
+        "stage-additions" in audit
+        and a.desk.email not in audit
+        and b.desk.email not in audit
+    )
+    print(
+        "PASS onboarding staged both assignments from one addition, active roster unchanged",
+        flush=True,
+    )
+    return version
+
+
 def onboard(a, b, site):
     # Read VM inventory in the opposite order from the clinic registrations.
     # Use precisely the inputs accepted by the manager's provisioning tool.
@@ -664,17 +832,21 @@ def onboard(a, b, site):
         for e in (a, b)
     ]
     review_providers(a, b, site, machines, employees)
-    version = roster.stage(
+    first = roster.stage(
         lab.lab,
         entry=ENTRY,
         proxy=PROXY,
         server="https://clinic.invalid" + lab.prefix,
-        machines=machines,
-        employees=employees,
+        machines=machines[1:],
+        employees=employees[:1],
         profile=scope_manifest(),
         lookup=directory_lookup((a, b)),
     )
-    CURRENT.symlink_to(version.name, target_is_directory=True)
+    CURRENT.symlink_to(first.name, target_is_directory=True)
+    version = stage_provider(a, b, site, first)
+    link = lab.lab / "onboard"
+    link.symlink_to(version.name, target_is_directory=True)
+    link.replace(CURRENT)
     desks = directory(DESKS, ENTRY)
     assert desks == {e.desk.email: e.desk for e in (a, b)}
     rows = (CURRENT / "prewarm.list").read_text().splitlines()

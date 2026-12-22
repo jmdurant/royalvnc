@@ -20,7 +20,44 @@ Open the command beside **OpenEMR Pilot.command** under `~/Library/Application S
 2. Save the proposal and keep its revision. The manager looks up only selected addresses in Google Directory. An exact primary address, consistent account ID, active account, two-step enrollment **and** enforcement are required. Local holds and invalid staff links also block selection. A sample provider can exercise the disposable tests without a Google account. Do not weaken the live checks to accommodate sample users.
 3. Protect the `administration` directory inside the pilot folder. Its private `proposal-*.json` files contain employee details. The local `audit.jsonl` records operations without email addresses. Recheck a lab revision with `python3 -B -m pilot.admin --lab "$LABEL" --verify "$REVISION"`. Lab proposals cannot be compared to a deployable roster.
 
-For onboarding, use a private [candidate profile](#plan-additional-desktops) that appends desktops and preserves the current entries in order. Run the first command below, review and save, then exit the server. Use the revision from that review. Prepare the [complete roster input](#prepare-a-private-revision) separately on the manager, owned by root in `/root/dod-roster-inputs/` (directory mode 0700, file mode 0600). Set `BASENAME` to its filename including `.json`, without a path.
+### Stage additions from the operator screen
+
+Use this after commissioning the new VMs. Keep the existing profile installed. Set `CANDIDATE` on the Mac to a private [site profile](#plan-additional-desktops) that appends new desktops in priority order. The [manager tools](#install-or-update) must match this checkout. The operator's Mac needs a working clinic directory, the existing manager SSH connection and the candidate profile. The manager needs read access to the new VMs' configuration and guest agents. Start the new VMs and verify their NetBird enrollment. Existing VMs may stay asleep.
+
+1. From the kiosk checkout, inspect the candidate settings and obtain the exact profile fingerprint.
+
+   ```sh
+   python3 -B pilot/deployment.py plan "$CANDIDATE"
+   python3 -B -c 'import sys,pathlib; from pilot.deployment import load; print(load(pathlib.Path(sys.argv[1])).fingerprint())' "$CANDIDATE"
+   ```
+
+2. Prepare a private inventory **only for the additions** on the manager under `/root/dod-roster-inputs/`. Use a root-owned directory with mode 0700 and a root-owned regular file with mode 0600. Set `BASENAME` on the Mac to the filename, including `.json`. Never pass a secret as a command argument. Supply these values in the JSON file.
+
+   | Field | Source |
+   | --- | --- |
+   | `profile` | Candidate fingerprint from the previous step |
+   | `desktops` | Object keyed by each new desktop label from the profile |
+   | `desktops.<label>.uuid` | Verified SMBIOS UUID of the dedicated Proxmox clone |
+   | `desktops.<label>.peer` | IPv4 address of the enrolled guest on `wt0` |
+   | `desktops.<label>.proxy` | Independently verified desktop proxy source IPv4 address |
+   | `desktops.<label>.registration` | For OpenEMR only, supply exactly the five fields in the [clinic registration](#prepare-a-private-revision). Omit this entire field for a named application. |
+
+3. Check the connections and open the local console. Use `--install` on the second command to replace the review launcher with this configuration. Keep the candidate file available at its original path.
+
+   ```sh
+   python3 -B -m pilot.admin --candidate "$CANDIDATE" --enrollment "$BASENAME" --check
+   python3 -B -m pilot.admin --candidate "$CANDIDATE" --enrollment "$BASENAME"
+   ```
+
+4. In **Onboarding**, select a group, employee and warm preference for every new VM. Choose **Save for review**. Google enrollment means the employee has set up two-step verification. Enforcement means their Workspace policy requires it. Both must be true. A refusal saves no proposal. Correct the indicated issue, then refresh and review again. Partial proposals can be saved for later review but cannot be staged.
+5. Read the confirmation and choose **Stage roster** once. Refreshing the screen cancels confirmation. The manager rebuilds current grants from loaded records, keeps warm-up order, resolves new Google IDs, and checks the current and proposed assignments. It verifies new clone UUIDs, tunnel addresses and each clinical callback, client and linked staff UUID. The provisional profile is used only during the private build. The running broker continues to enforce its installed profile.
+6. Match the revision in the private Mac audit to `sudo journalctl -t dod-access-admin` on the manager. Keep `/root/dod-rosters/roster-<revision>/` private. It contains the assignments, Directory bindings, clinic credentials, optional warm list and a `review.json` receipt for the old and proposed configurations. If the operation is unconfirmed, check both the audit and this directory before retrying. Reusing a completed revision is refused.
+
+**Staging grants no access.** Confirm the OpenEMR registration and scopes against the actual clinic, guest identity, power permissions, proxy source, NetBird memberships, routes and TLS before a coordinated cutover. The retained Mac supervisor currently supports one clinical registration alongside named applications. A second clinical assignment requires its own API connection. The [two-provider exercise](#verify-two-employees) changes only a disposable roster.
+
+### Compare a separately prepared roster
+
+If a [complete roster input](#prepare-a-private-revision) already exists on the manager, use the following read-only comparison instead. Supply its filename as `BASENAME`. Run the first command, review and save, then exit the server and set `REVISION` to the saved identifier.
 
 ```sh
 python3 -B -m pilot.admin --candidate "$CANDIDATE"

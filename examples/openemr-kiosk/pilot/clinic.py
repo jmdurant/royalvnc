@@ -946,7 +946,10 @@ class Handler(BaseHTTPRequestHandler):
             with site.lock(app):
                 require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
                 app.registration()
-            return self.reply(200, app.site.fingerprint().encode())
+            # The supervisor probes its combined site listener. A guest probes
+            # its own API socket and must be able to detect a crossed relay.
+            target = app.site if "browser" in self.server.roles else app.cfg
+            return self.reply(200, target.fingerprint().encode())
         path, _, raw = self.path.partition("?")
         body = None
         post = self.command == "POST"

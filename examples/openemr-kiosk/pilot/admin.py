@@ -29,6 +29,12 @@ def need(ok):
         raise ValueError("Review the private assignment inputs")
 
 
+class TwoStepRequired(ValueError):
+    def __init__(self, email, reason):
+        self.email, self.reason = email, reason
+        super().__init__("Google two-step verification is required")
+
+
 def digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
@@ -114,6 +120,9 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
     if candidate is not None:
         need(current == site)
         site = candidate
+    pin = report.get("pin")
+    if pin is not None:
+        need(candidate and re.fullmatch("[0-9a-f]{64}", pin))
     members = site.profiles()
     need(members[: len(current.profiles())] == current.profiles())
     rows = {r["vmid"]: r for r in report["rows"]}
@@ -167,9 +176,7 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
                 "assigned": assigned,
                 "warm": row["warm"] if row else False,
                 "email": email,
-                "key": digest(
-                    [m.fingerprint(), identity(row["uuid"]) if row else None]
-                ),
+                "key": digest([m.fingerprint(), identity(row["uuid"]) if row else pin]),
             }
         )
         if manage:
@@ -181,6 +188,8 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
         "machines": machines,
         "people": sorted(people.values(), key=lambda p: p["email"].casefold()),
     }
+    if pin is not None:
+        public["onboarding"] = True
     if manage:
         for machine in machines:
             need(
@@ -318,6 +327,8 @@ def install(review):
         command.extend(["--lab", review.label])
     elif review.candidate:
         command.extend(["--candidate", str(review.candidate.resolve(strict=True))])
+        if review.enrollment:
+            command.extend(["--enrollment", review.enrollment])
     marker = "#!/bin/sh\n# DesktopOnDemand workspace administration\n"
     script = (
         marker
@@ -346,9 +357,16 @@ def install(review):
 
 
 class Review:
-    def __init__(self, label="", candidate=None, folder=BASE, *, manage=False):
+    def __init__(
+        self, label="", candidate=None, folder=BASE, *, manage=False, enrollment=None
+    ):
         need(not label or (not candidate and re.fullmatch(deployment.LABEL, label)))
         need(not manage or (not label and not candidate))
+        need(
+            enrollment is None
+            or (candidate and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.json", enrollment))
+        )
+        self.enrollment = enrollment
         self.manage = manage
         self.pending = None
         self.label, self.candidate, self.folder = label, candidate, folder
@@ -360,7 +378,24 @@ class Review:
     def read(self, addresses=(), comparison=None):
         cfg = deployment.load()
         candidate = deployment.load(self.candidate) if self.candidate else None
+        if self.enrollment:
+            need(comparison is None)
+            comparison = {
+                "candidate": candidate.settings(),
+                "enrollment": self.enrollment,
+            }
         report = inventory(cfg, self.label, addresses, comparison)
+        if "two_step" in report:
+            position = report["position"]
+            need(
+                set(report) == {"two_step", "position"}
+                and report["two_step"] in ("enrollment", "enforcement")
+                and type(position) is int
+                and 0 <= position < len(addresses)
+            )
+            raise TwoStepRequired(addresses[position], report["two_step"])
+        if self.enrollment:
+            need(report.get("pin"))
         return snapshot(cfg, report, staff(cfg), candidate, manage=self.manage), report[
             "verified"
         ]
@@ -396,7 +431,13 @@ class Review:
         except Exception:
             path.unlink()
             raise
-        return {"revision": revision, "count": len(selected)}
+        result = {"revision": revision, "count": len(selected)}
+        if self.enrollment and len(selected) == sum(
+            not m["assigned"] for m in previous["machines"]
+        ):
+            self.pending = revision
+            result["can_stage"] = True
+        return result
 
     def prepare(self, request):
         """Issue a one-use confirmation for all of one employee's commissioned grants."""
@@ -467,7 +508,7 @@ class Review:
             row["subject"] = subject
         return selected
 
-    def verify(self, revision, roster_name=None):
+    def verified_changes(self, revision, roster_name=None):
         need(re.fullmatch("[a-f0-9]{24}", revision))
         path = self.folder / ("proposal-" + revision + ".json")
         clinic.owned(path)
@@ -481,6 +522,8 @@ class Review:
                 for row in data["changes"]
             ],
         }
+        # Validate the local choices against current clinic records before
+        # looking up any Directory account named by a proposal.
         model, _ = self.read()
         comparison = None
         if roster_name is not None:
@@ -495,13 +538,42 @@ class Review:
             }
         fresh = self.recheck(model, request, comparison)
         need(fresh == data["changes"])
+        return fresh
+
+    def verify(self, revision, roster_name=None):
+        fresh = self.verified_changes(revision, roster_name)
         audit(
             self.folder,
-            "roster-match" if comparison else "verified",
+            "roster-match" if roster_name else "verified",
             revision,
             len(fresh),
         )
         return len(fresh)
+
+    def stage(self, request):
+        revision, self.pending = self.pending, None
+        need(self.enrollment and revision and request == {"revision": revision})
+        cfg = deployment.load()
+        candidate = deployment.load(self.candidate)
+        fresh = self.verified_changes(revision)
+        need(deployment.load() == cfg and deployment.load(self.candidate) == candidate)
+        # The manager recomputes the enrollment pin bound to each machine.
+        command = {
+            "action": "stage-additions",
+            "operation": revision,
+            "changes": fresh,
+            "candidate": candidate.settings(),
+            "name": self.enrollment,
+        }
+        audit(self.folder, "stage-additions-requested", revision, len(fresh))
+        try:
+            result = inventory(cfg, "", command=command)
+            need(result == {"roster": "roster-" + revision, "count": len(fresh)})
+        except Exception:
+            audit(self.folder, "stage-additions-unconfirmed", revision, len(fresh))
+            raise
+        audit(self.folder, "stage-additions", revision, len(fresh))
+        return result
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -559,8 +631,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 result = self.server.review.prepare(data)
             elif self.path == "/confirm":
                 result = self.server.review.commit_access(data)
+            elif self.path == "/stage":
+                result = self.server.review.stage(data)
             else:
                 result = self.server.review.save(data)
+        except TwoStepRequired as exc:
+            audit(self.server.review.folder, "two-step-required", None, 0)
+            return self.reply(409, {"two_step": exc.reason, "email": exc.email})
         except (
             ValueError,
             TypeError,
@@ -584,6 +661,8 @@ class Console(http.server.HTTPServer):
             if review.manage
             else ("/review", "/save")
         )
+        if review.enrollment:
+            self.paths += ("/stage",)
         self.authority = "127.0.0.1:" + str(self.server_port)
         self.key = secrets.token_urlsafe(32)
         self.page = (HERE / "admin.html").read_bytes()
@@ -612,11 +691,20 @@ def main():
     actions.add_argument("--check", action="store_true")
     actions.add_argument("--verify", metavar="REVISION")
     parser.add_argument("--compare-roster", metavar="BASENAME")
+    parser.add_argument(
+        "--enrollment",
+        metavar="BASENAME",
+        help="Private manager inventory for the additional VMs only",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     if args.access and args.verify:
         parser.error("Access controls are separate from proposal verification.")
-    review = Review(args.lab, args.candidate, manage=args.access)
+    if args.enrollment is not None and (not args.candidate or args.compare_roster):
+        parser.error("Use --enrollment with --candidate and without --compare-roster.")
+    review = Review(
+        args.lab, args.candidate, manage=args.access, enrollment=args.enrollment
+    )
     if args.compare_roster and not (args.verify and args.candidate):
         parser.error("Use --compare-roster with --verify and --candidate.")
     if args.install:

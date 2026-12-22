@@ -55,8 +55,11 @@ class Assignment:
             (self.email, self.host) if getattr(self, "application", "") else self.email
         )
 
-    def __post_init__(self):
+    def check_host(self):
         hostname(self.host, "desktop")
+
+    def __post_init__(self):
+        self.check_host()
         if not re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+", self.email):
             raise ValueError("Expected one exact SSO email")
         if self.peer == self.proxy or any(
@@ -87,12 +90,26 @@ def read(file):
 
 
 def directory(folder, entry):
+    grants = index((read(file) for file in sorted(folder.glob("*.json"))), entry)
+    try:
+        PROFILE.lstat()
+    except FileNotFoundError:
+        return grants
+    from pilot import deployment
+
+    cfg = deployment.load(PROFILE, owner=0)
+    for desk in grants.values():
+        cfg.for_desk(desk)
+    return grants
+
+
+def index(desks, entry):
+    """Apply the same uniqueness rules to validated live or proposed records."""
     grants = {}
     used = set()
     exact = {}
     titles = set()
-    for file in sorted(folder.glob("*.json")):
-        desk = read(file)
+    for desk in desks:
         email = desk.email.casefold()
         title = getattr(desk, "application", "OpenEMR").casefold()
         keys = {desk.host, desk.peer, *desk.identifiers}
@@ -109,13 +126,4 @@ def directory(folder, entry):
         grants[desk.grant] = desk
     if not grants:
         raise ValueError("No desktop assignments")
-    try:
-        PROFILE.lstat()
-    except FileNotFoundError:
-        return grants
-    from pilot import deployment
-
-    cfg = deployment.load(PROFILE, owner=0)
-    for desk in grants.values():
-        cfg.for_desk(desk)
     return grants

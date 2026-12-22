@@ -1,5 +1,26 @@
 # OpenEMR workspace test record
 
+## December 22 staged onboarding and clinic routing
+
+The [operator procedure](pilot/EMPLOYEES.md#stage-additions-from-the-operator-screen) now carries a saved plan into a private revision on the manager. The operator supplies only new enrollment records and picks staff and warm preferences. Existing records stay on the manager. Unit tests used a primary clinician and a second clinician with two applications. They checked exact existing assets, credential isolation, the proposed profile on a custom HTTPS port, unchanged warm priority and denial of the new records under the old profile. Stale or repeated reviews, crossed registrations, a changed VM or tunnel, missing Google two-step checks and suspension during the build all failed closed. All 395 Python tests passed.
+
+The [clinic pair](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) started with one assignment, staged one more from the real synthetic OpenEMR registration and verified no change to the old roster. The disposable lab then used the staged roster for both providers. Directory and commissioning responses were fixtures. Chrome drove the selection and confirmation at five viewport widths. It also tested suspension and removal. This covers the operator flow and clinic API, excluding live employee Google sign-ins, VM enrollment, policy changes on the retained controller and production activation.
+
+The first harness attempt omitted the SSH JSON round trip and passed a tuple where the profile parser requires an array. The harness now serializes both directions. The direct run passed. Chrome then caught a save confirmation rendering error. Moved the display values to the save handler and verified the corrected flow through an isolated Caddy instance on the private controller. Neither run used a real Google account.
+
+The first two-VM acceptance run stopped on the clinic identity check before either guest received a bearer. The combined supervisor change had made every private listener return the same site fingerprint. The combined listener now returns the site fingerprint and private API listeners return their individual desktop fingerprints. The shared sign-in socket refuses this check. The unit test exercises all three paths. Every paired run now verifies distinct replies on both private sockets even when no VMs are present.
+
+Repeated the [VM procedure](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) in both orders with the same two retained clinic guests. The independent guest-agent checks verified the selected machines and profiles before passing any synthetic bearer. Each VM used a separate namespace and verified HTTPS connection. The reversed run also exercised both operator messages for missing Google two-step enrollment and enforcement before the eligible fixture staged successfully.
+
+| First and second VM | Guest HTTPS search times | Both search receipts | Operator start to broker denial | Cleanup observed |
+| --- | --- | ---: | ---: | ---: |
+| 113, 114 | 390.9 and 386.0 ms | 2,211.2 ms | 1,407.4 ms | 3.566 s |
+| 114, 113 | 364.4 and 389.9 ms | 2,183.4 ms | 1,319.2 ms | 3.474 s |
+
+The two-receipt interval includes SSH and guest-agent handling. Both suspension intervals start before Chrome opens the operator flow. Neither measures an employee's login time. Crossed credentials failed. The second provider finished a search while the first lost access. The first response was discarded and the original token remained invalid after reapproval. Chrome staged removal and the new disposable roster denied the removed provider even with a stale broker mapping. Disabling the other provider revoked the remaining tokens. No persistent consent remained. Both runs closed the relays, proxy, temporary clinic and guest networks and retained both VMs stopped.
+
+Updated the idle retained manager, Mac clinic and operator launchers with backups. Checks passed for the five signed-out routes, TLS pins, installed peer, group membership and single-employee rehearsal. Chrome verified the installed review flow at five widths, including the saved proposal, reload privacy and redacted audit. The review launcher retained one assigned desktop and a lab-only VM. The pilot had one approved employee, one active route, no holds and all 19 Proxmox entries stopped. No live roster or Google policy changes were made.
+
 ## December 22 offline kernel rehearsal
 
 The [Arm64 kernel drill](proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update) used the existing combined template 110, checked against its recorded SHA-256. The retained recovery guest 111 booted with no network, reported 530 packages, a clean package audit and the old cloud kernel, then shut down. Its inventory matched the new clone 116 before installation. These numbers refer to this run only.

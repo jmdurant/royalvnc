@@ -14,7 +14,7 @@ from pathlib import Path
 from uuid import UUID
 
 from access import policy, refresh
-from broker.assignment import directory
+from broker.assignment import directory, index
 from broker.handoff import Handoff
 from maintenance.identity import asset
 from pilot.deployment import unique
@@ -106,10 +106,31 @@ def save(path, value):
         os.fsync(out.fileno())
 
 
-def stage(root, *, entry, proxy, server, machines, employees, profile, lookup):
+def stage(
+    root, *, entry, proxy, server, machines, employees, profile, lookup, candidate=None
+):
     """Create a new, unpublished version. Never edit a deployed assignment."""
     check_file(root, folder=True)
     require(len(machines) == len(employees) > 0)
+    clinical, application = ProxmoxDesktop, ApplicationDesktop
+    if candidate is not None:
+        require(
+            candidate.assignment == "https"
+            and entry == candidate.assigned("workspace")
+            and server == candidate.origin("clinic")
+        )
+
+        # These types exist only during this private build. Neither broker.read
+        # nor a serialized assignment can opt into a different deployment.
+        class ProposedClinic(ProxmoxDesktop):
+            def check_host(self):
+                candidate.for_desk(self)
+
+        class ProposedApplication(ApplicationDesktop):
+            def check_host(self):
+                candidate.for_desk(self)
+
+        clinical, application = ProposedClinic, ProposedApplication
     by_host = {}
     for machine in machines:
         require(machine.keys() == {"host", "peer", "proxy", "node", "vmid", "uuid"})
@@ -128,7 +149,7 @@ def stage(root, *, entry, proxy, server, machines, employees, profile, lookup):
             require(type(record["warm"]) is bool)
             host = record["host"]
             require(host in by_host)
-            desk = ApplicationDesktop(
+            desk = application(
                 email=record["email"],
                 application=record["application"],
                 owner=ApplicationDesktop.binding(host, record["google_id"]),
@@ -149,8 +170,10 @@ def stage(root, *, entry, proxy, server, machines, employees, profile, lookup):
         callback = registration["callback"]
         host = callback.removeprefix("https://").removesuffix("/workspace/callback")
         require(host in by_host)
-        desk = ProxmoxDesktop(email=record["email"], **by_host.pop(host))
+        desk = clinical(email=record["email"], **by_host.pop(host))
         require(Handoff.callback(desk) == callback)
+        if candidate is not None:
+            require(candidate.for_desk(desk).provider_client == registration["client"])
         key = asset(desk)
         uid = record["google_id"]
         access["bindings"][key] = {"google_id": uid, "policy": "google"}
@@ -164,12 +187,31 @@ def stage(root, *, entry, proxy, server, machines, employees, profile, lookup):
             selected.append(desk)
         desks.append(desk)
     return write_version(
-        root, entry, proxy, desks, access, clinic, selected, profile, lookup
+        root,
+        entry,
+        proxy,
+        desks,
+        access,
+        clinic,
+        selected,
+        profile,
+        lookup,
+        candidate=candidate,
     )
 
 
 def write_version(
-    root, entry, proxy, machines, access, clinic, selected, profile, lookup
+    root,
+    entry,
+    proxy,
+    machines,
+    access,
+    clinic,
+    selected,
+    profile,
+    lookup,
+    *,
+    candidate=None,
 ):
     check_file(root, folder=True)
     with tempfile.TemporaryDirectory(dir=root) as staging:
@@ -177,12 +219,16 @@ def write_version(
         folder.mkdir(mode=0o700)
         assignments = folder / "assignments"
         assignments.mkdir(mode=0o700)
+        if candidate is not None:
+            desks = index(machines, entry)
+            candidate.require_assignments(desks)
         for desk in machines:
-            save(
-                assignments / f"{desk.vmid}.json",
-                dict(provider=desk.provider, **asdict(desk)),
-            )
-        desks = directory(assignments, entry)
+            path = assignments / f"{desk.vmid}.json"
+            data = dict(provider=desk.provider, **asdict(desk))
+            save(path, data)
+            require(private(path) == data)
+        if candidate is None:
+            desks = directory(assignments, entry)
         validate(desks, access, clinic, profile, entry, proxy)
         decisions = refresh.decisions(desks, access["bindings"], lookup)
         require(decisions.keys() == access["bindings"].keys())

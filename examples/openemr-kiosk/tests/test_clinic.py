@@ -154,6 +154,45 @@ class ClinicTest(unittest.TestCase):
             rows.append((app, desk, root / str(desk.vmid)))
         return site, root, rows
 
+    def test_health_reply_identifies_site_or_specific_desktop_by_listener(self):
+        site, root, rows = self.link_inputs()
+        self.enterContext(patch.object(clinic, "LAB", root))
+        db = self.enterContext(socket.socket(socket.AF_UNIX))
+        db.bind(str(root / "mysql.sock"))
+        self.app.site = replace(
+            site,
+            additional_desktops=(
+                deployment.Application(
+                    "billing",
+                    site.vmid + 1,
+                    str(site.subnet[17]),
+                    "Reports",
+                    "Reports team",
+                ),
+            ),
+        )
+        self.assertEqual(self.request("/_pilot/clinic", route="check"), 200)
+        self.assertEqual(self.body, self.app.site.fingerprint().encode())
+        self.assertNotEqual(self.body, self.app.cfg.fingerprint().encode())
+        self.app.site = site
+        signins = clinic.SignIns(row[0] for row in rows)
+        for app, desk, _ in rows:
+            app.cleanup_pending = False
+            self.socket = root / str(desk.vmid)
+            self.server = self.enterContext(
+                clinic.Server(
+                    self.socket, signins, desktop=app, timing=clinic.SearchTiming(root)
+                )
+            )
+            self.assertEqual(self.request("/_pilot/clinic", route="check"), 200)
+            self.assertEqual(self.body, app.cfg.fingerprint().encode())
+            self.assertNotEqual(self.body, site.fingerprint().encode())
+            app.cleanup_pending = True
+            self.assertEqual(self.request("/_pilot/clinic", route="check"), 403)
+        self.socket = root / "shared"
+        self.server = self.enterContext(clinic.Server(self.socket, signins))
+        self.assertEqual(self.request("/_pilot/clinic", route="check"), 403)
+
     def test_private_links_resolve_reordered_desktops_by_assignment(self):
         site, root, rows = self.link_inputs()
         links = clinic_routes.ClinicLinks(site, root, reversed(rows))
@@ -200,18 +239,25 @@ class ClinicTest(unittest.TestCase):
 
     def test_application_does_not_get_a_clinic_socket(self):
         site, root, rows = self.link_inputs()
-        other=site.additional_desktops[0]
-        office=deployment.Application(other.desktop,other.vmid,other.guest_ip,"Billing",other.tester_group)
-        site=replace(site,additional_desktops=(office,))
-        rows[0][0].site=site
-        links=clinic_routes.ClinicLinks(site,root,rows[:1])
-        self.assertEqual(set(links.machines),{site.vmid})
-        self.assertEqual(len(links.listeners),1)
-        self.assertEqual(clinic_routes.render(site.authority("clinic"),links.plan).count("bind unix//run/ingress/"),3)
+        other = site.additional_desktops[0]
+        office = deployment.Application(
+            other.desktop, other.vmid, other.guest_ip, "Billing", other.tester_group
+        )
+        site = replace(site, additional_desktops=(office,))
+        rows[0][0].site = site
+        links = clinic_routes.ClinicLinks(site, root, rows[:1])
+        self.assertEqual(set(links.machines), {site.vmid})
+        self.assertEqual(len(links.listeners), 1)
+        self.assertEqual(
+            clinic_routes.render(site.authority("clinic"), links.plan).count(
+                "bind unix//run/ingress/"
+            ),
+            3,
+        )
         with self.assertRaises(ValueError):
-            links.manager_forwards("/run/private",[site.vmid,office.vmid])
+            links.manager_forwards("/run/private", [site.vmid, office.vmid])
         with self.assertRaises(ValueError):
-            clinic_routes.ClinicLinks(site,root,rows)
+            clinic_routes.ClinicLinks(site, root, rows)
 
     def test_clinic_routes_use_verified_assignment_sockets(self):
         desks = self.routed_desks()
@@ -723,7 +769,9 @@ class ClinicTest(unittest.TestCase):
         digest = "a" * 64
         with (
             patch.object(policy, "proxy_source", return_value="100.64.0.2") as route,
-            patch.object(manager.subprocess, "check_output", return_value=b"active\n") as call,
+            patch.object(
+                manager.subprocess, "check_output", return_value=b"active\n"
+            ) as call,
         ):
             manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", digest)
             cmd = call.call_args.args[0]

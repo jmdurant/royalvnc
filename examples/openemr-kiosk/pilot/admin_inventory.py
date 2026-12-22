@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import syslog
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
@@ -20,6 +21,13 @@ from maintenance.identity import asset
 from pilot import deployment, employees, peer_tls, roster
 from pilot.roster import require
 from proxmox import prewarm
+from proxmox.desktop import clone_uuid, tunnel_ip, vm_path
+
+INPUTS = Path("/root/dod-roster-inputs")
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
 def candidate(site, label, root=Path("/root/dod-application-lab")):
@@ -51,14 +59,28 @@ def candidate(site, label, root=Path("/root/dod-application-lab")):
     return cfg, {member.vmid: identity}
 
 
+class TwoStepRequired(ValueError):
+    def __init__(self, position, reason):
+        self.position, self.reason = position, reason
+        super().__init__("Google two-step verification is required")
+
+
 def verify_staff(addresses, desks, bindings, lookup):
     """Read only explicitly selected Google accounts using the existing credential."""
+    return {
+        email: hashlib.sha256(uid.encode("ascii")).hexdigest()
+        for email, uid in resolve_staff(addresses, desks, bindings, lookup).items()
+    }
+
+
+def resolve_staff(addresses, desks, bindings, lookup):
+    """Keep raw Directory IDs on the manager."""
     require(1 <= len(addresses) <= deployment.MAX_DESKTOPS)
     known = {
         d.email.casefold(): bindings[asset(d)]["google_id"] for d in desks.values()
     }
     result = {}
-    for email in addresses:
+    for position, email in enumerate(addresses):
         require(
             re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+", email)
             and email not in result
@@ -69,7 +91,6 @@ def verify_staff(addresses, desks, bindings, lookup):
         require(
             isinstance(uid, str)
             and re.fullmatch("[0-9]{1,40}", uid)
-            and refresh.google_permits(user, uid, email)
             and user["primaryEmail"] == email
             and known.get(email.casefold(), uid) == uid
             and all(
@@ -79,7 +100,13 @@ def verify_staff(addresses, desks, bindings, lookup):
         )
         marker = policy.suspension(uid)
         require(not marker.exists() and not marker.is_symlink())
-        result[email] = hashlib.sha256(uid.encode("ascii")).hexdigest()
+        if user.get("suspended") is False and user.get("archived") is False:
+            if user.get("isEnrolledIn2Sv") is False:
+                raise TwoStepRequired(position, "enrollment")
+            if user.get("isEnforcedIn2Sv") is False:
+                raise TwoStepRequired(position, "enforcement")
+        require(refresh.google_permits(user, uid, email))
+        result[email] = uid
     require(len(set(result.values())) == len(result))
     return result
 
@@ -160,6 +187,173 @@ def compare_roster(
                 ).hexdigest()
             )
     require(seen == members.keys())
+
+
+def enrollment(cfg, site, name):
+    """Pin new machines independently of the operator's proposed recipients."""
+    require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.json", name))
+    roster.check_file(INPUTS, folder=True)
+    data = roster.private(INPUTS / name)
+    old = cfg.profiles()
+    new = site.profiles()[len(old) :]
+    require(
+        new
+        and site.profiles()[: len(old)] == old
+        and set(data) == {"profile", "desktops"}
+        and data["profile"] == site.fingerprint()
+        and set(data["desktops"]) == {m.desktop for m in new}
+    )
+    api = employees.provider().api
+    for m in new:
+        row = data["desktops"][m.desktop]
+        fields = {"peer", "proxy", "uuid"}
+        if not m.application:
+            fields.add("registration")
+            registration = row["registration"]
+            require(
+                set(registration)
+                == {"staffEmail", "uuid", "client", "callback", "secret"}
+                and registration["callback"] == m.callback()
+                and registration["client"] == m.provider_client
+            )
+        require(
+            set(row) == fields
+            and clone_uuid(api, m.node, m.vmid) == row["uuid"]
+            and tunnel_ip(api, vm_path(m.node, m.vmid)) == row["peer"]
+            and row["peer"]
+        )
+    return data
+
+
+def enrollment_pin(data, desks, access, clinic, selected):
+    return digest(
+        [
+            data,
+            sorted(asset(d) for d in desks.values()),
+            access,
+            clinic,
+            [[asset(d), v] for d, v in selected.items()],
+        ]
+    )
+
+
+def stage_additions(command, cfg, desks, access, clinic, selected):
+    """Assemble a complete inactive roster, without exporting any credentials."""
+    require(command.keys() == {"action", "operation", "candidate", "changes", "name"})
+    revision = command["operation"]
+    require(
+        command["action"] == "stage-additions"
+        and re.fullmatch("[a-f0-9]{24}", revision)
+    )
+    site = deployment.parse(command["candidate"])
+    changes = command["changes"]
+    new = site.profiles()[len(desks) :]
+    require(0 < len(changes) == len(new))
+    inputs = enrollment(cfg, site, command["name"])
+    pin = enrollment_pin(inputs, desks, access, clinic, selected)
+    by_label = {row["label"]: row for row in changes}
+    require(set(by_label) == {m.desktop for m in new})
+    root = employees.STAGING
+    root.mkdir(mode=0o700, exist_ok=True)
+    roster.check_file(root, folder=True)
+    dest = root / ("roster-" + revision)
+    require(not dest.exists() and not dest.is_symlink())
+    lookup = employees.reader()
+    identities = resolve_staff(
+        sorted({row["email"] for row in changes}), desks, access, lookup
+    )
+    verified = {
+        e: hashlib.sha256(uid.encode("ascii")).hexdigest()
+        for e, uid in identities.items()
+    }
+    data = employees.current_inputs(
+        desks, cfg.require_assignments(desks), {"bindings": access}, clinic, selected
+    )
+    for m in new:
+        record = inputs["desktops"][m.desktop]
+        item = by_label[m.desktop]
+        email = item["email"]
+        require(
+            item["subject"] == verified[email]
+            and item["machine"] == digest([m.fingerprint(), pin])
+        )
+        host = m.assigned("desktop")
+        data["machines"].append(
+            dict(
+                host=host,
+                node=m.node,
+                vmid=m.vmid,
+                **{key: record[key] for key in ("uuid", "peer", "proxy")},
+            )
+        )
+        user = {"email": email, "google_id": identities[email], "warm": item["warm"]}
+        if m.application:
+            user.update(host=host, application=m.application)
+        else:
+            require(item["group"] == "Clinicians")
+            user["registration"] = record["registration"]
+        data["employees"].append(user)
+    compare_roster(
+        cfg, site, desks, access, clinic["bindings"], selected, changes, verified, data
+    )
+    entry, proxy = employees.settings()
+    scopes = employees.read_loaded(
+        "oauth-client-profiles.json", "oauth-client-profiles.json"
+    )
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        version = roster.stage(
+            Path(tmp),
+            entry=entry,
+            proxy=proxy,
+            profile=scopes,
+            lookup=lookup,
+            candidate=site,
+            **data,
+        )
+        require(enrollment(cfg, site, command["name"]) == inputs)
+        require(
+            employees.read_loaded(
+                "oauth-client-profiles.json", "oauth-client-profiles.json"
+            )
+            == scopes
+        )
+        require(deployment.load(deployment.MANAGER, owner=0) == cfg)
+        require(directory(employees.CONFIG / "assignments", entry) == desks)
+        require(roster.private(renewable.CONFIG / "access.json")["bindings"] == access)
+        require(employees.read_loaded("clinic.json", "handoff.json") == clinic)
+        warm = employees.CONFIG / "prewarm.list"
+        if selected:
+            require(
+                peer_tls.read(warm).decode()
+                == prewarm.rows(desks, selected, {"bindings": access})
+            )
+        else:
+            require(not warm.is_symlink() and not warm.exists())
+        roster.save(
+            version / "review.json",
+            {
+                "revision": revision,
+                "base": cfg.fingerprint(),
+                "candidate": site.settings(),
+                "pin": pin,
+            },
+        )
+        # Never hold up a suspension during network or Directory requests.
+        # Serialize just the final check and rename with local suspensions.
+        folder = os.open(
+            policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+        try:
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            require(os.path.samestat(os.fstat(folder), policy.SUSPENSIONS.lstat()))
+            for person in data["employees"]:
+                marker = policy.suspension(person["google_id"])
+                require(not marker.exists() and not marker.is_symlink())
+            require(not dest.exists() and not dest.is_symlink())
+            version.rename(dest)
+        finally:
+            os.close(folder)
+    return {"roster": dest.name, "count": len(new)}
 
 
 def account_ref(desks, access, email):
@@ -298,16 +492,28 @@ def report(profile, label, requested=(), comparison=None, command=None):
                 "warm": False,
             }
         )
-    verified = (
-        verify_staff(requested, desks, access, employees.reader()) if requested else {}
-    )
-    if comparison is not None:
+    try:
+        verified = (
+            verify_staff(requested, desks, access, employees.reader())
+            if requested
+            else {}
+        )
+    except TwoStepRequired as exc:
+        require(command is None)
+        return {"two_step": exc.reason, "position": exc.position}
+    result = {"site": proposed.settings(), "rows": rows, "verified": verified}
+    if comparison is not None and "enrollment" in comparison:
+        require(not label and set(comparison) == {"candidate", "enrollment"})
+        additions = enrollment(
+            cfg, deployment.parse(comparison["candidate"]), comparison["enrollment"]
+        )
+        result["pin"] = enrollment_pin(additions, desks, access, loaded, selected)
+    elif comparison is not None:
         require(
             not label and re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.json", comparison["name"])
         )
-        inputs = Path("/root/dod-roster-inputs")
-        roster.check_file(inputs, folder=True)
-        data = roster.private(inputs / comparison["name"])
+        roster.check_file(INPUTS, folder=True)
+        data = roster.private(INPUTS / comparison["name"])
         compare_roster(
             cfg,
             deployment.parse(comparison["candidate"]),
@@ -324,8 +530,22 @@ def report(profile, label, requested=(), comparison=None, command=None):
     require(roster.private(renewable.CONFIG / "access.json")["bindings"] == access)
     if command is not None:
         require(not label and not requested and comparison is None)
+        if command.get("action") == "stage-additions":
+            require(all(r["state"] == "Assigned" for r in rows))
+            operation = command["operation"]
+            require(re.fullmatch("[a-f0-9]{24}", operation))
+            log = f"action=stage-additions operation={operation}"
+            syslog.openlog("dod-access-admin", facility=syslog.LOG_AUTHPRIV)
+            syslog.syslog(syslog.LOG_NOTICE, log + " result=requested")
+            try:
+                outcome = stage_additions(command, cfg, desks, access, loaded, selected)
+            except Exception:
+                syslog.syslog(syslog.LOG_WARNING, log + " result=unconfirmed")
+                raise
+            syslog.syslog(syslog.LOG_NOTICE, log + " result=" + outcome["roster"])
+            return outcome
         return apply_access(command, desks, access, loaded, selected)
-    return {"site": proposed.settings(), "rows": rows, "verified": verified}
+    return result
 
 
 if __name__ == "__main__":

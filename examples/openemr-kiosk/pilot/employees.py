@@ -212,6 +212,32 @@ def rehearse(fingerprint):
         if before["selected"]
         else {}
     )
+    data = current_inputs(desks, members, access, clinic, selected)
+    with tempfile.TemporaryDirectory(dir="/run", prefix="dod-rehearse-") as tmp:
+        version = roster.stage(
+            Path(tmp),
+            entry=entry,
+            proxy=proxy,
+            profile=profile,
+            lookup=reader(),
+            **data,
+        )
+        require(directory(version / "assignments", entry) == desks)
+        require(roster.private(version / "clinic.json") == clinic)
+        require(roster.private(version / "access.json") == access)
+        if before["selected"]:
+            require(
+                (version / "prewarm.list").read_bytes()
+                == peer_tls.read(CONFIG / "prewarm.list")
+            )
+    # RAM availability can change during the live Directory lookup.
+    after = audit(fingerprint)
+    require(all(after[k] == v for k, v in before.items() if k != "capacity"))
+    return after
+
+
+def current_inputs(desks, members, access, clinic, selected):
+    """Reconstruct existing grants on the manager, preserving warm-up priority."""
     machines, employees = [], []
     for desk in [*selected, *(d for d in desks.values() if d not in selected)]:
         key = asset(desk)
@@ -246,29 +272,7 @@ def rehearse(fingerprint):
                 },
             }
         )
-    with tempfile.TemporaryDirectory(dir="/run", prefix="dod-rehearse-") as tmp:
-        version = roster.stage(
-            Path(tmp),
-            entry=entry,
-            proxy=proxy,
-            server=clinic["server"],
-            machines=machines,
-            employees=employees,
-            profile=profile,
-            lookup=reader(),
-        )
-        require(directory(version / "assignments", entry) == desks)
-        require(roster.private(version / "clinic.json") == clinic)
-        require(roster.private(version / "access.json") == access)
-        if before["selected"]:
-            require(
-                (version / "prewarm.list").read_bytes()
-                == peer_tls.read(CONFIG / "prewarm.list")
-            )
-    # RAM availability can change during the live Directory lookup.
-    after = audit(fingerprint)
-    require(all(after[k] == v for k, v in before.items() if k != "capacity"))
-    return after
+    return {"server": clinic["server"], "machines": machines, "employees": employees}
 
 
 def stage(source, retiring):
