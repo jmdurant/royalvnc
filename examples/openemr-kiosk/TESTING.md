@@ -1,5 +1,33 @@
 # OpenEMR workspace test record
 
+## December 22 application chooser
+
+Installed the updated NetBird reader and broker on the idle pilot with `python3 -B pilot/install-employees`. Left the one live assignment, guest image, network rules, OAuth clients and group memberships unchanged. The installed route check, fresh Directory rehearsal, 19 health checks and five signed-out routes passed. The broker had one eligible assignment and no maintenance holds. All 17 VMs were stopped after the exercise.
+
+Used the installed broker with a temporary roster for one synthetic Google account. The Directory and NetBird membership results were fixtures. The two Proxmox clones, VM inventory, guest-agent identity and power operations were real. Both orders passed. Viewing the list started neither VM. Selecting a tile started only its assigned VM even when the request named a different VM number. Readiness reused that running guest. Each guest was shut down before the other started. Withdrawing one membership denied its route and left direct entry to the other. Local suspension blocked both. The application grant had no OpenEMR client or sign-in route.
+
+To repeat, use the [retained pair and shell function](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) with the updated broker installed, both clones stopped, warm-up paused and the manager idle. Set `A` and `B` to the two recorded **isolated** VM numbers. Work from the kiosk checkout.
+
+```sh
+clinic_guests catalog "$A" "$B"
+clinic_guests catalog "$B" "$A"
+python3 -B pilot/check-employee-routes --installed
+python3 -B pilot/workspace.py rehearse-employees
+python3 -B pilot/workspace.py check
+python3 -B pilot/workspace.py employees
+python3 -B pilot/workspace.py routes
+```
+
+The Python suite passed 347 tests, including simultaneous requests with a test provider, changed membership during wake, mismatched profiles, refusal to install a named app over clinical files, and retirement of every grant for one account. To repeat with Python 3.13 and the kiosk dependencies (`cryptography`, `boto3`, `google-auth`, `requests`), set `PYTHON_BIN` to that interpreter. For the browser tests make `puppeteer-core` available to Node and set `CHROME_BIN` to Chrome. Set `LAUNCHER_SCREENSHOTS` to a private directory to retain chooser previews.
+
+```sh
+"$PYTHON_BIN" -B -m unittest discover -s tests
+node tests/application-chooser.cjs
+node tests/launcher-sessions.cjs
+```
+
+Chrome rendered the broker's responses at 320, 390 and 1024 pixels. Keyboard selection, the clinical page, the second application launch and the logout screen passed with local guest and viewer responses. The existing launcher scenarios also passed. This does not exercise phone hardware, the installation on a new guest, two simultaneous real sessions, an additional enrolled route or Google authentication for the second application. Follow the [commissioning checklist](pilot/EMPLOYEES.md#configure-a-second-application) before rollout.
+
 ## December 22 retained reader under load
 
 After another missed observation while a database dump was running, enabled [the reusable NetBird reader](pilot/SETUP.md#reuse-a-private-reader-between-checks) on the controller. Both login timing and route checks worked as UID 65534. The single idle process used 788 KiB in one Docker sample. The retained reader avoids a new container and filesystem mount on each supervisor tick. It still checks the pinned container configuration, launches a new Python interpreter and reads current group and route records each time.

@@ -26,10 +26,10 @@ def _listener(desk):
     return "vm-" + asset(desk)[:32]
 
 
-def routes(assignments):
+def routes(assignments, *, mixed=False):
     """Use the same verified clinic and desk pairs that own the API sockets."""
     assignments = tuple(assignments)
-    if len(assignments) < 2:
+    if len(assignments) < (1 if mixed else 2):
         raise ValueError("Use the commissioned listener for a single desktop")
     site = clinic.SignIns(app for app, _ in assignments)
     seen = set()
@@ -83,8 +83,20 @@ class ClinicLinks:
         if root.resolve() != root:
             raise ValueError("Use a physical private socket directory")
         rows = tuple(assignments)
-        members = site.require_assignments({d.email: d for _, d, _ in rows})
-        self.plan = routes((app, d) for app, d, _ in rows)
+        # An application VM has no API listener or OAuth client. Include every
+        # clinical assignment exactly once even when applications are interleaved.
+        clinical = {m.vmid for m in site.profiles() if not m.application}
+        members = {d.email: site.for_desk(d) for _, d, _ in rows}
+        if (
+            len(members) != len(rows)
+            or len(rows) != len(clinical)
+            or {d.vmid for _, d, _ in rows} != clinical
+        ):
+            raise ValueError("Expected the complete clinical roster")
+        self.plan = routes(
+            ((app, d) for app, d, _ in rows),
+            mixed=any(m.application for m in site.profiles()),
+        )
         self.sockets = {
             r.listener: _socket(root / (r.listener + ".sock"), 103) for r in self.plan
         }
@@ -142,7 +154,7 @@ def render(authority, plan):
         raise ValueError("Invalid clinic port")
     plan = tuple(plan)
     if (
-        len(plan) < 4
+        len(plan) < 3
         or plan[:2]
         != (Route("browser", "signin", "browser"), Route("broker", "signin", "token"))
         or len({item.listener for item in plan}) != len(plan)

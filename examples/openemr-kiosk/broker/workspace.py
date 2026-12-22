@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import logging
 import os
+from html import escape
 from pathlib import Path
 from threading import Lock
 from urllib.parse import parse_qs
@@ -11,9 +12,10 @@ from urllib.parse import parse_qs
 from access import policy
 from ec2.desktop import EC2
 from maintenance.identity import asset
-from proxmox.desktop import Proxmox
+from proxmox.desktop import ApplicationDesktop, Proxmox
 
 from .assignment import VPN, directory, hostname
+from .catalog import chooser
 from .handoff import Handoff
 
 
@@ -75,6 +77,15 @@ class Workspace:
         self.assignments = assignments
         self.protected = protected
         self.guests = {asset(d): d for d in desks.values()}
+        self.targets = {(d.email, d.host): d for d in desks.values()}
+        if len(self.targets)!=len(desks) or any(k != d.grant for k,d in desks.items()):
+            raise ValueError("Ambiguous assignment")
+        if any(isinstance(d, ApplicationDesktop) for d in desks.values()):
+            if not embedded or any(
+                asset(d) in handoff.bindings for d in desks.values()
+                if isinstance(d, ApplicationDesktop)
+            ):
+                raise ValueError("Application desktops require isolated managed access")
         proxies = {self.proxy, *(d.proxy for d in desks.values())}
         if protected and (
             assignments is None or any(d.peer in proxies for d in desks.values())
@@ -82,7 +93,7 @@ class Workspace:
             raise ValueError(
                 "Require live assignments and separate guest and proxy addresses"
             )
-        self.locks = {email: Lock() for email in desks}
+        self.locks = {grant: Lock() for grant in desks}
         self.page = (
             Path(__file__).resolve().parents[1] / "launcher/launch.html"
         ).read_bytes()
@@ -90,7 +101,7 @@ class Workspace:
     def refusal(self, desk, *, preparing=False):
         if self.assignments is not None:
             try:
-                current = directory(self.assignments, self.entry).get(desk.email)
+                current = directory(self.assignments, self.entry).get(desk.grant)
             except (OSError, ValueError, TypeError):
                 return "503 Service Unavailable"
             if current != desk:
@@ -100,7 +111,10 @@ class Workspace:
         # the controller no longer confirms this desktop's assigned user.
         if self.embedded and not policy.proxy_source(key):
             return "403 Forbidden"
-        if self.handoff:
+        if isinstance(desk, ApplicationDesktop):
+            if not desk.matches(policy.subject(key)):
+                return "403 Forbidden"
+        elif self.handoff:
             # The clinical account must match even before boot and on renewal.
             if not self.handoff.matches(key, policy.subject(key)):
                 return "403 Forbidden"
@@ -112,6 +126,8 @@ class Workspace:
         return None
 
     def __call__(self, env, start_response):
+        entry = env.get("HTTP_HOST") == self.entry
+        desk = None
         def reply(status, body=b"", extra=(), mime="text/html"):
             start_response(
                 status,
@@ -121,7 +137,8 @@ class Workspace:
                     ("Cache-Control", "no-store"),
                     ("Referrer-Policy", "no-referrer"),
                     ("X-Content-Type-Options", "nosniff"),
-                    ("Permissions-Policy", "camera=(self), microphone=(self)"),
+                    ("Permissions-Policy", "camera=(), microphone=()" if entry or isinstance(desk, ApplicationDesktop)
+                     else "camera=(self), microphone=(self)"),
                     (
                         "Content-Security-Policy",
                         (
@@ -150,23 +167,52 @@ class Workspace:
             ):
                 return reply("403 Forbidden")
         else:
-            desk = self.desks.get(env.get("HTTP_X_NETBIRD_USER"))
-            entry = env.get("HTTP_HOST") == self.entry
-            expected = (self.proxy if entry else desk.proxy) if desk else None
+            email = env.get("HTTP_X_NETBIRD_USER")
+            if entry:
+                if env["REQUEST_METHOD"] != "GET" or path != "/":
+                    return reply("403 Forbidden")
+                choices = []
+                for candidate in self.desks.values():
+                    if candidate.email != email:
+                        continue
+                    source = policy.proxy_source(asset(candidate)) if self.embedded else self.proxy
+                    if (source and source == env.get("REMOTE_ADDR")
+                            and source not in {d.peer for d in self.desks.values()}
+                            and not self.refusal(candidate, preparing=True)):
+                        choices.append(candidate)
+                if not choices:
+                    return reply("403 Forbidden", ACCESS_HELP)
+                if len(choices) == 1:
+                    return reply("302 Found", extra=[("Location", f"https://{choices[0].host}/workspace")])
+                return reply("200 OK",chooser(choices))
+            desk = self.targets.get((email,env.get("HTTP_HOST")))
+            expected = desk.proxy if desk else None
             if desk and self.embedded:
                 expected = policy.proxy_source(asset(desk))
             if (
                 not expected
                 or expected in {d.peer for d in self.desks.values()}
                 or env.get("REMOTE_ADDR") != expected
-                or (not entry and env.get("HTTP_HOST") != desk.host)
             ):
                 if env["REQUEST_METHOD"] == "GET" and path == "/":
                     return reply("403 Forbidden", ACCESS_HELP)
                 return reply("403 Forbidden")
         if denied := self.refusal(desk):
             return reply(denied)
+        application = isinstance(desk, ApplicationDesktop)
         if path == "/guest-access":
+            if application:
+                if (env.get("HTTP_X_DOD_APPLICATION") != "1"
+                        or "HTTP_X_DOD_SERVER" in env or "HTTP_X_DOD_CLIENT" in env):
+                    return reply("403 Forbidden")
+                extra = [("X-DOD-Application", "1")]
+                if "HTTP_X_DOD_PROXY_CHECK" in env:
+                    if env["HTTP_X_DOD_PROXY_CHECK"] != policy.proxy_source(asset(desk)):
+                        return reply("403 Forbidden")
+                    extra.append(("X-DOD-Proxy-Checked", "1"))
+                return reply("204 No Content",extra=extra)
+            if "HTTP_X_DOD_APPLICATION" in env:
+                return reply("403 Forbidden")
             if "HTTP_X_DOD_PROXY_CHECK" in env:
                 source = policy.proxy_source(asset(desk)) if self.embedded else None
                 if (not source or source in {d.peer for d in self.desks.values()}
@@ -182,7 +228,7 @@ class Workspace:
                 return reply("403 Forbidden")
             return reply("204 No Content")
         if path in ("/signin", "/callback", "/complete", "/approved", "/bind", "/guest-handoff"):
-            if not self.handoff:
+            if not self.handoff or application:
                 return reply("403 Forbidden")
             if path != "/guest-handoff":
                 if entry or (path == "/callback" and env["REQUEST_METHOD"] != "GET"):
@@ -209,7 +255,7 @@ class Workspace:
                 status, body, extra = self.handoff.handle(desk, uid, env)
                 if (not uid or policy.subject(key) != uid
                         or (self.embedded and not policy.proxy_source(key))
-                        or directory(self.assignments, self.entry).get(desk.email) != desk
+                        or directory(self.assignments, self.entry).get(desk.grant) != desk
                         or (self.holds is not None and (self.holds / key).exists())):
                     return reply("403 Forbidden")
                 mime = {"/guest-handoff": "application/json", "/callback": "text/html"}
@@ -219,10 +265,12 @@ class Workspace:
                     return reply("403 Forbidden", b"Workspace sign-in was not completed. Reopen your workspace.")
                 return reply("403 Forbidden")
         if env["REQUEST_METHOD"] == "GET" and path == "/":
-            if entry:
-                return reply(
-                    "302 Found", extra=[("Location", f"https://{desk.host}/workspace")]
-                )
+            if application:
+                name=escape(desk.application).encode()
+                if b"dataset.application" not in self.page:
+                    return reply("503 Service Unavailable")
+                page=self.page.replace(b'<html lang="en">',b'<html lang="en" data-application="'+name+b'">')
+                return reply("200 OK",page.replace(b"OpenEMR workspace",name+b" workspace").replace(b"OpenEMR lab",name))
             return reply("200 OK", self.page)
         if (
             entry
@@ -237,7 +285,7 @@ class Workspace:
             return reply("404 Not Found")
         try:
             # A queued request can outlive the decision that admitted it.
-            with self.locks[desk.email]:
+            with self.locks[desk.grant]:
                 if denied := self.refusal(desk, preparing=True):
                     return reply(denied)
                 ready = self.providers[desk.provider].ready(desk, path == "/wake")

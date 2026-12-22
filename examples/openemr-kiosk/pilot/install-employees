@@ -15,8 +15,13 @@ from workspace import Workspace
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "pilot/deployment.py",
+    "proxmox/desktop.py",
     "broker/assignment.py",
+    "broker/catalog.py",
+    "access/refresh.py",
+    "access/suspension.py",
     "broker/workspace.py",
+    "launcher/launch.html",
     "pilot/manager.py",
     "pilot/roster.py",
     "proxmox/prewarm.py",
@@ -40,7 +45,7 @@ python3 -B - "$stage" "$@" <<'PY'
 import importlib,json,os,secrets,subprocess,sys,shutil,time
 from contextlib import ExitStack
 from pathlib import Path
-import broker,pilot,proxmox
+import access,broker,pilot,proxmox
 
 dest=Path.cwd()
 stage=Path(sys.argv[1])
@@ -49,17 +54,22 @@ files=list(map(Path,sys.argv[4:]))
 for item in files:
     if (dest/item).is_symlink() or (stage/item).is_symlink():
         sys.exit("Unexpected link")
-    compile((stage/item).read_bytes(),str(item),"exec")
+    if item.suffix==".py":
+        compile((stage/item).read_bytes(),str(item),"exec")
+    elif item!=Path("launcher/launch.html") or b"dataset.application" not in (stage/item).read_bytes():
+        sys.exit("Unexpected launcher")
     if mode=="install" and (dest/item).exists():
         shutil.copy2(dest/item,stage/("previous-"+item.name))
 # Load all candidate modules together before importing any consumers.
-for package, folder in ((pilot,"pilot"), (proxmox,"proxmox"), (broker,"broker")):
+for package, folder in ((pilot,"pilot"), (proxmox,"proxmox"), (broker,"broker"), (access,"access")):
     package.__path__=[str(stage/folder),*package.__path__]
 from pilot import deployment,employees,manager,peer_tls
 from broker.assignment import directory
 from maintenance.identity import asset
 from proxmox import prewarm
 for item in files:
+    if item.suffix!=".py":
+        continue
     if Path(importlib.import_module(".".join(item.with_suffix("").parts)).__file__) != stage/item:
         sys.exit("Unexpected staged module")
 cfg=deployment.load(deployment.MANAGER,owner=0)
@@ -102,7 +112,7 @@ try:
         (stage/item).chmod(0o644)
         os.replace(stage/item,dest/item)
         installed.append(item)
-    if any(item.parts[0]=="broker" for item in installed):
+    if any(item.parts[0] in ("broker","launcher") or item==Path("proxmox/desktop.py") for item in installed):
         restarted=True
         restart()
     response=subprocess.run([sys.executable,"-B","-m","pilot.manager","check-peers","--profile-id",profile],

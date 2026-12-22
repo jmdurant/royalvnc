@@ -27,15 +27,58 @@ The optional second command uses the existing read-only Directory credential on 
 
 ## One employee with several applications
 
-The live broker still requires one desktop per email. The NetBird reader can recognize the same Google account in multiple desktop groups. Membership alone grants no additional desktop. The existing multi-desktop commissioning procedure assigns a distinct employee to each VM.
+An employee uses the same bookmark and Google account for all assigned VMs. With one eligible grant, the broker forwards straight to that desktop. With several, it shows **My applications**. Loading the list starts no VMs. Selecting a tile goes to a configured host where the broker checks the employee, group, current assignment and availability again. With no eligible grant the broker denies access. A warm-up job may separately start a selected VM.
 
-For a future chooser, keep the shared bookmark and Google sign-in. Associate the immutable account ID with a set of administrator-approved applications. Show only eligible grants. Redirect directly for one grant and show a tile per application for several. A tile must link to a configured desktop host. Verify the user, group and exact assignment again on that host before waking the VM. Never accept a client-supplied VM number or destination URL.
+The broker and reader support several grants. The live deployment still serves one OpenEMR VM. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. Commission another application on a separate network before offering it to employees.
 
-Give each assignment an independent peer, launch permission, session, image, idle policy and revocation path. Only an OpenEMR assignment may use the clinic handoff. Other applications need their own authentication configuration and network rules. Google sign-in to the workspace does not promise automatic sign-in to an unrelated application. Test removal of one grant during use, continued access to the other application, account-wide suspension, direct links and parallel launches before rollout.
+### Configure a second application
+
+1. Keep the primary OpenEMR desktop. Add an entry to the site profile's `additional_desktops` array. For a named application use `application` in place of `provider_client`. Supply a distinct VM, address, host label and NetBird group. Use a short unique display name. These sample values are illustrative.
+
+   ```json
+   {
+     "desktop": "office",
+     "vmid": 3423,
+     "guest_ip": "10.26.0.5",
+     "application": "Billing & Reports",
+     "tester_group": "Billing staff"
+   }
+   ```
+
+2. Generate the [guest profile](#plan-additional-desktops). Its callback and provider client should be absent or null in the plan. Review the VM identity, peer, isolated network, firewall, certificate, proxy routes and VM-specific power permission. Deny the guest access to the clinic relay. Do not clone a commissioned clinic disk or copy OpenEMR credentials. Add the desktop label to the controller's private `desktop-users.json` with the same primary Google address. Assign the employee to the separate application group and verify the subject.
+3. Add its machine to the [private roster](#prepare-a-private-revision) and append a row to `employees`. Use the same primary email and immutable Google ID as the clinical grant. Copy the exact desktop authority from the plan, including the port if shown. Use the same application name. This row must have no `registration`. Verify the asset appears in Directory bindings and is absent from the `clinic.json` bindings.
+
+   ```json
+   {
+     "email": "employee@example.invalid",
+     "google_id": "123456",
+     "host": "office.team.example.invalid",
+     "application": "Billing & Reports",
+     "warm": false
+   }
+   ```
+
+4. On a fresh, idle, enrolled browser VM, prepare the [base guest and certificate](../proxmox/workspace.md#bind-a-clone). Use the matching root-owned kiosk checkout. Place the individual profile at `pilot/deployment.json` and run `pilot/install-profile`. Provision the [manager address and CA](../access/README.md) **before** installing the guest assignment. Set the following literal lines in `/etc/dod-kiosk/config`. Replace the sample URL and tunnel IP with the approved guest settings. The employee cannot choose a destination URL through the bookmark.
+
+   ```ini
+   DOD_APPLICATION=Billing & Reports
+   DOD_INTERFACE=wt0
+   DOD_HOST=100.80.0.8
+   DOD_MEDIA=browser
+   DOD_EMBEDDED_PROXY=1
+   DOD_ACCESS=directory
+   DOD_HANDOFF=0
+   DOD_URL=https://reports.example.invalid/
+   ```
+
+5. With the guest's own private assignment JSON in `ASSIGNMENT`, run `python3 -B -m broker.assign install-guest "$ASSIGNMENT"` as root. The application installer runs `access/install guest` before starting the launcher. On the retained network layout with a dedicated guest path, run `pilot/install-network` to install the guest control relay without a clinic relay. Keep external routes closed until the [route checks](#check-netbird-routes-before-a-cutover) pass. This procedure still needs a complete trial with an enrolled second application VM.
+6. Verify selection and direct links, simultaneous sessions, independent logout, blocked camera and microphone capture on the second VM and the absence of clinical handoff. Google access to the workspace does not sign the employee into the second application. Configure and test its own authentication independently.
+
+To remove one grant, withdraw that application's NetBird membership. Confirm the manager has observed the change, the previous direct link and running session lose access, and the other desktop still works. A local suspension blocks **all** assignments for that identity. Check all sessions and any application-specific tokens before completing [offboarding](#remove-an-employee).
 
 ## Plan additional desktops
 
-Work on a private **copy** of the HTTPS deployment JSON. Keep the existing top-level desktop as the primary. Add the optional `additional_desktops` array. Each row has exactly five fields. Supply a new desktop DNS label, Proxmox VM number, unused address on the site subnet, dedicated OpenEMR client ID and dedicated NetBird user group. Use the values reserved for your site. This example illustrates one extra row.
+Work on a private **copy** of the HTTPS deployment JSON. Keep the existing top-level desktop as the primary. Add the optional `additional_desktops` array. Each row has exactly five fields. For another OpenEMR employee, supply a new desktop DNS label, Proxmox VM number, unused address on the site subnet, dedicated OpenEMR client ID and dedicated NetBird user group. Use the values reserved for your site. This example illustrates one extra row.
 
 ```json
 {
@@ -66,9 +109,9 @@ For multiple desktops the clinic uses the complete site profile for the manager 
 
 First [run the paired clinic checks](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated exercise creates one private API path per assignment and checks the destination from each VM. The installed single-desktop supervisor refuses a multiple-desktop profile on its shared relay. Keep the live deployment unchanged until the dedicated relays, broker, guest leases and NetBird routes have all been commissioned.
 
-The shared bookmark uses the broker. For each desktop the controller must send `/workspace` to that broker, `/open` to the assigned guest launcher and `/` to the same guest's viewer. Each desktop needs a separate NetBird group and peer. Compare each generated group, peer and DNS name with the approved inventory. Verify the VM-scoped wake grant and exact OpenEMR callback independently.
+The shared bookmark uses the broker. For each desktop the controller must send `/workspace` to that broker, `/open` to the assigned guest launcher and `/` to the same guest's viewer. Each desktop needs a separate NetBird group and peer. Compare each generated group, peer and DNS name with the approved inventory. Verify each VM-scoped wake grant and each clinical callback independently. Named applications have no clinical callback.
 
-Use the [controller assignment procedure](SETUP.md#install-the-private-netbird-reverse-proxy) for the primary, provider and blocked test user. For a multi-desktop controller, also create `private/desktop-users.json` in its private pilot directory as an owner-only regular file, mode 0600. It maps **additional** desktop labels to exact primary Google addresses. Do not include the primary desktop, credentials or secrets. The full check requires one active employee per assigned group, a distinct recovery owner, the expected blocked identity and no extra users. Verify those addresses match the manager roster. The installed reader compares the Google subject behind each group with the immutable ID bound to that desktop on the manager.
+Use the [controller assignment procedure](SETUP.md#install-the-private-netbird-reverse-proxy) for the primary, provider and blocked test user. For a multi-desktop controller, also create `private/desktop-users.json` in its private pilot directory as an owner-only regular file, mode 0600. It maps **additional** desktop labels to exact primary Google addresses. An address can repeat for named applications. Each employee has at most one clinical desktop. Do not include the primary desktop, credentials or secrets. The full check requires one active employee per assigned group, a distinct recovery owner, the expected blocked identity and no extra users. Verify those addresses match the manager roster. The installed reader compares the Google subject behind each group with the immutable ID bound to that desktop on the manager.
 
 From the kiosk checkout on the Mac, run the following with the commissioned profile still active and the [manager update](#install-or-update) in place.
 
@@ -90,8 +133,8 @@ The [manager tool](employees.py) stages an **inactive** revision. Use this only 
 | --- | --- |
 | `server` | Fixed OpenEMR HTTPS installation URL, with no trailing slash. |
 | `machines` | Array of verified Proxmox inventory objects with `node`, numeric `vmid`, `uuid`, `host`, `peer` and `proxy`. The host is the assigned desktop authority. The peer is the enrolled VM's tunnel IPv4 address. |
-| `employees` | Array of records with `email`, string `google_id`, boolean `warm` and a `registration` object. The Google ID must come from a reviewed Directory lookup. |
-| `employees[].registration` | Trusted clinic registration with `staffEmail`, OpenEMR user `uuid`, `client`, confidential `secret` and exact HTTPS `callback`. Use a dedicated provider client per assignment. |
+| `employees` | One row per assignment with `email`, string `google_id`, boolean `warm` and either a clinical `registration` object or the named application fields `host` and `application`. The Google ID must come from a reviewed Directory lookup. |
+| `employees[].registration` | Clinical desktops only. Trusted clinic registration with `staffEmail`, OpenEMR user `uuid`, `client`, confidential `secret` and exact HTTPS `callback`. Use a dedicated provider client per assignment. |
 
 Run as root from `/opt/dod-workspace`. Set `INPUT` to the private path. The selected machines must already be enrolled and running for the guest-agent checks. The command checks the node, clone name, UUID and NetBird tunnel. Include every current assignment. The tool rejects missing employees, changed machine identities, altered Google mappings and replacement clients. Use a separate migration for an image or client replacement. The retained deployment profile pins its existing VM and client. The general broker can accept multiple commissioned machines. Do not remove the deployment profile to expand the pilot.
 
@@ -104,7 +147,7 @@ Match each registration's callback to the exact desktop authority. Input order i
 ### Remove an employee
 
 1. Apply the existing [local suspension](../access/README.md#suspend-an-assigned-employee) first. Verify the broker denies access, the session and browser profile have ended, and both token types have been revoked. Remove external access through the identity administrator, NetBird policy and dedicated OpenEMR account and client.
-2. For a multi-employee revision, use the specific reviewed assignment's asset digest on standard input and the source revision name as the only argument following `retire`. The tool requires a matching local suspension marker. It builds a new version for the remaining employees and rematches their warm-up selections. It refuses to empty the roster. Closing the last desktop requires shutting down that deployment.
+2. For a multi-employee revision, use the specific reviewed assignment's asset digest on standard input and the source revision name as the only argument following `retire`. The tool requires a matching local suspension marker. It removes every grant for that account, builds a new version for the remaining employees and rematches their warm-up selections. It refuses to empty the roster. Closing the last desktop requires shutting down that deployment.
 3. Verify and drain the old deployment before any cutover. Keep the local suspension in force, remove old routes and VM power grants, and verify stale access is denied. Rebuild before reassigning a retired VM. External account changes, activating revisions and retiring VM disks remain operator steps. Retiring a revision does not revoke a live session by itself.
 
 ## Verify two employees

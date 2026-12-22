@@ -30,17 +30,23 @@ def require(ok):
 
 
 def find(email):
-    desk = directory(ASSIGNMENTS, None)[email]
-    key = asset(desk)
+    desks = directory(ASSIGNMENTS, None)
+    targets = [d for d in desks.values() if d.email == email]
+    require(targets)
+    # One marker per Google subject covers every application. Prefer the
+    # existing clinic key for compatibility with earlier suspension records.
+    key = asset(desks.get(email) or min(targets, key=lambda d: d.host))
     info = BINDINGS.lstat()
     require(
         stat.S_ISREG(info.st_mode)
         and info.st_uid == policy.OWNER
         and not info.st_mode & 0o077
     )
-    row = json.loads(BINDINGS.read_bytes())["bindings"][key]
+    bindings = json.loads(BINDINGS.read_bytes())["bindings"]
+    row = bindings[key]
     require(row["policy"] in ("google", "google+defguard"))
     uid = row["google_id"]
+    require(all(bindings[asset(d)]["google_id"] == uid for d in targets))
     return key, uid, policy.suspension(uid)
 
 

@@ -129,8 +129,9 @@ def audit(fingerprint):
         clinic["server"] == cfg.origin("clinic")
         and all(
             clinic["bindings"][asset(desk)]["client_id"]
-            == members[email].provider_client
-            for email, desk in desks.items()
+            == members[grant].provider_client
+            for grant, desk in desks.items()
+            if not members[grant].application
         )
     )
     profile = read_loaded("oauth-client-profiles.json", "oauth-client-profiles.json")
@@ -159,8 +160,24 @@ def preserve(current, machines, employees, access, clinic):
         key = asset(desk)
         machine = asdict(desk)
         email = machine.pop("email")
+        app = machine.pop("application", None)
+        machine.pop("owner", None)
         require(machine in machines)
-        (person,) = (item for item in employees if item["email"] == email)
+        if app:
+            (person,) = (item for item in employees if item.get("host") == desk.host)
+            require(
+                person["email"] == email
+                and person["application"] == app
+                and access["bindings"][key]
+                == {"policy": "google", "google_id": person["google_id"]}
+                and key not in clinic["bindings"]
+            )
+            continue
+        (person,) = (
+            item
+            for item in employees
+            if item["email"] == email and "registration" in item
+        )
         record = person["registration"]
         binding = clinic["bindings"][key]
         require(
@@ -198,10 +215,23 @@ def rehearse(fingerprint):
     machines, employees = [], []
     for desk in [*selected, *(d for d in desks.values() if d not in selected)]:
         key = asset(desk)
-        binding = clinic["bindings"][key]
         machine = asdict(desk)
         email = machine.pop("email")
+        app = machine.pop("application", None)
+        machine.pop("owner", None)
         machines.append(machine)
+        if app:
+            employees.append(
+                {
+                    "email": email,
+                    "google_id": access["bindings"][key]["google_id"],
+                    "application": app,
+                    "host": desk.host,
+                    "warm": desk in selected,
+                }
+            )
+            continue
+        binding = clinic["bindings"][key]
         employees.append(
             {
                 "email": email,
@@ -286,7 +316,11 @@ def stage(source, retiring):
         )
         members = {m.assigned("desktop"): m for m in cfg.profiles()}
         require(len(data["machines"]) == len(members))
-        clients = {m.callback(): m.provider_client for m in members.values()}
+        clients = {
+            m.callback(): m.provider_client
+            for m in members.values()
+            if not m.application
+        }
     pve = provider()
     for machine in data["machines"]:
         node, vmid = machine["node"], machine["vmid"]
@@ -298,7 +332,13 @@ def stage(source, retiring):
         require(clone_uuid(pve.api, node, vmid) == machine["uuid"])
         require(tunnel_ip(pve.api, vm_path(node, vmid)) == machine["peer"])
     for employee in data["employees"]:
-        if cfg:
+        if "application" in employee:
+            require(
+                cfg
+                and employee["host"] in members
+                and members[employee["host"]].application == employee["application"]
+            )
+        elif cfg:
             record = employee["registration"]
             require(
                 record["callback"] in clients

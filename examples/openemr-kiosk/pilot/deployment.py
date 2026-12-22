@@ -29,6 +29,17 @@ class Desktop:
     tester_group: str
 
 
+@dataclass(frozen=True)
+class Application:
+    """A separate browser VM without an OpenEMR client or callback."""
+
+    desktop: str
+    vmid: int
+    guest_ip: str
+    application: str
+    tester_group: str
+
+
 def unique(pairs):
     data = dict(pairs)
     if len(data) != len(pairs):
@@ -65,6 +76,7 @@ class Deployment:
     frontend_ip: str
     provider_client: str
     additional_desktops: tuple = ()
+    application: str = ""
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -91,7 +103,21 @@ class Deployment:
         ):
             if not re.fullmatch(LABEL, label):
                 raise ValueError("Expected DNS labels")
-        if (
+        if self.application:
+            if (
+                self.assignment != "https"
+                or self.additional_desktops
+                or self.provider_client
+                or not re.fullmatch(
+                    r"[A-Za-z0-9][A-Za-z0-9 &._-]{0,47}", self.application
+                )
+                or self.application.strip() != self.application
+                or self.application.casefold() == "openemr"
+            ):
+                raise ValueError(
+                    "Expected a named application without clinical credentials"
+                )
+        elif (
             not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,79}", self.provider_client)
             or self.provider_client == "ordinary-test"
         ):
@@ -157,16 +183,24 @@ class Deployment:
             if (
                 self.assignment != "https"
                 or len(self.additional_desktops) >= MAX_DESKTOPS
-                or not all(type(d) is Desktop for d in self.additional_desktops)
+                or not all(
+                    type(d) in (Desktop, Application) for d in self.additional_desktops
+                )
+                or any(
+                    type(d) is Application and not d.application
+                    for d in self.additional_desktops
+                )
             ):
                 raise ValueError("Expected a bounded HTTPS desktop list")
             # Each derived profile passes all the single-desktop checks too.
             members = self.profiles()
             for field in Desktop.__annotations__:
                 values = [getattr(m, field) for m in members]
+                if field == "provider_client":
+                    values = [v for v in values if v]
                 if field == "tester_group":
                     values = [v.casefold() for v in values]
-                if len(set(values)) != len(members):
+                if len(set(values)) != len(values):
                     raise ValueError("Duplicate desktop setting: " + field)
 
     def profiles(self):
@@ -177,7 +211,11 @@ class Deployment:
         return (
             base,
             *(
-                replace(base, peer_prefix=f"{self.peer_prefix}-{d.vmid}", **asdict(d))
+                replace(
+                    base,
+                    peer_prefix=f"{self.peer_prefix}-{d.vmid}",
+                    **{"provider_client": "", **asdict(d)},
+                )
                 for d in self.additional_desktops
             ),
         )
@@ -195,8 +233,8 @@ class Deployment:
         if (
             len(desks) != len(self.profiles())
             or any(
-                email != d.email or d.provider != "proxmox"
-                for email, d in desks.items()
+                grant != d.grant or d.provider != "proxmox"
+                for grant, d in desks.items()
             )
             or len({d.vmid for d in desks.values()}) != len(desks)
         ):
@@ -252,16 +290,21 @@ class Deployment:
             or desk.vmid != self.vmid
             or desk.node != self.node
             or desk.host != self.assigned("desktop")
+            or getattr(desk, "application", "") != self.application
         ):
             raise ValueError("Assignment and deployment do not match")
 
     def callback(self, loopback=False):
+        if self.application:
+            raise ValueError("Application desktops have no clinical callback")
         return self.origin("desktop", loopback) + "/workspace/callback"
 
     def settings(self):
         data = asdict(self)
         if not self.additional_desktops:
             del data["additional_desktops"]
+        if not self.application:
+            del data["application"]
         return data
 
     def fingerprint(self):
@@ -290,8 +333,8 @@ class Deployment:
                 "netbird": self.controller_origin + "/oauth2/callback",
                 "clinic": self.local_clinic + "/oauth2/default/workspace-return",
             },
-            "openemr": self.callback(),
-            "provider_client": self.provider_client,
+            "openemr": None if self.application else self.callback(),
+            "provider_client": self.provider_client or None,
             "provider_url": self.local_clinic
             if self.assignment == "loopback"
             else self.origin("clinic"),
@@ -322,14 +365,18 @@ class Deployment:
                 ],
             },
         }
+        if self.application:
+            plan["application"] = self.application
+            plan["provider_url"] = None
         if self.additional_desktops:
             members = self.profiles()
             plan["dns"].extend(m.host("desktop") for m in members[1:])
             plan["desktops"] = [
                 {
                     "authority": m.assigned("desktop"),
-                    "callback": m.callback(),
-                    "provider_client": m.provider_client,
+                    "application": m.application or "OpenEMR",
+                    "callback": None if m.application else m.callback(),
+                    "provider_client": m.provider_client or None,
                     "vmid": m.vmid,
                     "guest_ip": m.guest_ip,
                     "ssh_alias": m.desktop,
@@ -355,16 +402,20 @@ def load(path=MAC, *, owner=None):
     if not isinstance(data, dict):
         raise TypeError("Invalid deployment settings")
     additional = data.pop("additional_desktops", [])
+    data.setdefault("application", "")
     if data.keys() != Deployment.__annotations__.keys() - {"additional_desktops"}:
         raise ValueError("Missing or unknown deployment settings")
     if not isinstance(additional, list) or any(
-        not isinstance(row, dict) or row.keys() != Desktop.__annotations__.keys()
-        for row in additional
+        not isinstance(row, dict) for row in additional
     ):
-        raise ValueError("Expected desktop settings only")
-    return Deployment(
-        **data, additional_desktops=tuple(Desktop(**row) for row in additional)
-    )
+        raise ValueError("Expected a list of desktop settings")
+    rows = []
+    for row in additional:
+        cls = Application if "application" in row else Desktop
+        if row.keys() != cls.__annotations__.keys():
+            raise ValueError("Expected desktop settings only")
+        rows.append(cls(**row))
+    return Deployment(**data, additional_desktops=tuple(rows))
 
 
 def main():

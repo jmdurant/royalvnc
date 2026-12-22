@@ -96,7 +96,10 @@ def decisions(desks, bindings, google):
     if not isinstance(bindings, dict):
         raise TypeError("Invalid user bindings")
     approved = {}
-    for email, desk in desks.items():
+    accounts = {}
+    for grant, desk in desks.items():
+        if grant != desk.grant:
+            raise ValueError("Assignment key mismatch")
         key = asset(desk)
         row = bindings.get(key)
         if not isinstance(row, dict) or row.keys() != {"google_id", "policy"}:
@@ -107,9 +110,11 @@ def decisions(desks, bindings, google):
             mode in ("google", "google+defguard")
             and isinstance(uid, str)
             and re.fullmatch("[0-9]{1,40}", uid)
-            and google_permits(google(uid), uid, email)
         ):
-            approved[key] = {"mode": mode, "google_id": uid}
+            if uid not in accounts:
+                accounts[uid] = google(uid)
+            if google_permits(accounts[uid], uid, desk.email):
+                approved[key] = {"mode": mode, "google_id": uid}
     return approved
 
 

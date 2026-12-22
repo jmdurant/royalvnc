@@ -9,7 +9,11 @@ cert="$creds/server.crt"
 key="$creds/server.key"
 # The managed NetBird proxy connects to the assigned tunnel IP. Its browser
 # hostname is served by the edge, with a separate publicly trusted certificate.
-if [[ ${DOD_ACCESS:-} == directory && ${DOD_HANDOFF:-} == 1 && $DOD_INTERFACE == wt0 && ${DOD_HOST:?} == "$bind" ]]; then
+if [[ -n ${DOD_APPLICATION:-} ]]; then
+    [[ ${DOD_HANDOFF:-0} == 0 && ${DOD_ACCESS:-} == directory && $DOD_INTERFACE == wt0 &&
+       $DOD_MEDIA == browser && ${DOD_HOST:?} == "$bind" ]] || exit 1
+fi
+if [[ ${DOD_ACCESS:-} == directory && ( ${DOD_HANDOFF:-} == 1 || -n ${DOD_APPLICATION:-} ) && $DOD_INTERFACE == wt0 && ${DOD_HOST:?} == "$bind" ]]; then
     openssl verify -partial_chain -trusted "$cert" -verify_ip "$bind" "$cert"
 else
     openssl verify -partial_chain -trusted "$cert" -verify_hostname "${DOD_HOST:?}" "$cert"
@@ -88,6 +92,8 @@ if [[ $DOD_MEDIA != 0 ]]; then
     pactl set-default-sink output
     # Keep the secure-mode master credential out of argv and Chromium.
     video=false
+    capture=true
+    if [[ -n ${DOD_APPLICATION:-} ]]; then capture=false; fi
     auth=(--enable-basic-auth=true --basic-auth-user=kiosk
           --basic-auth-password-file="$creds/media.password")
     if [[ $DOD_MEDIA == browser ]]; then
@@ -99,18 +105,18 @@ if [[ $DOD_MEDIA != 0 ]]; then
     SELKIES_MASTER_TOKEN="${master:-}" selkies "${auth[@]}" \
         --addr="$bind" --https-port=8443 --https-cert="$cert" --https-key="$key" \
         --mode=websockets --enable-dual-mode=false --video-on-start="$video" \
-        --audio-enabled=true --audio-on-start=true --microphone-enabled=true \
-        --webcam-enabled=true --webcam-device=false \
+        --audio-enabled=true --audio-on-start=true --microphone-enabled="$capture" \
+        --webcam-enabled="$capture" --webcam-device=false \
         --microphone-on-start=demand --webcam-on-start=demand \
         --enable-clipboard=false --enable-binary-clipboard=false \
         --command-enabled=false --file-transfers=none --file-dialogs=false \
         --printing-enabled=false --gamepad-enabled=false --enable-resize=false \
         --enable-sharing=false --enable-collab=false --enable-shared=false \
         --desktop=false --session-switch=false --ui-sidebar-show-apps=false &
-    if [[ $DOD_MEDIA == browser && ${DOD_WATCH_CAPTURE:-0} == 1 ]]; then
+    if [[ $capture == true && $DOD_MEDIA == browser && ${DOD_WATCH_CAPTURE:-0} == 1 ]]; then
         python3 -B /usr/local/lib/dod-kiosk/capture.py &
     fi
-    export LD_PRELOAD="$interposer"
+    if [[ $capture == true ]]; then export LD_PRELOAD="$interposer"; fi
 fi
 
 # The assigned ARM test desktop uses Xvfb with no graphics device. Avoid

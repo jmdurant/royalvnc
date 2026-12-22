@@ -140,6 +140,60 @@ class RosterTests(unittest.TestCase):
             self.build()
         self.assertEqual([p.name for p in self.root.iterdir()], ["suspended"])
 
+    def test_application_roster_has_one_clinical_registration_per_account(self):
+        first = self.employee[0]
+        app = {
+            **self.machines[0],
+            "vmid": 1401,
+            "host": "reports.example.invalid",
+            "peer": "100.80.9.77",
+            "uuid": str(uuid4()),
+        }
+        self.machines.append(app)
+        person = {
+            "email": first["email"],
+            "google_id": first["google_id"],
+            "application": "Reporting",
+            "host": app["host"],
+            "warm": True,
+        }
+        self.employee.append(person)
+        for bad in (
+            {"registration": first["registration"]},
+            {"google_id": "2"},
+            {"application": "openemr"},
+            {"application": "<script>"},
+            {"host": "other.example.invalid"},
+        ):
+            with patch.dict(person, bad), self.assertRaises(ValueError):
+                self.build()
+        current = self.build()
+        desks = directory(current / "assignments", self.kw["entry"])
+        self.assertEqual(len(desks), 3)
+        target = desks[first["email"], app["host"]]
+        clinic = roster.private(current / "clinic.json")
+        access = roster.private(current / "access.json")
+        self.assertNotIn(asset(target), clinic["bindings"])
+        self.assertEqual(len(clinic["bindings"]), 2)
+        employees.preserve(desks, self.machines, self.employee, access, clinic)
+        with (
+            patch.dict(person, {"application": "Different"}),
+            self.assertRaises(ValueError),
+        ):
+            employees.preserve(desks, self.machines, self.employee, access, clinic)
+        warm = prewarm.select(
+            desks, (current / "prewarm.list").read_text().splitlines()
+        )
+        self.assertIn(target, warm)
+        roster.save(
+            policy.suspension(first["google_id"]),
+            {"asset": asset(desks[first["email"]])},
+        )
+        moved = roster.retire(current, key=asset(target), **self.kw)
+        remaining = directory(moved / "assignments", None)
+        self.assertEqual(list(remaining), [self.employee[1]["email"]])
+        self.assertEqual(len(roster.private(moved / "access.json")["bindings"]), 1)
+
     def test_reject_collisions_and_wrong_destinations(self):
         first, second = self.employee
         a, b = first["registration"], second["registration"]

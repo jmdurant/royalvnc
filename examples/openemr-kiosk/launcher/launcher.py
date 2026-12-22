@@ -8,6 +8,7 @@ import socket
 import stat
 import subprocess
 import time
+from html import escape
 from pathlib import Path
 
 import idle
@@ -31,6 +32,7 @@ PAGE = Path(__file__).with_name("launch.html").read_bytes()
 HOST = os.environ["DOD_LAUNCH_HOST"]
 ASSIGNEE = os.environ["DOD_ASSIGNEE"]
 PROXY = str(ipaddress.IPv4Address(os.environ["DOD_PROXY_IP"]))
+APPLICATION = os.environ.get("DOD_APPLICATION", "")
 
 
 def launcher_host(host):
@@ -38,6 +40,8 @@ def launcher_host(host):
     try:
         profile.lstat()
     except FileNotFoundError:
+        if APPLICATION:
+            return False
         label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
         return len(host) <= 253 and re.fullmatch(rf"{label}(?:\.{label})*\.[a-z]{{2,63}}", host)
     if __package__:
@@ -46,7 +50,9 @@ def launcher_host(host):
         from deployment import load
 
     cfg = load(profile, owner=0)
-    return host == cfg.assigned("desktop") and socket.gethostname() == cfg.guest
+    return (host == cfg.assigned("desktop") and socket.gethostname() == cfg.guest
+            and getattr(cfg, "application", "") == APPLICATION
+            and not getattr(cfg, "additional_desktops", ()))
 
 
 if not launcher_host(HOST) or not re.fullmatch(r"[^,\s@]+@[^,\s@]+", ASSIGNEE):
@@ -63,6 +69,8 @@ def access_policy():
         raise ValueError("Unknown desktop access policy")
     from access_check import configured
 
+    if APPLICATION:
+        return configured(os.environ["CREDENTIALS_DIRECTORY"], application=True)
     return configured(
         os.environ["CREDENTIALS_DIRECTORY"],
         provider_url=os.environ["DOD_URL"] if HANDOFF else None,
@@ -72,7 +80,15 @@ def access_policy():
 HANDOFF = os.environ.get("DOD_HANDOFF") == "1"
 EMBEDDED = os.environ.get("DOD_EMBEDDED_PROXY") == "1"
 ACCESS = access_policy()
-if EMBEDDED and not HANDOFF:
+if APPLICATION:
+    if HANDOFF or not EMBEDDED or ACCESS is None or os.environ.get("DOD_MEDIA") != "browser":
+        raise ValueError("Expected a dedicated managed application desktop")
+    name = escape(APPLICATION).encode()
+    if b"dataset.application" not in PAGE:
+        raise ValueError("Expected the application launcher")
+    PAGE = PAGE.replace(b'<html lang="en">', b'<html lang="en" data-application="' + name + b'">')
+    PAGE = PAGE.replace(b"OpenEMR workspace", name + b" workspace").replace(b"OpenEMR lab", name)
+elif EMBEDDED and not HANDOFF:
     raise ValueError("Managed NetBird proxy requires desktop handoff")
 if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"):
     raise ValueError("Desktop sign-in requires directory access and a local provider build")
@@ -176,7 +192,7 @@ def launch():
             systemctl("stop")
             session = None
         # A NetBird header alone cannot reopen an authenticated clinical session.
-        if HANDOFF and session:
+        if (HANDOFF or APPLICATION) and session:
             raise Occupied()
         resumed = bool(session)
         if not session:
@@ -221,7 +237,7 @@ def application(env, start_response):
             *extra, ("Content-Type", mime + "; charset=utf-8"), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
             ("X-Content-Type-Options", "nosniff"),
-            ("Permissions-Policy", "camera=(self), microphone=(self)"),
+            ("Permissions-Policy", "camera=(), microphone=()" if APPLICATION else "camera=(self), microphone=(self)"),
             ("Content-Security-Policy", ("default-src 'none'; frame-ancestors 'none'; "
              "base-uri 'none'; connect-src 'self'; frame-src 'self'; "
              "script-src 'unsafe-inline'; style-src 'unsafe-inline'")),
@@ -250,12 +266,13 @@ def application(env, start_response):
                 raise Maintenance()
             if (STATE / "powering-off").exists():
                 return reply("503 Service Unavailable")
-            if HANDOFF:
+            if HANDOFF or APPLICATION:
                 with launch_lock():
                     session, left = active_session()
                     if session and left and controller(session):
                         raise Occupied()
-                    return reply("204 No Content", extra=[("X-DOD-Signin", "1")])
+                    if HANDOFF:
+                        return reply("204 No Content", extra=[("X-DOD-Signin", "1")])
             return reply("204 No Content")
         if path == "/begin":
             return reply("200 OK", launch(), "application/json")

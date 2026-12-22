@@ -1,5 +1,6 @@
 """Proxmox identity, task tracking and guest-agent readiness."""
 
+import hashlib
 import os
 import re
 import socket
@@ -71,6 +72,35 @@ class ProxmoxDesktop(Assignment):
             or Path("/sys/class/dmi/id/product_uuid").read_text().strip().lower() != self.uuid
         ):
             raise ValueError("Run on the matching assigned clone")
+
+
+@dataclass(frozen=True)
+class ApplicationDesktop(ProxmoxDesktop):
+    """An explicitly named application. Its type is part of the asset digest."""
+
+    application: str
+    owner: str
+
+    @staticmethod
+    def binding(host, uid):
+        if not isinstance(uid, str) or not re.fullmatch("[0-9]{1,40}", uid):
+            raise ValueError("Expected the Google subject for this application")
+        return hashlib.sha256(f"{host}:{uid}".encode()).hexdigest()
+
+    def matches(self, uid):
+        return bool(uid) and self.owner == self.binding(self.host, uid)
+
+    def __post_init__(self):
+        super().__post_init__()
+        if (
+            not isinstance(self.owner, str)
+            or not re.fullmatch("[a-f0-9]{64}", self.owner)
+            or not isinstance(self.application,str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 &._-]{0,47}", self.application)
+            or self.application.strip()!=self.application
+            or self.application.casefold()=="openemr"
+        ):
+            raise ValueError("Expected a distinct application name")
 
 
 def bind(args):

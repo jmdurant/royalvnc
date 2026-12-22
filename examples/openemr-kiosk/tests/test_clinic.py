@@ -198,6 +198,21 @@ class ClinicTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             clinic_routes.ClinicLinks(site, root, rows)
 
+    def test_application_does_not_get_a_clinic_socket(self):
+        site, root, rows = self.link_inputs()
+        other=site.additional_desktops[0]
+        office=deployment.Application(other.desktop,other.vmid,other.guest_ip,"Billing",other.tester_group)
+        site=replace(site,additional_desktops=(office,))
+        rows[0][0].site=site
+        links=clinic_routes.ClinicLinks(site,root,rows[:1])
+        self.assertEqual(set(links.machines),{site.vmid})
+        self.assertEqual(len(links.listeners),1)
+        self.assertEqual(clinic_routes.render(site.authority("clinic"),links.plan).count("bind unix//run/ingress/"),3)
+        with self.assertRaises(ValueError):
+            links.manager_forwards("/run/private",[site.vmid,office.vmid])
+        with self.assertRaises(ValueError):
+            clinic_routes.ClinicLinks(site,root,rows)
+
     def test_clinic_routes_use_verified_assignment_sockets(self):
         desks = self.routed_desks()
         routes = clinic_routes.routes(desks)

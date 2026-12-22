@@ -513,9 +513,9 @@ def check_assignment(*, pending_tester=False):
     allowed = os.environ.get("DOD_PILOT_PROVIDER", "")
     denied = os.environ.get("DOD_PILOT_PENDING", "")
     tester = os.environ.get("DOD_PILOT_TESTER")
-    expected = [(allowed, cfg.provider_group), (denied, None)]
+    expected = [(allowed, [cfg.provider_group]), (denied, [])]
     if tester is not None or pending_tester:
-        expected.append((tester or "", None if pending_tester else cfg.tester_group))
+        expected.append((tester or "", [] if pending_tester else [cfg.tester_group]))
     members = cfg.profiles()[1:]
     if members:
         if pending_tester or not tester:
@@ -523,7 +523,21 @@ def check_assignment(*, pending_tester=False):
         staff = check_private(PRIVATE / "desktop-users.json")
         if not isinstance(staff, dict) or staff.keys() != {m.desktop for m in members}:
             raise ValueError("Expected one private identity per additional desktop")
-        expected.extend((staff[m.desktop], m.tester_group) for m in members)
+        clinical = {tester}
+        for m in members:
+            email = staff[m.desktop]
+            if not isinstance(email, str) or email in (allowed, denied, OWNER):
+                raise ValueError("Invalid desktop account")
+            if not m.application:
+                if email in clinical:
+                    raise ValueError("Duplicate clinical account")
+                clinical.add(email)
+            for existing, groups in expected:
+                if email == existing:
+                    groups.append(m.tester_group)
+                    break
+            else:
+                expected.append((email, [m.tester_group]))
     addresses = [email for email, _ in expected]
     if (
         not all(
@@ -551,9 +565,11 @@ def check_assignment(*, pending_tester=False):
             or len({u["id"] for u in users}) != len(users)
         ):
             raise ValueError("Unexpected pilot roster or recovery owner")
-    for email, desk in expected:
-        waiting = desk is None
-        required = [] if waiting else [groups["DOD users"], groups[desk]]
+    for email, grants in expected:
+        waiting = not grants
+        required = (
+            [] if waiting else [groups["DOD users"], *(groups[name] for name in grants)]
+        )
         matches = [
             u for u in users if u.get("email", "").casefold() == email.casefold()
         ]

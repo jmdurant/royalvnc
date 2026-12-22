@@ -27,6 +27,9 @@ FILES = (
     "broker/workspace.py",
     "broker/handoff.py",
     "broker/assignment.py",
+    "broker/catalog.py",
+    "proxmox/desktop.py",
+    "launcher/launch.html",
     "pilot/reader.conf",
     "pilot/install-reader",
 )

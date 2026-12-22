@@ -59,6 +59,12 @@ iframe { border:0; width:100%; flex:1; background:#102f3e }
 const get = selector => document.querySelector(selector);
 let session, timer, deadline, leaseDeadline, token, lastRelease, signInStarted, opening, ping = 0;
 const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
+const application = document.documentElement.dataset.application;
+if (application) {
+    get('#progress').children[2].hidden = true;
+    get('#media').hidden = true;
+    get('#begin').textContent = 'Open ' + application;
+}
 const request = async (action, prefix='/open', signal) => {
     let response;
     try {
@@ -127,7 +133,7 @@ function reset(message, title, action = 'Open desktop') {
     get('#login').hidden = true;
     get('main').hidden = false;
     get('#brand').hidden = get('#privacy').hidden = !title;
-    get('h1').textContent = title || 'OpenEMR workspace';
+    get('h1').textContent = title || document.title;
     get('#notice').textContent = message;
     get('#begin').hidden = false;
     get('#begin').textContent = action;
@@ -161,7 +167,7 @@ function display(media) {
     // discarded together. A screen-only viewer cannot request either input.
     get('iframe')?.remove();
     const view = document.createElement('iframe');
-    view.title = 'Remote OpenEMR desktop';
+    view.title = 'Remote ' + (application || 'OpenEMR') + ' desktop';
     view.dataset.media = String(media);
     view.allow = media
         ? "camera 'self'; microphone 'self'; autoplay 'self'; fullscreen 'self'"
@@ -275,6 +281,7 @@ async function openDesktop(returning) {
     try {
         // A stale or copied callback must not wake the VM. Recheck before
         // opening because the original approval can expire during wake.
+        if (application && returning) return reset('Reopen your workspace bookmark.');
         if (returning) {
             get('#notice').textContent = 'Confirming your OpenEMR sign-in…';
             const initial = await request('approved', '/workspace', limit(10000));
@@ -283,6 +290,7 @@ async function openDesktop(returning) {
         }
         const handoff = workspace && await prepare(limit(180000));
         if (attempt.signal.aborted) return;
+        if (application && handoff) throw Error();
         if (returning && !handoff) return approvalExpired();
         if (handoff) {
             stage(2, 'Checking your Google Workspace sign-in with OpenEMR…');
@@ -300,12 +308,13 @@ async function openDesktop(returning) {
                 return;
             }
         }
-        stage(3, 'Opening the OpenEMR desktop…');
+        stage(3, 'Opening the ' + (application || 'OpenEMR') + ' desktop…');
         const response = await request('begin', '/open', limit(45000));
         if (!response.ok) throw Error();
         const grant = await response.json();
         if (attempt.signal.aborted) return;
         session = grant.session;
+        if (application && (grant.handoff || grant.resumed)) throw Error();
         if (grant.handoff && !grant.resumed) {
             if (!workspace || (await request('bind', '/workspace', limit(10000))).status !== 204) throw Error();
             if (attempt.signal.aborted) return;
@@ -320,7 +329,7 @@ async function openDesktop(returning) {
         get('main').hidden = true;
         get('nav').hidden = false;
         loginStatus(grant.handoff ? 'waiting' : null);
-        display(!grant.resumed);
+        display(!application && !grant.resumed);
     } catch (error) {
         if (attempt.signal.aborted) return;
         stopOpening();
@@ -364,7 +373,7 @@ async function closeDesktop(signInFailed) {
         }
         if (response.status === 410) return ended();
         if (response.status !== 204) throw Error();
-        reset('Thanks for using OpenEMR. You can close this tab.', 'Your desktop is closed');
+        reset('Thanks for using ' + (application || 'OpenEMR') + '. You can close this tab.', 'Your desktop is closed');
     } catch {
         if (session === previous) reset((signInFailed ? 'OpenEMR sign-in didn’t finish. ' : '') +
             'We couldn’t confirm that the desktop closed. Wait 30 seconds, then check your workspace again.',

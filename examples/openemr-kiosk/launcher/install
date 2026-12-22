@@ -23,5 +23,10 @@ install -m 644 dod-launch.service dod-idle.service dod-idle.timer /etc/systemd/s
 install -d -m 755 /etc/systemd/system/dod-kiosk.service.d
 install -m 644 managed.conf /etc/systemd/system/dod-kiosk.service.d/
 install -m 644 dod-launch.rules /etc/polkit-1/rules.d/50-dod-launch.rules
-systemctl daemon-reload
-systemctl restart dod-launch.service
+if grep -q '^DOD_APPLICATION=.' /etc/dod-kiosk/config; then
+    # Install the manager credentials before the first launcher start.
+    ../access/install guest
+else
+    systemctl daemon-reload
+    systemctl restart dod-launch.service
+fi

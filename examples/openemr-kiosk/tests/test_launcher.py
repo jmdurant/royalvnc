@@ -160,6 +160,19 @@ class LauncherTests(unittest.TestCase):
             [args for args, _ in self.control.call_args_list], [("stop",), ("start",)]
         )
 
+    def test_application_cannot_resume_a_live_session_or_claim_a_clinical_grant(self):
+        with patch.object(self.app,"APPLICATION","Reporting"):
+            with self.assertRaises(self.app.Occupied):
+                self.app.launch()
+            response=request(self.app.application,LOCAL,"/ready")
+            self.assertEqual(response[0],423)
+            self.assertIn("camera=()",response[1]["Permissions-Policy"])
+            self.session.return_value=(None,0)
+            response=request(self.app.application,LOCAL,"/ready")
+            self.assertEqual(response[0],204)
+            self.assertNotIn("X-DOD-Signin",response[1])
+            self.assertEqual(self.handoff()[0],403)
+
     def handoff(self, **changes):
         body = b'{"server":"https://clinic.invalid","client_id":"web"}'
         env = {"REMOTE_ADDR": "127.0.0.1", "HTTP_HOST": "127.0.0.1:8766",

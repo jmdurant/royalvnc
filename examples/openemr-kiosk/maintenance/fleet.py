@@ -240,7 +240,8 @@ def eligible(desk, release, expected):
 def validate(old, new, desks):
     require(
         (old.provider, old.host, old.email, old.proxy)
-        == (new.provider, new.host, new.email, new.proxy),
+        == (new.provider, new.host, new.email, new.proxy)
+        and getattr(old, "application", "") == getattr(new, "application", ""),
         "Assignment scope changed",
     )
     if old.provider == "ec2":
@@ -416,7 +417,7 @@ def advance(action, reviewed=None):
             group=current.stat().st_gid,
         )
     desks = directory(current.parent, None)
-    require(desks.get(new.email) == new, "Unexpected replacement")
+    require(desks.get(new.grant) == new, "Unexpected replacement")
     reload_broker(desks)
     require(remote(new, "release", ticket) == "available", "Replacement still blocked")
     other.unlink(missing_ok=True)

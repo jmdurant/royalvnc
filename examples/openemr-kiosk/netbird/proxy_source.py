@@ -216,6 +216,12 @@ def logins(db, settings):
         (group, desktop, domain),
     ).fetchall()
     assigned, other = [], []
+    permitted = {common, desk}
+    for name in settings[7::3]:
+        ((group_id,),) = db.execute(
+            "SELECT id FROM groups WHERE account_id=? AND name=?", (account, name)
+        ).fetchall()
+        permitted.add(group_id)
     for role, blocked, pending, groups, timestamp in db.execute(
         """SELECT role,blocked,pending_approval,auto_groups,
         CASE WHEN last_login IS NULL OR last_login LIKE '0001-%' THEN 0
@@ -228,7 +234,9 @@ def logins(db, settings):
             raise ValueError("Unknown login record")
         if desk in memberships:
             if (role, blocked, pending) != ("user", 0, 0) or (
-                len(memberships) != 2 or common not in memberships
+                len(set(memberships)) != len(memberships)
+                or not set(memberships) <= permitted
+                or common not in memberships
             ):
                 raise ValueError("Unexpected desktop membership")
             assigned.append(timestamp)

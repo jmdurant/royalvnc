@@ -104,13 +104,24 @@ TMP
         [[ -s /root/nb/guests.json && -s /etc/dod-kiosk/asset ]]
         ! systemctl is-active --quiet dod-kiosk.service || exit 1
         grep -qx 'DOD_ACCESS=directory' /etc/dod-kiosk/config
-        grep -qx 'DOD_HANDOFF=1' /etc/dod-kiosk/config
+        application=$(python3 -B -c 'import deployment,pathlib; print(deployment.load(pathlib.Path("deployment.json"),owner=0).application)')
+        if [[ -n "$application" ]]; then
+            grep -Fxq "DOD_APPLICATION=$application" /etc/dod-kiosk/config
+            grep -qx 'DOD_HANDOFF=0' /etc/dod-kiosk/config
+            grep -qx 'DOD_EMBEDDED_PROXY=1' /etc/dod-kiosk/config
+            # Never repurpose an enrolled clinic image as another application.
+            [[ ! -e "$units/dod-guest-clinic.service" && ! -L "$units/dod-guest-clinic.service" ]]
+            [[ ! -e /srv/dod-web ]] || [[ -z $(find /srv/dod-web -name .dod-handoff -print -quit) ]]
+        else
+            grep -qx 'DOD_HANDOFF=1' /etc/dod-kiosk/config
+        fi
         expected=$(python3 -B deployment.py plan deployment.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["assignment"])')
         grep -Fxq "DOD_LAUNCH_HOST=$expected" /etc/dod-kiosk/launcher
         ./install-profile
-        install -m644 ../launcher/launcher.py /usr/local/lib/dod-kiosk/launcher.py
         relay dod-guest-control "$control" '' ''
-        relay dod-guest-clinic "/usr/bin/socat TCP4-LISTEN:$clinic,bind=127.0.0.1,reuseaddr,fork TCP4:$gateway:$clinic" '' ''
+        if [[ -z "$application" ]]; then
+            relay dod-guest-clinic "/usr/bin/socat TCP4-LISTEN:$clinic,bind=127.0.0.1,reuseaddr,fork TCP4:$gateway:$clinic" '' ''
+        fi
         peer guests dod-guest-control.service ''
         install -d -m755 "$units/dod-launch.service.d"
         printf '[Unit]\nAfter=dod-peer@guests.service\nWants=dod-peer@guests.service\nStartLimitIntervalSec=0\n' >"$units/dod-launch.service.d/network.conf"

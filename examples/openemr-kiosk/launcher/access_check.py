@@ -33,7 +33,7 @@ def provider_identity(url, root=Path("/srv/dod-web")):
 
 
 class AccessCheck:
-    def __init__(self, manager, key, ca, provider=None):
+    def __init__(self, manager, key, ca, provider=None, *, application=False):
         address = ipaddress.IPv4Address(manager)
         if address not in ipaddress.IPv4Network("100.64.0.0/10"):
             raise ValueError("Expected the management peer's VPN address")
@@ -42,10 +42,13 @@ class AccessCheck:
         self.manager = str(address)
         self.key = key
         self.provider = provider
+        if application and provider:
+            raise ValueError("Application desktop cannot use the clinic")
+        self.application = application
         self.context = ssl.create_default_context(cafile=str(ca))
 
     def claim(self, session, server, client_id):
-        if self.provider and self.provider != (server, client_id):
+        if self.application or (self.provider and self.provider != (server, client_id)):
             return 403, b""
         connection = http.client.HTTPSConnection(
             self.manager, 8445, context=self.context, timeout=7
@@ -71,8 +74,10 @@ class AccessCheck:
 
     def check(self, source=None):
         headers = {"X-DOD-Asset": self.key}
+        if self.application:
+            headers["X-DOD-Application"] = "1"
         if source is not None:
-            if not self.provider:
+            if not self.provider and not self.application:
                 return False
             try:
                 address = ipaddress.IPv4Address(source)
@@ -91,6 +96,8 @@ class AccessCheck:
             response = connection.getresponse()
             if response.status != 204:
                 return False
+            if self.application and response.getheader("X-DOD-Application") != "1":
+                return False
             if source is not None:
                 return response.getheader("X-DOD-Proxy-Checked") == "1"
             # An older broker might ignore these headers. Require confirmation.
@@ -101,11 +108,12 @@ class AccessCheck:
             connection.close()
 
 
-def configured(credentials, *, provider_url=None):
+def configured(credentials, *, provider_url=None, application=False):
     folder = Path(credentials)
     return AccessCheck(
         (folder / "manager").read_text().strip(),
         (folder / "asset").read_text().strip(),
         folder / "manager-ca.pem",
         provider_identity(provider_url) if provider_url is not None else None,
+        application=application,
     )

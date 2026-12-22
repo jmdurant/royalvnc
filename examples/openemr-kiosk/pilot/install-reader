@@ -38,7 +38,9 @@ if (desk["vmid"], desk["node"], desk["host"]) != (cfg.vmid, cfg.node, cfg.assign
 PYTHON
         install -m640 -g dod-workspace checked.json "$profile"
         install -m644 pilot/{manager,deployment}.py "$dest/pilot/"
-        install -m644 broker/{assignment,workspace,handoff}.py "$dest/broker/"
+        install -m644 proxmox/desktop.py "$dest/proxmox/"
+        install -m644 broker/{assignment,workspace,catalog,handoff}.py "$dest/broker/"
+        install -m644 launcher/launch.html "$dest/launcher/"
         install -d -m750 -o root -g dod-workspace /etc/dod-workspace/suspensions
         install -m644 access/{refresh,policy,suspension,pilot_login,renewable}.py "$dest/access/"
         (cd "$dest" && python3 -B -m pilot.manager check >/dev/null)

@@ -51,6 +51,55 @@ def install_identity(config, desk):
             out.write(key + "\n")
 
 
+def check_application(desk, settings, config, *, root=Path("/")):
+    """Reject an unpinned or clinical guest before writing the new identity."""
+    from broker.assignment import GUEST_PROFILE
+    from endpoint import validate_url
+    from pilot import deployment
+
+    deployment.load(root / GUEST_PROFILE.relative_to("/"), owner=0).require_desk(desk)
+    expected = {
+        "DOD_APPLICATION": desk.application,
+        "DOD_HOST": desk.peer,
+        "DOD_ACCESS": "directory",
+        "DOD_HANDOFF": "0",
+        "DOD_EMBEDDED_PROXY": "1",
+        "DOD_MEDIA": "browser",
+        "DOD_INTERFACE": "wt0",
+    }
+    values = {}
+    for line in settings:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, equals, value = line.partition("=")
+        if not equals or key.strip() != key or key in values or line.endswith("\\"):
+            raise ValueError("Expected one literal setting per line")
+        values[key] = value
+    if any(values.get(k) != v for k, v in expected.items()) or not values.get(
+        "DOD_URL"
+    ):
+        raise ValueError("Expected a dedicated managed application desktop")
+    validate_url(values["DOD_URL"])
+    relay = root / "etc/systemd/system/dod-guest-clinic.service"
+    if (
+        relay.exists()
+        or relay.is_symlink()
+        or any((root / "srv/dod-web").rglob(".dod-handoff"))
+    ):
+        raise ValueError("Refusing to repurpose a clinic guest")
+    for name in ("manager", "manager-ca.pem"):
+        path = config / name
+        info = path.lstat()
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+            or not info.st_size
+        ):
+            raise ValueError("Expected private manager settings for the guest")
+
+
 def install_guest(args):
     desk = read(args.file)
     config = Path("/etc/dod-kiosk")
@@ -65,6 +114,10 @@ def install_guest(args):
     ):
         raise ValueError("End the current desktop session before installation")
     settings = (config / "config").read_text().splitlines()
+    if isinstance(desk, proxmox.ApplicationDesktop):
+        check_application(desk, settings, config)
+    elif any(line.startswith("DOD_APPLICATION=") for line in settings):
+        raise ValueError("Named application requires its own assignment")
     if "DOD_INTERFACE=wt0" not in settings or "DOD_MEDIA=browser" not in settings:
         raise ValueError("Configure browser mode on wt0 first")
     links = json.loads(

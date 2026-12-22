@@ -81,24 +81,33 @@ def matched_assets(cfg, desks, report, *, audit=False):
         raise ValueError("Incomplete controller identity check")
     access, clinic = identity_records()
     keys = {asset(d) for d in desks.values()}
+    clinical = {asset(d) for d in desks.values() if not getattr(d, "application", "")}
     if (
         clinic["server"] != cfg.origin("clinic")
         or keys != access["bindings"].keys()
-        or keys != clinic["bindings"].keys()
+        or clinical != clinic["bindings"].keys()
     ):
         raise ValueError("Unexpected manager assignments")
     matched = set()
-    for email, desk in desks.items():
-        member = members[email]
+    accounts = {}
+    for grant, desk in desks.items():
+        member = members[grant]
         key = asset(desk)
         peer = member.peer_prefix + "-guests"
-        row = clinic["bindings"][key]
-        uid = row["google_id"]
+        uid = access["bindings"][key]["google_id"]
         if (
             not isinstance(uid, str)
             or not re.fullmatch("[0-9]{1,40}", uid)
             or access["bindings"][key] != {"policy": "google", "google_id": uid}
-            or row["client_id"] != member.provider_client
+            or accounts.setdefault(desk.email, uid) != uid
+            or (member.application and not desk.matches(uid))
+            or (
+                key in clinical
+                and (
+                    clinic["bindings"][key]["google_id"] != uid
+                    or clinic["bindings"][key]["client_id"] != member.provider_client
+                )
+            )
         ):
             raise ValueError("Clinic and Directory bindings differ")
         expected = hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
@@ -295,7 +304,7 @@ def clinician(cfg, request):
     # Only select within the administrator's directory. The installed
     # deployment must independently pin this exact host, node and VM.
     desk = directory(CONFIG / "assignments", None).get(request["email"])
-    if not desk:
+    if not desk or getattr(desk, "application", ""):
         raise ValueError("Clinic unavailable")
     site = cfg
     cfg = site.for_desk(desk)

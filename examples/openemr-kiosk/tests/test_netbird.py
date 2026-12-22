@@ -218,6 +218,20 @@ class PilotTests(unittest.TestCase):
             staff.write_text(bad)
             with self.assertRaises(ValueError):
                 retained_proxy.selected(cfg)
+        # Only a dedicated application can reuse the primary user's membership.
+        app = deployment.Application(
+            extra.desktop, extra.vmid, extra.guest_ip, "Reports", extra.tester_group
+        )
+        mixed = replace(cfg, additional_desktops=(app,))
+        pilot.profile.return_value = mixed
+        users.pop()
+        with self.assertRaises(ValueError):
+            retained_proxy.selected(mixed)
+        users[-1]["auto_groups"].append("desk2")
+        self.assertEqual(len(retained_proxy.selected(mixed)), 3)
+        users[-1]["auto_groups"].append(self.groups["DOD broker"])
+        with self.assertRaises(ValueError):
+            retained_proxy.selected(mixed)
         self.assertNotIn("@example.invalid", self.output.getvalue())
         self.assertFalse(self.writes)
 

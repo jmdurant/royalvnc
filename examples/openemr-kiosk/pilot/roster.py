@@ -19,7 +19,7 @@ from broker.handoff import Handoff
 from maintenance.identity import asset
 from pilot.deployment import unique
 from proxmox import prewarm
-from proxmox.desktop import ProxmoxDesktop
+from proxmox.desktop import ApplicationDesktop, ProxmoxDesktop
 
 SCOPES = ["openid", "api:oemr", "api:port", "api:fhir", "user/Patient.read"]
 
@@ -58,19 +58,35 @@ def validate(desks, access, clinic, profile, entry, proxy):
         handoff.scopes == SCOPES
         and profile["provider"]["scopes"].count("offline_access") <= 1
     )
-    require(set(rows) == set(handoff.bindings) == {asset(d) for d in desks.values()})
+    clinical = {
+        asset(d) for d in desks.values() if not isinstance(d, ApplicationDesktop)
+    }
+    require(set(rows) == {asset(d) for d in desks.values()})
+    require(clinical == set(handoff.bindings))
     require(
         not {d.peer for d in desks.values()}
         & {proxy, *(d.proxy for d in desks.values())}
     )
-    require(len({row["secret"] for row in handoff.bindings.values()}) == len(desks))
-    for email, desk in desks.items():
+    require(len({row["secret"] for row in handoff.bindings.values()}) == len(clinical))
+    identities, emails = {}, {}
+    for grant, desk in desks.items():
         key = asset(desk)
-        binding = handoff.bindings[key]
+        uid = rows[key]["google_id"]
         require(
-            desk.provider == "proxmox" and email == desk.email and desk.host != entry
+            desk.provider == "proxmox"
+            and grant == desk.grant
+            and desk.host != entry
+            and isinstance(uid, str)
+            and re.fullmatch("[0-9]{1,40}", uid)
+            and identities.setdefault(desk.email, uid) == uid
+            and emails.setdefault(uid, desk.email) == desk.email
+            and rows[key] == {"policy": "google", "google_id": uid}
         )
-        require(rows[key] == {"policy": "google", "google_id": binding["google_id"]})
+        if key not in clinical:
+            require(desk.matches(uid))
+            continue
+        binding = handoff.bindings[key]
+        require(uid == binding["google_id"])
         require(
             UUID(binding["uuid"]).int
             and isinstance(binding["secret"], str)
@@ -94,24 +110,46 @@ def stage(root, *, entry, proxy, server, machines, employees, profile, lookup):
     """Create a new, unpublished version. Never edit a deployed assignment."""
     check_file(root, folder=True)
     require(len(machines) == len(employees) > 0)
-    by_callback = {}
+    by_host = {}
     for machine in machines:
         require(machine.keys() == {"host", "peer", "proxy", "node", "vmid", "uuid"})
-        callback = "https://" + machine["host"] + "/workspace/callback"
-        require(callback not in by_callback)
-        by_callback[callback] = machine
+        host = machine["host"]
+        require(host not in by_host)
+        by_host[host] = machine
     access = {"bindings": {}}
     clinic = {"server": server, "bindings": {}}
     selected = []
     desks = []
     for record in employees:
+        if "application" in record:
+            require(
+                record.keys() == {"email", "google_id", "application", "host", "warm"}
+            )
+            require(type(record["warm"]) is bool)
+            host = record["host"]
+            require(host in by_host)
+            desk = ApplicationDesktop(
+                email=record["email"],
+                application=record["application"],
+                owner=ApplicationDesktop.binding(host, record["google_id"]),
+                **by_host.pop(host),
+            )
+            access["bindings"][asset(desk)] = {
+                "google_id": record["google_id"],
+                "policy": "google",
+            }
+            if record["warm"]:
+                selected.append(desk)
+            desks.append(desk)
+            continue
         require(record.keys() == {"email", "google_id", "registration", "warm"})
         registration = record["registration"]
         require(registration["staffEmail"] == record["email"])
         require(type(record["warm"]) is bool)
         callback = registration["callback"]
-        require(callback in by_callback)
-        desk = ProxmoxDesktop(email=record["email"], **by_callback.pop(callback))
+        host = callback.removeprefix("https://").removesuffix("/workspace/callback")
+        require(host in by_host)
+        desk = ProxmoxDesktop(email=record["email"], **by_host.pop(host))
         require(Handoff.callback(desk) == callback)
         key = asset(desk)
         uid = record["google_id"]
@@ -151,7 +189,7 @@ def write_version(
         save(folder / "access.json", access)
         save(folder / "clinic.json", clinic)
         if selected:
-            rows = prewarm.rows(desks, selected, clinic)
+            rows = prewarm.rows(desks, selected, access)
             with (folder / "prewarm.list").open("x") as out:
                 os.fchmod(out.fileno(), 0o600)
                 out.write(rows)
@@ -173,10 +211,13 @@ def retire(current, *, entry, proxy, key, profile, lookup):
     validate(desks, access, clinic, profile, entry, proxy)
     indexed = {asset(d): d for d in desks.values()}
     require(key in indexed and len(indexed) > 1)
-    target = indexed.pop(key)
     uid = access["bindings"][key]["google_id"]
     marker = private(policy.suspension(uid))
-    require(marker["asset"] == key and policy.subject(key) is None)
+    retiring = {k for k, row in access["bindings"].items() if row["google_id"] == uid}
+    require(
+        marker["asset"] in retiring and all(policy.subject(k) is None for k in retiring)
+    )
+    require(retiring < indexed.keys())
     selected = []
     warm = current / "prewarm.list"
     if warm.exists() or warm.is_symlink():
@@ -188,10 +229,12 @@ def retire(current, *, entry, proxy, key, profile, lookup):
                 prewarm.binding(desk, access["bindings"][asset(desk)]["google_id"])
                 == expected
             )
-            if desk != target:
+            if asset(desk) not in retiring:
                 selected.append(desk)
-    del access["bindings"][key]
-    del clinic["bindings"][key]
+    for k in retiring:
+        del indexed[k]
+        del access["bindings"][k]
+        clinic["bindings"].pop(k, None)
     return write_version(
         current.parent,
         entry,

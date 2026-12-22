@@ -40,17 +40,23 @@ def interface_address(name, *, wait=0):
         time.sleep(min(0.5, remaining))
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--wait", action="store_true")
-    args = parser.parse_args()
-    url = os.environ["DOD_URL"]
+def validate_url(url):
     app = urlsplit(url)
     local = url.startswith("http://127.0.0.1:8765/")
     if (not app.hostname or (app.scheme != "https" and not local)
             or app.username is not None or app.query or app.fragment
             or "\\" in url or any(c.isspace() for c in url)):
-        raise SystemExit("Use an HTTPS app URL or a loopback lab URL with no credentials, query or fragment")
+        raise ValueError("Use an HTTPS app URL or a loopback lab URL with no credentials, query or fragment")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wait", action="store_true")
+    args = parser.parse_args()
+    try:
+        validate_url(os.environ["DOD_URL"])
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     interface = os.environ["DOD_INTERFACE"]
     if interface != "lo" and os.environ["DOD_HOST"].lower().rstrip(".") == "localhost":
         raise SystemExit("Set the VPN DNS name and install its certificate first")

@@ -47,6 +47,14 @@ class Assignment:
     peer: str
     proxy: str
 
+    @property
+    def grant(self):
+        # Keep existing clinical lookups unambiguous. Named desktops have
+        # independent grants and cannot occupy the clinical lookup slot.
+        return (
+            (self.email, self.host) if getattr(self, "application", "") else self.email
+        )
+
     def __post_init__(self):
         hostname(self.host, "desktop")
         if not re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+", self.email):
@@ -62,7 +70,7 @@ class Assignment:
 
 def read(file):
     from ec2.desktop import EC2Desktop
-    from proxmox.desktop import ProxmoxDesktop
+    from proxmox.desktop import ApplicationDesktop, ProxmoxDesktop
 
     data = json.loads(file.read_bytes())
     if not isinstance(data, dict):
@@ -70,6 +78,8 @@ def read(file):
     # Older files have no provider field and always describe Proxmox clones.
     provider = data.pop("provider", "proxmox")
     if provider == "proxmox":
+        if "application" in data:
+            return ApplicationDesktop(**data)
         return ProxmoxDesktop(**data)
     if provider == "ec2":
         return EC2Desktop(**data)
@@ -77,24 +87,35 @@ def read(file):
 
 
 def directory(folder, entry):
-    by_user = {}
+    grants = {}
     used = set()
+    exact = {}
+    titles = set()
     for file in sorted(folder.glob("*.json")):
         desk = read(file)
-        keys = {desk.email.casefold(), desk.host, desk.peer, *desk.identifiers}
-        if entry == desk.host or used.intersection(keys):
+        email = desk.email.casefold()
+        title = getattr(desk, "application", "OpenEMR").casefold()
+        keys = {desk.host, desk.peer, *desk.identifiers}
+        if (
+            entry == desk.host
+            or used.intersection(keys)
+            or exact.setdefault(email, desk.email) != desk.email
+            or (email, title) in titles
+            or desk.grant in grants
+        ):
             raise ValueError("Duplicate or overlapping desktop assignment")
+        titles.add((email, title))
         used.update(keys)
-        by_user[desk.email] = desk
-    if not by_user:
+        grants[desk.grant] = desk
+    if not grants:
         raise ValueError("No desktop assignments")
     try:
         PROFILE.lstat()
     except FileNotFoundError:
-        return by_user
+        return grants
     from pilot import deployment
 
     cfg = deployment.load(PROFILE, owner=0)
-    for desk in by_user.values():
+    for desk in grants.values():
         cfg.for_desk(desk)
-    return by_user
+    return grants

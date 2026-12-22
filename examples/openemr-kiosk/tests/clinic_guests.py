@@ -473,7 +473,7 @@ class ClinicPool:
         return True
 
 
-def clinic_roster(root, vms, prefix):
+def clinic_roster(root, vms, prefix, *, applications=False):
     """Match independent fixture registrations to the retained VM inventory."""
     from dataclasses import replace
     from uuid import uuid4
@@ -502,7 +502,11 @@ def clinic_roster(root, vms, prefix):
         provider_group="Fixture providers",
         tester_group="Fixture staff A",
         additional_desktops=(
-            deployment.Desktop(
+            deployment.Application(
+                "room-b", int(vms[1]), address, "Reports", "Reports group"
+            )
+            if applications
+            else deployment.Desktop(
                 "room-b",
                 int(vms[1]),
                 address,
@@ -519,8 +523,8 @@ def clinic_roster(root, vms, prefix):
     machines, staff, directory = [], [], {}
     for i, member in enumerate(cfg.profiles(), 1):
         vm = str(member.vmid)
-        email = f"employee{i}@example.invalid"
-        uid = str(i)
+        uid = "1" if applications else str(i)
+        email = f"employee{uid}@example.invalid"
         machines.append(
             {
                 "host": member.assigned("desktop"),
@@ -539,6 +543,17 @@ def clinic_roster(root, vms, prefix):
             "isEnrolledIn2Sv": True,
             "isEnforcedIn2Sv": True,
         }
+        if member.application:
+            staff.append(
+                {
+                    "email": email,
+                    "google_id": uid,
+                    "host": member.assigned("desktop"),
+                    "application": member.application,
+                    "warm": False,
+                }
+            )
+            continue
         staff.append(
             {
                 "email": email,
@@ -671,12 +686,197 @@ def pool(vms, prefix):
     print("PASS one slot, two assigned boots, reuse, suspension and release")
 
 
+def catalog(vms, prefix):
+    """Drive the installed broker with one synthetic employee and two isolated clones."""
+    import hashlib
+    import sys
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    idle_manager()
+    sys.path.insert(0, "/opt/dod-workspace")
+    from access import policy, refresh
+    from broker import assignment
+    from broker.handoff import Handoff
+    from broker.workspace import Workspace
+    from maintenance.identity import asset
+    from pilot import manager, roster
+
+    with (
+        TemporaryDirectory(dir="/run", prefix="dod-application-check-") as tmp,
+        patch.multiple(
+            assignment, PROFILE=Path(tmp) / "profile", GUEST_PROFILE=Path(tmp) / "guest"
+        ),
+        patch.multiple(
+            policy,
+            SNAPSHOT=Path(tmp) / "allowed",
+            PROXY=Path(tmp) / "proxy",
+            SUSPENSIONS=Path(tmp) / "suspensions",
+        ),
+    ):
+        policy.SUSPENSIONS.mkdir(mode=0o700)
+        folder, users, cfg = clinic_roster(Path(tmp), vms, prefix, applications=True)
+        entry = cfg.assigned("workspace")
+        desks = assignment.directory(folder / "assignments", entry)
+        members = cfg.require_assignments(desks)
+        access = roster.private(folder / "access.json")
+        clinic = roster.private(folder / "clinic.json")
+        clinical, office = sorted(
+            desks.values(), key=lambda d: bool(getattr(d, "application", ""))
+        )
+        check(
+            len(users) == 1
+            and clinical.email == office.email
+            and list(clinic["bindings"]) == [asset(clinical)],
+            "Invalid synthetic application mapping",
+        )
+        proxy = "100.64.0.20"
+        holds = folder / "maintenance"
+        holds.mkdir()
+        handoff = Handoff(
+            clinic, {"provider": {"role": "user", "scopes": roster.SCOPES}}
+        )
+        providers = {}
+        app = Workspace(
+            entry,
+            clinical.proxy,
+            desks,
+            providers,
+            holds,
+            folder / "assignments",
+            protected=True,
+            embedded=True,
+            handoff=handoff,
+        )
+
+        def publish(withdrawn=None):
+            now = policy.now()
+            refresh.publish(
+                policy.SNAPSHOT,
+                now,
+                refresh.decisions(desks, access["bindings"], users.get),
+            )
+            nonce = os.urandom(16).hex()
+            report = {
+                "profile": cfg.fingerprint(),
+                "nonce": nonce,
+                "owners": {},
+                "peers": {},
+            }
+            for grant, d in desks.items():
+                peer = members[grant].peer_prefix + "-guests"
+                uid = access["bindings"][asset(d)]["google_id"]
+                report["peers"][peer] = d.peer
+                report["owners"][peer] = (
+                    None
+                    if d == withdrawn
+                    else hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
+                )
+            with patch.object(
+                manager, "identity_records", return_value=(access, clinic)
+            ):
+                active = manager.matched_assets(
+                    cfg, desks, report, audit=withdrawn is None
+                )
+            refresh.publish(policy.PROXY, now, dict.fromkeys(active, proxy))
+
+        def send(host, path="/", **extra):
+            env = {
+                "HTTP_HOST": host,
+                "REMOTE_ADDR": proxy,
+                "HTTP_X_NETBIRD_USER": clinical.email,
+                "PATH_INFO": path,
+                "REQUEST_METHOD": "GET" if path == "/" else "POST",
+                "HTTP_ORIGIN": "https://" + host,
+                "HTTP_X_DOD_REQUEST": "1",
+                **extra,
+            }
+            replies = []
+            (body,) = app(
+                env,
+                lambda status, headers: replies.append(
+                    (int(status.split()[0]), dict(headers))
+                ),
+            )
+            return (*replies[0], body)
+
+        publish()
+        status, _, body = send(entry)
+        check(
+            status == 200
+            and body.count(b"<a href=") == 2
+            and all(
+                f"https://{d.host}/workspace".encode() in body for d in desks.values()
+            ),
+            "Missing application choices",
+        )
+        check(
+            send(office.host, "/signin")[0] == 403
+            and send(office.host, "/wake", HTTP_X_NETBIRD_USER="other@example.invalid")[
+                0
+            ]
+            == 403
+            and not running(),
+            "Unassigned application access",
+        )
+        print(
+            "PASS chooser, no initial boot, no clinical grant on secondary VM",
+            flush=True,
+        )
+        for chosen, other in ((office, clinical), (clinical, office)):
+            idle_manager()
+            with ExitStack() as cleanup:
+                provider = ClinicPool(desks, chosen, prefix, cleanup)
+                providers["proxmox"] = provider
+                publish()
+                check(send(chosen.host)[0] == 200, "Missing application page")
+                check(
+                    send(chosen.host, "/wake", QUERY_STRING=f"vmid={other.vmid}")[0]
+                    == 204,
+                    "Wrong wake result",
+                )
+                check(
+                    send(chosen.host, "/ready")[0] == 204
+                    and running() == {str(chosen.vmid)},
+                    "Selected guest changed or extra guest started",
+                )
+                publish(chosen)
+                check(
+                    send(chosen.host, "/access")[0] == 403
+                    and send(chosen.host, "/wake")[0] == 403
+                    and send(other.host, "/access")[0] == 204,
+                    "Independent withdrawal failed",
+                )
+                status, headers, _ = send(entry)
+                check(
+                    status == 302
+                    and headers["Location"] == f"https://{other.host}/workspace",
+                    "Incorrect single assignment redirect",
+                )
+                print(
+                    "PASS selected VM",
+                    chosen.vmid,
+                    "identity, reuse and individual withdrawal",
+                    flush=True,
+                )
+            check(not running(), "Selected guest did not shut down")
+        publish()
+        policy.suspension(next(iter(users))).touch(mode=0o600)
+        check(
+            send(entry)[0] == 403
+            and all(send(d.host, "/access")[0] == 403 for d in desks.values()),
+            "Suspended user retained application access",
+        )
+    print("PASS account-wide suspension, both guests stopped and retained")
+
+
 def main():
     check(os.geteuid() == 0, "Run on the isolated lab manager")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="192.0.2.0/30")
     parser.add_argument(
-        "action", choices=("create", "start", "check", "stop", "pressure", "pool")
+        "action",
+        choices=("create", "start", "check", "stop", "pressure", "pool", "catalog"),
     )
     parser.add_argument("ids", nargs="+")
     args = parser.parse_args()
@@ -689,14 +889,16 @@ def main():
     check(len(vms) == len(set(vms)) == 2, "Select two distinct test guests")
     for vm in vms:
         verify(vm, prefix)
-        if args.action in ("start", "pressure", "pool"):
+        if args.action in ("start", "pressure", "pool", "catalog"):
             stopped(vm)
-    if args.action in ("start", "pressure", "pool"):
+    if args.action in ("start", "pressure", "pool", "catalog"):
         available = int(
             Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
         )
         check(available > 3050000, "Insufficient free RAM on the manager")
-        if args.action == "pool":
+        if args.action == "catalog":
+            catalog(vms, prefix)
+        elif args.action == "pool":
             pool(vms, prefix)
         elif args.action == "pressure":
             pressure(vms, prefix)
