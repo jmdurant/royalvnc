@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from netbird import mac_gateway
 from pilot import controller_move as move
-from pilot import deployment, mac_roster, workspace
+from pilot import deployment, mac_application, mac_roster, workspace
 
 
 class ControllerMoveTests(unittest.TestCase):
@@ -109,6 +109,158 @@ class ControllerMoveTests(unittest.TestCase):
                 ),
             ),
         )
+
+    def names_fixture(self):
+        application = replace(
+            self.site, additional_desktops=self.roster().additional_desktops[:1]
+        )
+        base = self.base / "controller-local"
+        base.mkdir(mode=0o700)
+        self.enterContext(
+            patch.multiple(move, BASE=base, BINDING=self.base / "controller-local.json")
+        )
+        self.enterContext(
+            patch.object(deployment, "MAC", self.base / "deployment.json")
+        )
+        blank = "127.0.0.1 localhost\n192.0.2.1 unrelated.example.org\n"
+        mac_roster.snapshot.write(base / "hosts.before", blank.encode())
+        before = move.edit_hosts(blank, self.site, True).encode()
+        preview = move.edit_hosts(blank, application, True).encode()
+        for path, data in (
+            (deployment.MAC, self.site.settings()),
+            (base / "destination.json", self.target.settings()),
+            (move.BINDING, move.binding(self.site, self.target)),
+        ):
+            mac_roster.snapshot.write(path, json.dumps(data).encode())
+        return application, before, preview
+
+    def test_only_the_exact_reviewed_extra_name_may_be_reserved(self):
+        app, before, preview = self.names_fixture()
+        for text in (before, preview):
+            files = mac_roster.planned_files(self.site, self.target, app, text)
+            self.assertEqual(files["hosts.preview"], preview)
+        for change in (
+            preview + b"# edit",
+            before + preview,
+            preview.replace(b"127.0.0.1", b"127.0.0.2"),
+            before.replace(b"unrelated", b"modified"),
+        ):
+            with self.assertRaises(ValueError):
+                mac_roster.planned_files(self.site, self.target, app, change)
+        with self.assertRaises(ValueError):
+            mac_roster.planned_files(self.site, self.target, self.roster(), preview)
+
+    def test_roster_backup_binds_digest_before_and_after_without_overwrite(self):
+        app, before, _ = self.names_fixture()
+        target = move.BASE / "checkpoint"
+        args = target, self.site, self.target, app, "a" * 64, before
+        mac_roster.save_original(*args)
+        mac_roster.save_original(*args)
+        for other in (
+            (*args[:4], "b" * 64, before),
+            (*args[:3], self.roster(), *args[4:]),
+            (*args[:-1], b"changed"),
+        ):
+            with self.assertRaises(ValueError):
+                mac_roster.save_original(*other)
+        move.BINDING.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            mac_roster.save_original(*args)
+        self.assertEqual(
+            workspace.local_binding(self.site, target / "controller-local.json"),
+            self.target,
+        )
+
+    def prepared(self):
+        candidate, original, preview = self.names_fixture()
+        rev = "a" * 24
+        digest = "b" * 64
+        folder = move.BASE / ("before-roster-" + rev)
+        mac_roster.save_original(
+            folder, self.site, self.target, candidate, digest, original
+        )
+        files = mac_roster.artifacts(
+            self.site, self.target, candidate, original.decode()
+        )
+        mac_roster.export(move.BASE, self.site, self.target, candidate, files)
+        hosts = self.base / "hosts"
+        hosts.write_bytes(preview)
+        self.enterContext(patch.object(mac_roster, "HOSTS", hosts))
+        self.enterContext(
+            patch.object(
+                mac_roster, "application_names", return_value=(original, preview)
+            )
+        )
+        self.enterContext(patch.object(mac_roster, "check_names"))
+        return rev, digest, candidate
+
+    def test_partial_local_roster_changes_can_complete_and_restore(self):
+        args = self.prepared()
+        before, target, saved, new, initial = mac_application.profiles(*args)
+        self.assertEqual(initial, saved)
+        paths = mac_roster.local_files()
+        for desired in (new, saved):
+            for mask in range(8):
+                for i, (name, p) in enumerate(paths.items()):
+                    p.write_bytes((new if mask & (1 << i) else saved)[name])
+                *_, current = mac_application.profiles(*args)
+                mac_application.install(current, desired)
+                self.assertEqual(mac_application.profiles(*args)[-1], desired)
+                site = deployment.load(paths["deployment.json"])
+                self.assertEqual(site, args[-1] if desired == new else before)
+                self.assertEqual(
+                    workspace.local_binding(site, move.BINDING),
+                    replace(target, additional_desktops=site.additional_desktops),
+                )
+
+    def test_concurrent_edit_survives_partial_switch(self):
+        args = self.prepared()
+        before, _, saved, new, initial = mac_application.profiles(*args)
+        move.BINDING.write_bytes(b'{"unrelated":true}')
+        with self.assertRaises(ValueError):
+            mac_application.install(initial, new)
+        self.assertEqual(deployment.MAC.read_bytes(), saved["deployment.json"])
+        self.assertEqual(move.BINDING.read_bytes(), b'{"unrelated":true}')
+        with self.assertRaises(ValueError):
+            mac_application.profiles(*args)
+        move.BINDING.write_bytes(saved["controller-local.json"])
+        review = mac_roster.review_folder(move.BASE, before, args[-1])
+        (review / "Caddyfile.local").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            mac_application.profiles(*args)
+
+    def test_mismatched_hold_never_changes_files_or_restarts_agents(self):
+        rev, digest, after = self.prepared()
+        compile(mac_application.HELD, "held", "exec")
+        with (
+            patch.object(mac_application, "local_app"),
+            patch.object(mac_application, "routes"),
+            patch.object(mac_application, "held", side_effect=ValueError),
+            patch.object(mac_application, "install") as install,
+            patch.object(move, "restart_agents") as restart,
+            patch.object(
+                move,
+                "agent_tools",
+                return_value={"bundle": lambda _: {}, "HERE": "a", "ROOT": "b"},
+            ),
+            self.assertRaises(ValueError),
+        ):
+            mac_application.run(after, rev, digest, "candidate", apply=True)
+        install.assert_not_called()
+        restart.assert_not_called()
+
+    def test_local_browser_requires_no_public_ipv4_or_ipv6_destination(self):
+        app, _, _ = self.names_fixture()
+        local = (None, None, None, None, ("127.0.0.1", 443))
+        with patch.object(
+            mac_roster.socket, "getaddrinfo", return_value=[local]
+        ) as get:
+            mac_roster.check_names(app)
+            self.assertEqual(get.call_count, 5)
+            for stray in ("192.0.2.1", "::1", "2001:db8::1"):
+                get.return_value = [local, (*local[:-1], (stray, 443))]
+                with self.assertRaises(ValueError):
+                    mac_roster.check_names(app)
 
     def test_review_keeps_local_controller_and_independent_app_and_clinic(self):
         after = self.roster()

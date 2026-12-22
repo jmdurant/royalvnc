@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 Mac application switch
+
+The first four browser names resolved to Mac loopback. The proposed application name resolved to a public IPv4 address. No browser request was sent to that address. The [Mac name reservation](pilot/EMPLOYEES.md#reserve-the-application-name-on-the-mac) matched five browser certificates, the active controller, the saved private preview, the two-desktop manager review and the original hostname block. It saved all three original profile files, the hostname block and the route review. The administrator prompt timed out. Verified the installed block remained unchanged and the preview still matched.
+
+The [Mac switch](pilot/EMPLOYEES.md#switch-the-mac-under-a-confirmed-manager-hold) read the original route report over pinned local SSH. The manager had no pending revision and refused a switch. Tests covered all eight combinations of old and new files in both directions, conflicting changes, stale previews, the approval digest and mixed public and loopback resolution. All 679 tests passed. The fifth live name, a real switch under a manager hold and employee sign-in to both desktops are pending.
+
 ## December 22 application grant and withdrawal
 
 Ran the [NetBird access rehearsal](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) with the pinned server and a real copy of the transferred controller, with networking disabled. The first attempt stopped before credential submission. On a cold start the Dex login form returned an empty link for switching providers. The offline operator now accepts that case. The live operator still requires the validated link. A repeat with an expired proxy heartbeat stopped before group creation.

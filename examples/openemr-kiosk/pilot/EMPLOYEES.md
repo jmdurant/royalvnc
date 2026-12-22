@@ -215,9 +215,35 @@ python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE" --rou
 
 The [controller review](../netbird/application_route.py) uses the existing private owner login with read-only API access. It checks the current assignment and services, Google tester, connected broker and frontend, two offline guest identities and availability of the new group name. The proposed service uses the existing target generator. A fresh comparison value lets the [manager](application_route.py) verify the Google identity against both grants. The manager also checks the approved roster, Directory decisions, absence of clinical handoff for the application, guest certificate and enabled network.
 
-The digest binds the existing and proposed roster, service plan, peer addresses, configured groups, service identities and proxy review. The extra check applies only to this single-employee addition. Pass the same `--route-review "$ROUTE_REVIEW"` option to `load` when ready for the coordinated change. Omitting it uses the regular roster preflight. No application group, membership or service is created by review. Verify the actual live route and membership separately during release.
+The digest binds the existing and proposed roster, service plan, peer addresses, configured groups, service identities and proxy review. Planning can run without the digest. Loading this first extra application on the transferred Mac requires the digest and the verified local name below. Review alone creates no application group, membership or service. Verify the live route and membership separately during release.
 
 Before publishing the group or service, [rehearse the grant and withdrawal](CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) on a fresh controller snapshot. This includes the [recovery checks](CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it). Keep the lab VM profile separate from the proposed deployment. Keep both employee guests stopped for the route review.
+
+#### Reserve the application name on the Mac
+
+Before pausing sign-ins, use the candidate, revision and route review above. This applies to one new application joining one clinical desktop on the transferred Mac. Keep the original assignment active for this step. Run from the kiosk checkout with the clinic dependencies on PATH.
+
+```sh
+python3 -B -m pilot.mac_roster --reserve-name --candidate "$CANDIDATE" \
+  --revision "$REVISION" --route-review "$ROUTE_REVIEW"
+```
+
+macOS requests administrator authentication for the change to `/private/etc/hosts`. The [name tool](mac_roster.py) checks the current controller, approved manager review, existing certificates and saved Mac hostname block before asking. It preserves the current three Mac files, original block and review digest under `controller-local/before-roster-$REVISION/`. Use that directory's `deployment.json` as `ORIGINAL`. Keep the matching private `review-*` preview. The hosts file can include unrelated private names. Never commit either copy.
+
+A retry accepts the original block or its exact reviewed replacement. All five names must resolve exclusively to Mac loopback. A public IP, an additional IPv6 answer, a changed unrelated line or a different roster stops the operation. A canceled prompt leaves the original roster available. This step publishes no route. Recheck the result by repeating the command. If the change is abandoned, run the same command with `--undo-name` in place of `--reserve-name` after the three machines are back on the original deployment.
+
+#### Switch the Mac under a confirmed manager hold
+
+Use this procedure at step 4 of [the coordinated change](#load-verify-and-release-an-application-assignment), after loading with `--route-review "$ROUTE_REVIEW"`, installing the corresponding NetBird services, controller, edge and startup unit, and verifying their private paths. Do not start the hold solely to test these commands. For rollback, restore the original manager and controller while leaving sign-ins closed, and use `original` instead of `candidate`. Keep the fifth Mac name until the rollback has passed.
+
+```sh
+python3 -B -m pilot.mac_application --candidate "$CANDIDATE" --revision "$REVISION" \
+  --route-review "$ROUTE_REVIEW" --outcome candidate
+python3 -B -m pilot.mac_application --candidate "$CANDIDATE" --revision "$REVISION" \
+  --route-review "$ROUTE_REVIEW" --outcome candidate --apply
+```
+
+The [Mac switch](mac_application.py) requires matching versions of the installed agents, the operator's private backups, the controller route report and the matching revision held on the manager. It compares the stopped assignments and loaded broker, then checks that every grant belongs to the intended employee. Only `--apply` changes files. It installs the local controller destination, binding and deployment, restarts the agents, verifies TLS, clinic and signed-out paths, then repeats the held review. It never releases sign-ins. After an interruption, use the same commands for the desired outcome. Each installed file must still match either the reviewed version or the backup. Investigate any other value before proceeding.
 
 ### Load, verify and release an application assignment
 
@@ -238,6 +264,7 @@ Use [activate-roster](activate-roster) from the kiosk checkout during a planned 
 
    ```sh
    python3 -B pilot/activate-roster load "$REVISION" --candidate "$CANDIDATE"
+   # For the transferred Mac's first application, append --route-review "$ROUTE_REVIEW" to the load command.
    ```
 
    The manager saves the original files in its private `/root/dod-rosters/before-<revision>/rollback.json`. Protect it like the clinic credentials. It creates `/etc/dod-workspace/maintenance/roster.pending` before stopping the broker and reader. Sign-ins and scheduled starts stay paused across restarts. It reloads both services, checks the broker invocation, the credentials loaded by systemd and the exact files. Failure triggers a restore attempt with access still closed. A power loss can require an explicit rollback. An interrupted SSH request gives an uncertain result. Inspect `sudo journalctl -t dod-roster`, the hold and the installed profile before retrying. Never remove the marker by hand.

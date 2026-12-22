@@ -693,6 +693,18 @@ def hosts(site, enable):
             with backup.open("xb") as f:
                 f.write(original)
         require(backup.read_bytes() == original)
+    write_hosts(original, contents, "install" if enable else "remove")
+
+
+def write_hosts(original, contents, operation):
+    path = Path("/private/etc/hosts")
+    action = {
+        "install": "Point the OpenEMR pilot names at this Mac",
+        "remove": "Restore the OpenEMR pilot names",
+        "append": "Point one additional workspace name at this Mac",
+        "undo": "Undo the added workspace name on this Mac",
+    }[operation]
+    require(path.read_bytes() == original and original != contents)
     # Root executes a fixed, isolated program and receives data only. Refuse
     # concurrent edits, symlinks and unexpected owner or mode.
     script = r"""
@@ -730,11 +742,6 @@ tmp.replace(p)
             ]
         )
         + " && /usr/bin/dscacheutil -flushcache"
-    )
-    action = (
-        "Point the four OpenEMR pilot names at this Mac"
-        if enable
-        else "Restore the four OpenEMR pilot names"
     )
     apple = (
         'on run argv\n do shell script (item 1 of argv) with prompt "'

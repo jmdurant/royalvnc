@@ -258,6 +258,27 @@ def run(args):
             gateway_review(app, expected, loading=action == "load")
         else:
             verify_route_plan(app, expected, revision, args.route_review)
+        if (
+            action == "load"
+            and app.local
+            and not cfg.additional_desktops
+            and len(expected.profiles()) == 2
+            and expected.profiles()[-1].application
+        ):
+            from pilot import mac_roster
+
+            if args.route_review is None:
+                raise PreflightFailure(
+                    "Review the application route before loading this Mac roster."
+                )
+            try:
+                mac_roster.require_local_names(
+                    app, expected, revision, args.route_review
+                )
+            except (OSError, ValueError):
+                raise PreflightFailure(
+                    "Reserve and verify the local Mac name before pausing sign-ins."
+                ) from None
         review = admin.Review(candidate=args.candidate)
         rows = changes(review, revision, cfg)
         need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)

@@ -6,9 +6,11 @@ import json
 import os
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -80,12 +82,204 @@ def artifacts(before, target, after, text):
     return files
 
 
+def planned_files(before, target, after, raw):
+    """Accept only the installed block or that exact block with one extra application."""
+    if (
+        not before.additional_desktops
+        and after.profiles()[:-1] == before.profiles()
+        and after.profiles()[-1].application
+    ):
+        backup = snapshot.read(move.BASE / "hosts.before", 65536)
+        installed = move.edit_hosts(backup.decode(), before, True)
+        files = artifacts(before, target, after, installed)
+        require(raw in (installed.encode(), files["hosts.preview"]))
+        return files
+    return artifacts(before, target, after, raw.decode())
+
+
+def check_names(site):
+    for name in site.plan()["dns"]:
+        replies = socket.getaddrinfo(name, site.https_port, type=socket.SOCK_STREAM)
+        require({addr[4][0] for addr in replies} == {"127.0.0.1"})
+
+
+def application_names(before, target, after):
+    """Require a reviewed single-application addition with no other file edits."""
+    require(
+        not before.additional_desktops
+        and after.profiles()[:-1] == before.profiles()
+        and after.profiles()[-1].application
+    )
+    require(
+        HOSTS.resolve() == HOSTS
+        and HOSTS.is_file()
+        and HOSTS.stat().st_uid == 0
+        and HOSTS.stat().st_nlink == 1
+        and not HOSTS.stat().st_mode & 0o022
+    )
+    backup = snapshot.read(move.BASE / "hosts.before", 65536)
+    original = move.edit_hosts(backup.decode(), before, True).encode()
+    files = planned_files(before, target, after, HOSTS.read_bytes())
+    require(after.plan()["dns"][:-1] == before.plan()["dns"])
+    return original, files["hosts.preview"]
+
+
+def require_local_names(app, after, revision, digest):
+    require(
+        re.fullmatch("[0-9a-f]{24}", revision) and re.fullmatch("[a-f0-9]{64}", digest)
+    )
+    original, preview = application_names(app.cfg, app.local, after)
+    verify_original(
+        move.BASE / ("before-roster-" + revision),
+        app.cfg,
+        app.local,
+        after,
+        digest,
+        original,
+    )
+    require(HOSTS.read_bytes() == preview)
+    check_names(after)
+
+
+def local_files():
+    return {
+        "deployment.json": deployment.MAC,
+        "destination.json": move.BASE / "destination.json",
+        "controller-local.json": move.BINDING,
+    }
+
+
+def approval(before, after, digest):
+    return {
+        "original": before.fingerprint(),
+        "candidate": after.fingerprint(),
+        "route_review": digest,
+    }
+
+
+def saved_files(folder, before, target, after, digest, original):
+    move.private(folder)
+    require(
+        {p.name for p in folder.iterdir()}
+        == set(local_files()) | {"hosts.original", "approval.json"}
+    )
+    require(
+        json.loads(
+            snapshot.read(folder / "approval.json", 1024),
+            object_pairs_hook=deployment.unique,
+        )
+        == approval(before, after, digest)
+    )
+    require(snapshot.read(folder / "hosts.original", 65536) == original)
+    require(
+        deployment.load(folder / "deployment.json") == before
+        and deployment.load(folder / "destination.json") == target
+        and workspace.local_binding(before, folder / "controller-local.json") == target
+    )
+    return {key: snapshot.read(folder / key, 8193) for key in local_files()}
+
+
+def verify_original(folder, before, target, after, digest, original):
+    saved = saved_files(folder, before, target, after, digest, original)
+    for key, path in local_files().items():
+        require(saved[key] == snapshot.read(path, 8193))
+
+
+def save_original(folder, before, target, after, digest, original):
+    if not os.path.lexists(folder):
+        with tempfile.TemporaryDirectory(dir=move.BASE) as temp:
+            pending = Path(temp) / "original"
+            pending.mkdir(mode=0o700)
+            for name, path in local_files().items():
+                snapshot.write(pending / name, snapshot.read(path, 8193))
+            snapshot.write(
+                pending / "approval.json",
+                json.dumps(approval(before, after, digest)).encode(),
+            )
+            snapshot.write(pending / "hosts.original", original)
+            verify_original(pending, before, target, after, digest, original)
+            require(not os.path.lexists(folder))
+            pending.rename(folder)
+    verify_original(folder, before, target, after, digest, original)
+
+
+def reserve(app, after, revision, digest, *, undo=False):
+    """The public hostname need never receive a browser request during the switch."""
+    from pilot import application_route
+
+    require(
+        re.fullmatch("[a-f0-9]{64}", digest) and re.fullmatch("[a-f0-9]{24}", revision)
+    )
+    before, target = app.cfg, app.local
+    require(target is not None and before == deployment.load())
+    original, preview = application_names(before, target, after)
+    folder = move.BASE / ("before-roster-" + revision)
+    if not undo:
+        require(application_route.review(app, after, revision) == digest)
+        move.ready(before)
+        move.idle(before)
+        export(
+            move.BASE,
+            before,
+            target,
+            after,
+            artifacts(before, target, after, original.decode()),
+        )
+        save_original(folder, before, target, after, digest, original)
+    else:
+        verify_original(folder, before, target, after, digest, original)
+        # Permit recovery if the proposed network is no longer available.
+        # The original deployment must still be installed on all three machines.
+        require(
+            deployment.load(move.BASE / "destination.json") == target
+            and workspace.local_binding(before, move.BINDING) == target
+        )
+        require(not inspect(app, before))
+        move.ready(before)
+    require(application_names(before, target, after) == (original, preview))
+    verify_original(folder, before, target, after, digest, original)
+    current, desired = (preview, original) if undo else (original, preview)
+    if HOSTS.read_bytes() != desired:
+        try:
+            move.write_hosts(current, desired, "undo" if undo else "append")
+        except (ValueError, OSError, subprocess.SubprocessError):
+            if HOSTS.read_bytes() == current:
+                sys.exit(
+                    "Administrator step incomplete. The hosts file is unchanged. Retry the same command when ready."
+                )
+            sys.exit(
+                "Administrator step unconfirmed. Recheck the Mac hostname block before continuing."
+            )
+    for _ in range(20):
+        try:
+            check_names(before if undo else after)
+            break
+        except (ValueError, OSError):
+            time.sleep(0.5)
+    else:
+        raise ValueError("Check local resolution")
+    require(
+        HOSTS.read_bytes() == desired
+        and deployment.load() == before
+        and workspace.local_binding(before, move.BINDING) == target
+    )
+    print(
+        "Verified local names for",
+        len((before if undo else after).plan()["dns"]),
+        "hosts. Active roster unchanged.",
+    )
+
+
+def review_folder(parent, before, after):
+    return parent / (
+        "review-" + before.fingerprint()[:16] + "-" + after.fingerprint()[:16]
+    )
+
+
 def export(parent, before, target, after, files):
     """No overwrite, no publication to the installed paths, no employee credentials."""
     move.private(parent)
-    dest = parent / (
-        "review-" + before.fingerprint()[:16] + "-" + after.fingerprint()[:16]
-    )
+    dest = review_folder(parent, before, after)
     with tempfile.TemporaryDirectory(dir=parent) as temp:
         folder = Path(temp) / "review"
         folder.mkdir(mode=0o700)
@@ -190,7 +384,7 @@ def review(app, after, *, save=False):
         and not HOSTS.stat().st_mode & 0o022
     )
     original = HOSTS.read_bytes()
-    files = artifacts(site, target, after, original.decode())
+    files = planned_files(site, target, after, original)
     missing = inspect(app, after)
     require(
         original == HOSTS.read_bytes()
@@ -224,7 +418,19 @@ def main():
     parser.add_argument(
         "--save", action="store_true", help="Write a private offline preview"
     )
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--reserve-name", action="store_true")
+    operation.add_argument("--undo-name", action="store_true")
+    parser.add_argument("--revision")
+    parser.add_argument("--route-review")
     args = parser.parse_args()
+    if args.reserve_name or args.undo_name:
+        if not (args.candidate and args.revision and args.route_review) or args.save:
+            parser.error(
+                "Name changes require --candidate, --revision and --route-review"
+            )
+    elif args.revision or args.route_review:
+        parser.error("Use --reserve-name or --undo-name with a review")
     os.umask(0o077)
     move.private(move.BASE)
     with (move.BASE / "migration.lock").open("a") as lock:
@@ -239,6 +445,9 @@ def main():
             after = deployment.parse(admin.inventory(site, args.lab)["site"])
         else:
             after = deployment.load(args.candidate)
+        if args.reserve_name or args.undo_name:
+            reserve(app, after, args.revision, args.route_review, undo=args.undo_name)
+            return 0
         missing = review(app, after, save=args.save)
         if missing:
             print("Certificate required for", ", ".join(missing))
