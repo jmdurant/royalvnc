@@ -1,16 +1,12 @@
-"""Render the private Linux gateway for an already enrolled, single-desktop Mac."""
+"""Render the private Linux gateway for an enrolled Mac workspace."""
 
 import ipaddress
 import os
 import re
+import ssl
 import subprocess
 import sys
 from pathlib import Path
-
-if __package__:
-    from . import pilot
-else:
-    import pilot
 
 
 def require(ok):
@@ -65,8 +61,69 @@ def edge_compose(text):
     return text
 
 
+def private_file(path):
+    info = path.lstat()
+    require(
+        path.is_file()
+        and path.resolve() == path
+        and info.st_uid == os.getuid()
+        and info.st_nlink == 1
+        and not info.st_mode & 0o077
+        and 0 < info.st_size <= 131072
+    )
+    return path.read_bytes()
+
+
+def stage_pairs(private, site):
+    """Verify every hostname and key before adding any new browser files."""
+    keys = private / "site"
+    require(keys.resolve() == keys)
+    if keys.exists():
+        require(
+            keys.is_dir()
+            and keys.stat().st_uid == os.getuid()
+            and not keys.stat().st_mode & 0o077
+        )
+    pending = {}
+    for i, name in enumerate(site.plan()["dns"]):
+        (folder,) = (private / "data/caddy/certificates").glob("*/" + name)
+        cert, key = (folder / (name + "." + ext) for ext in ("crt", "key"))
+        pair = (private_file(cert), private_file(key))
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key, password=b"")
+        reply = subprocess.check_output(
+            [
+                "openssl",
+                "x509",
+                "-in",
+                cert,
+                "-noout",
+                "-checkhost",
+                name,
+            ],
+            timeout=5,
+        )
+        require(b"does match" in reply)
+        subprocess.check_output(
+            ["openssl", "x509", "-in", cert, "-noout", "-checkend", "604800"], timeout=5
+        )
+        for ext, raw in zip(("crt", "key"), pair):
+            dest = keys / f"{i}.{ext}"
+            if os.path.lexists(dest):
+                require(private_file(dest) == raw)
+            else:
+                pending[dest] = raw
+    keys.mkdir(mode=0o700, exist_ok=True)
+    for dest, raw in pending.items():
+        with dest.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(raw)
+
+
 def render(image):
     import deployment
+
+    import pilot
 
     site = pilot.profile()
     root = Path.home()
@@ -78,46 +135,10 @@ def render(image):
         and site.assignment == "https"
         and deployment.load(edge / "deployment.json") == site
         and not site.platform_ip
-        and not site.additional_desktops
         and re.fullmatch("sha256:[a-f0-9]{64}", image)
     )
     pilot.configure(retain=True)
-    keys = edge / "private/site"
-    keys.mkdir(mode=0o700, exist_ok=True)
-    for i, name in enumerate(site.plan()["dns"]):
-        (folder,) = (edge / "private/data/caddy/certificates").glob("*/" + name)
-        for ext in ("crt", "key"):
-            src = folder / (name + "." + ext)
-            require(
-                src.is_file() and src.resolve() == src and src.stat().st_uid == 1000
-            )
-            dst = keys / (str(i) + "." + ext)
-            if not dst.exists():
-                dst.write_bytes(src.read_bytes())
-            require(dst.read_bytes() == src.read_bytes())
-        reply = subprocess.check_output(
-            [
-                "openssl",
-                "x509",
-                "-in",
-                keys / f"{i}.crt",
-                "-noout",
-                "-checkhost",
-                name,
-            ]
-        )
-        require(b"does match" in reply)
-        subprocess.check_output(
-            [
-                "openssl",
-                "x509",
-                "-in",
-                keys / f"{i}.crt",
-                "-noout",
-                "-checkend",
-                "604800",
-            ]
-        )
+    stage_pairs(edge / "private", site)
     for d in ("links", "ingress", "clinical"):
         (edge / "private" / d).mkdir(mode=0o700, exist_ok=True)
     (edge / "Caddyfile.local").write_text(caddy((edge / "Caddyfile").read_text(), site))

@@ -128,6 +128,30 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(allowed(entry, image, home))
         self.assertFalse(allowed(entry, image + "x", home))
         self.assertFalse(allowed(entry, image, home.parent))
+        mac = dict(
+            entry,
+            Args=edge["MAC_CHECK"],
+            Mounts=[
+                dict(m, Source=str(folder / "Caddyfile.local"))
+                if m["Destination"] == "/etc/caddy/Caddyfile"
+                else m
+                for m in entry["Mounts"]
+            ]
+            + [
+                {
+                    "Type": "bind",
+                    "Destination": "/run/site",
+                    "Source": str(folder / "site"),
+                    "RW": False,
+                }
+            ],
+        )
+        self.assertTrue(allowed(mac, image, home))
+        self.assertFalse(allowed(dict(mac, Args=edge["COMMAND"]), image, home))
+        with patch.dict(mac["Mounts"][-1], Source=str(home / "real-certs")):
+            self.assertFalse(allowed(mac, image, home))
+        with patch.dict(mac["Mounts"][-1], RW=True):
+            self.assertFalse(allowed(mac, image, home))
         for record, field, value in (
             (entry["State"], "Status", "running"),
             (entry["Config"], "Labels", {}),
@@ -545,9 +569,11 @@ class DeploymentTests(unittest.TestCase):
         cfg = self.pair()
         calls = []
 
-        def probe(app, label, *, bookmark, route):
-            calls.append((app.cfg.desktop, label, route))
-            return not (app.cfg.desktop == "east-wing" and route == "wake")
+        def probe(app, label, *, bookmark, route, member):
+            self.assertEqual(app.cfg, cfg)
+            endpoint = member or app.cfg
+            calls.append((endpoint.desktop, label, route))
+            return not (endpoint.desktop == "east-wing" and route == "wake")
 
         with patch.object(workspace.Workspace, "probe", probe):
             results = workspace.Workspace(cfg).routes()

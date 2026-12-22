@@ -302,6 +302,7 @@ EDGE_FILES = (
     "pilot/render-routes",
     "pilot/Caddyfile",
     "tests/check_employee_edge.py",
+    "netbird/mac_gateway.py",
     "pilot/platform_caddy.py",
     "pilot/CADDY.md",
     "pilot/edge-compose.yaml",

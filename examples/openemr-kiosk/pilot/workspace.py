@@ -107,8 +107,10 @@ def browser_expiry(cfg):
     context = ssl.create_default_context()
     expiries = []
     names = cfg.plan()["dns"]
-    if len(names) != 4 or len(set(names)) != 4:
-        raise ValueError("Expected four local HTTPS names")
+    if len(names) != len(deployment.ROLES) + len(cfg.additional_desktops) or len(
+        set(names)
+    ) != len(names):
+        raise ValueError("Expected distinct local HTTPS names for every assignment")
     for name in names:
         if set(socket.gethostbyname_ex(name)[2]) != {"127.0.0.1"}:
             raise ValueError("Browser name is not local")
@@ -537,7 +539,6 @@ def local_binding(cfg, path):
         or cfg.controller_transport != "tailscale"
         or cfg.assignment != "https"
         or cfg.platform_ip
-        or cfg.additional_desktops
         or cfg.https_port < 1024
         or data["profile"] != cfg.fingerprint()
         or data["controller"] == cfg.controller
@@ -906,16 +907,26 @@ class Workspace:
             for i, member in enumerate(members, 1):
                 key = route if i == 1 else f"{route}_{i}"
                 try:
-                    results[key] = Workspace(member).probe(
-                        label, bookmark=True, route=route
+                    results[key] = self.probe(
+                        label,
+                        bookmark=True,
+                        route=route,
+                        member=member if label == "desktop" else None,
                     )
                 except (OSError, ValueError, subprocess.SubprocessError):
                     results[key] = False
         return results
 
-    def probe(self, label, *, discovery=False, bookmark=False, route=None):
+    def probe(self, label, *, discovery=False, bookmark=False, route=None, member=None):
         if label not in deployment.ROLES or (discovery and label != "login"):
             return False
+        # Keep the transport bound to the whole enrolled roster. Only the
+        # desktop hostname and its Origin can vary between assignments.
+        if member is not None and (
+            label != "desktop" or member not in self.cfg.profiles()
+        ):
+            return False
+        endpoint = self.cfg if member is None else member
         path = "/workspace" if label == "desktop" else "/"
         extra = []
         if route is not None:
@@ -935,11 +946,11 @@ class Workspace:
                         "-H",
                         "X-DOD-Request: 1",
                         "-H",
-                        "Origin: " + self.cfg.origin(label),
+                        "Origin: " + endpoint.origin(label),
                     ]
                 )
-        host = self.cfg.host(label)
-        origin = self.cfg.origin(label)
+        host = endpoint.host(label)
+        origin = endpoint.origin(label)
         if self.local:
             ip = "127.0.0.1"
         elif self.cfg.platform_ip:
@@ -1039,7 +1050,7 @@ class Workspace:
             def probe(label, **options):
                 if label == "desktop" and self.cfg.additional_desktops:
                     return all(
-                        Workspace(m).probe(label, **options)
+                        self.probe(label, member=m, **options)
                         for m in self.cfg.profiles()
                     )
                 return self.probe(label, **options)

@@ -6,6 +6,7 @@ import os
 import re
 import runpy
 import secrets
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,53 @@ COMMAND = [
     "--adapter",
     "caddyfile",
 ]
+
+
+MAC_CHECK = ["15", "/bin/sh", "/run/routes/verify-local"]
+# Keep the private listener inside a disposable network namespace. Both
+# reverse proxies deliberately have no upstream, so 502 proves the route was
+# selected. No user, token, resolver, real certificate or clinic is involved.
+PROBE = r"""
+set -eu
+caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+pid=$!
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
+request() {
+    curl -q --noproxy '*' --max-time 2 -sS -o /dev/null -w '%{http_code}' \
+        --cacert "/run/site/$1.crt" --resolve "$2:$PORT:$3" \
+        -H 'X-DOD-Clinic: api' -H 'X-NetBird-User: invalid@example.invalid' \
+        -X "$4" "https://$2:$PORT$5"
+}
+i=0
+for host in $BROWSER_NAMES; do
+    if [ "$i" = 0 ]; then
+        n=0
+        until [ "$(request "$i" "$host" 127.0.0.3 GET /_pilot/tls 2>/dev/null)" = 204 ]; do
+            kill -0 "$pid"
+            n=$((n+1))
+            [ "$n" -lt 40 ] || exit 1
+            sleep 0.1
+        done
+    fi
+    [ "$(request "$i" "$host" 127.0.0.3 GET /_pilot/tls)" = 204 ]
+    case "$host" in
+        "$DOD_CLINIC_HOST")
+            [ "$(request "$i" "$host" 127.0.0.3 POST /oauth2/default/token)" = 403 ]
+            [ "$(request "$i" "$host" 127.0.0.3 GET /apis/default/fhir/Patient)" = 403 ]
+            [ "$(request "$i" "$host" 127.0.0.1 POST /oauth2/default/token)" = 502 ]
+            ;;
+        "$DOD_LOGIN_HOST")
+            [ "$(request "$i" "$host" 127.0.0.3 GET /api/users)" = 503 ]
+            ;;
+        *)
+            [ "$(request "$i" "$host" 127.0.0.3 GET /)" = 502 ]
+            [ "$(request "$i" "$host" 127.0.0.1 GET /)" = 503 ]
+            ;;
+    esac
+    i=$((i+1))
+done
+[ "$i" = 5 ]
+"""
 
 
 def retained(image, base, expected):
@@ -78,11 +126,14 @@ def abandoned(info, image, home):
         and info["HostConfig"]["NetworkMode"] == "none"
         and info["Config"]["User"] == f"{os.getuid()}:{os.getgid()}"
         and info["Path"] == "/usr/bin/timeout"
-        and info["Args"] == COMMAND
+        and (info["Args"] == COMMAND or info["Args"] == MAC_CHECK)
     ):
         return False
     mounts = info["Mounts"]
-    if len(mounts) != 4 or any(m["Type"] != "bind" or m["RW"] for m in mounts):
+    mac = info["Args"] == MAC_CHECK
+    if len(mounts) != (5 if mac else 4) or any(
+        m["Type"] != "bind" or m["RW"] for m in mounts
+    ):
         return False
     paths = {m["Destination"]: Path(m["Source"]) for m in mounts}
     if "/run/routes" not in paths:
@@ -93,7 +144,8 @@ def abandoned(info, image, home):
         and re.fullmatch(r"\.dod-route-check\.[a-zA-Z0-9]{8}", base.name) is not None
         and paths
         == {
-            "/etc/caddy/Caddyfile": base / "Caddyfile",
+            "/etc/caddy/Caddyfile": base / ("Caddyfile.local" if mac else "Caddyfile"),
+            **({"/run/site": base / "site"} if mac else {}),
             "/run/routes": base / "pair",
             "/run/controller.crt": base / "pair/proxy.crt",
             "/run/clinical": base / "pair/clinical",
@@ -250,45 +302,140 @@ def check(image=None):
     clinical.mkdir(mode=0o700)
     (clinical / "clinic.caddy").write_text(clinical_routes(pair))
     root = Path.cwd()
+    args = [
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--cap-drop=ALL",
+        "--cap-add=NET_BIND_SERVICE",
+        "--security-opt=no-new-privileges",
+        "--memory=128m",
+        "--pids-limit=64",
+        "--tmpfs",
+        "/tmp:mode=1777,nosuid,nodev,noexec",
+        "-v",
+        str(folder) + ":/run/routes:ro",
+        "-v",
+        str(clinical) + ":/run/clinical:ro",
+        "-v",
+        str(cert) + ":/run/controller.crt:ro",
+        "-e",
+        "XDG_CONFIG_HOME=/tmp/config",
+        "-e",
+        "XDG_DATA_HOME=/tmp/data",
+        "-e",
+        "DOD_CONTROLLER_NET=172.20.0.0/24",
+        *(arg for key, value in sites.items() for arg in ("-e", key + "=" + value)),
+        "--entrypoint",
+        "/usr/bin/timeout",
+        image,
+    ]
     validate(
         [
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--read-only",
-            "--user",
-            f"{os.getuid()}:{os.getgid()}",
-            "--cap-drop=ALL",
-            "--cap-add=NET_BIND_SERVICE",
-            "--security-opt=no-new-privileges",
-            "--memory=128m",
-            "--pids-limit=64",
-            "--tmpfs",
-            "/tmp:mode=1777,nosuid,nodev,noexec",
-            "-v",
-            str(folder) + ":/run/routes:ro",
-            "-v",
-            str(clinical) + ":/run/clinical:ro",
-            "-v",
-            str(cert) + ":/run/controller.crt:ro",
             "-v",
             str(root / "Caddyfile") + ":/etc/caddy/Caddyfile:ro",
             "-e",
-            "XDG_CONFIG_HOME=/tmp/config",
-            "-e",
-            "XDG_DATA_HOME=/tmp/data",
+            "CLOUDFLARE_API_TOKEN=" + "test" * 10,
             "-e",
             "DOD_PRIVATE_IP=100.64.0.10",
-            "-e",
-            "DOD_CONTROLLER_NET=172.20.0.0/24",
-            "-e",
-            # The pinned DNS plugin validates the length before loading.
-            "CLOUDFLARE_API_TOKEN=" + "test" * 10,
-            *(arg for key, value in sites.items() for arg in ("-e", key + "=" + value)),
-            "--entrypoint",
-            "/usr/bin/timeout",
-            image,
+            *args,
             *COMMAND,
+        ]
+    )
+    # The Mac serves a separate certificate per name. Exercise the actual
+    # renderer and TLS loader with private, synthetic input and no DNS token.
+    import mac_gateway
+
+    for name in pair.plan()["dns"]:
+        source = root / "data/caddy/certificates/test" / name
+        source.mkdir(mode=0o700, parents=True)
+        crt, key = (source / (name + "." + ext) for ext in ("crt", "key"))
+        subprocess.run(
+            [
+                "openssl",
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "10",
+                "-subj",
+                "/CN=" + name,
+                "-addext",
+                "subjectAltName=DNS:" + name,
+                "-keyout",
+                key,
+                "-out",
+                crt,
+            ],
+            check=True,
+            timeout=10,
+            stderr=subprocess.DEVNULL,
+        )
+        crt.chmod(0o600)
+        key.chmod(0o600)
+    # A rejected final pair must leave no partially populated site directory.
+    first = pair.plan()["dns"][0]
+    seed = root / "data/caddy/certificates/test" / first
+    last_key, last_cert = key.read_bytes(), crt.read_bytes()
+    key.write_bytes((seed / (first + ".key")).read_bytes())
+    try:
+        mac_gateway.stage_pairs(root, pair)
+    except ssl.SSLError:
+        pass
+    else:
+        raise ValueError("Accepted a mismatched key")
+    crt.write_bytes((seed / (first + ".crt")).read_bytes())
+    try:
+        mac_gateway.stage_pairs(root, pair)
+    except (ValueError, subprocess.CalledProcessError):
+        pass
+    else:
+        raise ValueError("Accepted another hostname")
+    if (root / "site").exists():
+        raise ValueError("Published an incomplete browser certificate set")
+    key.unlink()
+    crt.write_bytes(last_cert)
+    try:
+        mac_gateway.stage_pairs(root, pair)
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("Accepted missing private key")
+    if (root / "site").exists():
+        raise ValueError("Published partial credentials")
+    key.write_bytes(last_key)
+    key.chmod(0o600)
+    mac_gateway.stage_pairs(root, pair)
+    mac_gateway.stage_pairs(root, pair)
+    (folder / "verify-local").write_text(PROBE)
+    local = root / "Caddyfile.local"
+    local.write_text(mac_gateway.caddy((root / "Caddyfile").read_text(), pair))
+    validate(
+        [
+            "-v",
+            str(local) + ":/etc/caddy/Caddyfile:ro",
+            "-v",
+            str(root / "site") + ":/run/site:ro",
+            "-e",
+            "DOD_CONTROLLER_IP=127.0.0.2",
+            "-e",
+            "DOD_PRIVATE_IP=127.0.0.3",
+            "-e",
+            "BROWSER_NAMES=" + " ".join(pair.plan()["dns"]),
+            "-e",
+            f"PORT={pair.https_port}",
+            "--tmpfs",
+            "/run/ingress:mode=1777,nosuid,nodev,noexec",
+            "--log-driver=none",
+            *args,
+            *MAC_CHECK,
         ]
     )
 

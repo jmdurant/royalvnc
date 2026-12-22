@@ -118,6 +118,88 @@ class ControllerMoveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 move.check_backup(volume(invalid))
 
+    def test_two_desktops_use_one_local_binding_and_no_remote_transport(self):
+        from unittest.mock import MagicMock
+
+        second = deployment.Desktop(
+            "west", 2210, "10.96.91.46", "west-care", "West clinical"
+        )
+        site = replace(self.site, additional_desktops=(second,))
+        target = replace(self.target, additional_desktops=(second,))
+        file = self.base / "controller-local.json"
+        file.write_text(json.dumps(move.binding(site, target)))
+        file.chmod(0o600)
+        with (
+            patch.object(workspace, "BASE", self.base),
+            patch.object(deployment, "MAC", file),
+            patch.object(deployment, "load", return_value=site),
+            patch.object(
+                workspace.socket,
+                "gethostbyname_ex",
+                return_value=("x", [], ["127.0.0.1"]),
+            ) as dns,
+            patch.object(workspace, "output") as cmd,
+        ):
+            app = workspace.Workspace(site)
+            self.assertEqual(app.local, target)
+            with self.assertRaises(ValueError):
+                workspace.local_binding(self.site, file)
+            dest = site.origin("login")
+            cmd.return_value = (
+                f"302 {dest}/oauth2/auth?client_id=netbird-dashboard"
+                f"&redirect_uri={dest}/api/reverse-proxy/callback"
+                "&code_challenge_method=S256&state=test&code_challenge=" + "a" * 43
+            )
+            results = app.routes()
+            self.assertEqual(len(results), 9)
+            self.assertTrue(all(results.values()))
+            self.assertEqual(cmd.call_count, 9)
+            hosts = [a.args[0] for a in dns.call_args_list]
+            for m in site.profiles():
+                self.assertEqual(hosts.count(m.host("desktop")), 4)
+                wake = [
+                    c.args[0]
+                    for c in cmd.call_args_list
+                    if c.args[0][-1] == m.origin("desktop") + "/workspace/wake"
+                ]
+                self.assertEqual(len(wake), 1)
+                self.assertIn("Origin: " + m.origin("desktop"), wake[0])
+            for call in cmd.call_args_list:
+                args = call.args[0]
+                self.assertEqual(args[0], "/usr/bin/curl")
+                self.assertTrue(
+                    args[args.index("--resolve") + 1].endswith(":22443:127.0.0.1")
+                )
+            self.assertFalse(
+                app.probe("desktop", member=replace(self.site, desktop="unassigned"))
+            )
+            self.assertFalse(app.probe("login", member=self.site))
+            self.assertEqual(cmd.call_count, 9)
+            dns.return_value = ("x", [], ["100.66.1.2"])
+            self.assertFalse(any(app.routes().values()))
+            self.assertEqual(cmd.call_count, 9)
+            dns.return_value = ("x", [], ["127.0.0.1"])
+            ctx = MagicMock()
+            conn = ctx.wrap_socket.return_value.__enter__.return_value
+            conn.getpeercert.side_effect = [
+                {"notAfter": f"Jan  {n} 08:06:00 2027 GMT"} for n in (3, 4, 2, 5, 1)
+            ]
+            with (
+                patch.object(workspace.ssl, "create_default_context", return_value=ctx),
+                patch.object(workspace.socket, "create_connection"),
+            ):
+                self.assertEqual(
+                    workspace.browser_expiry(site),
+                    workspace.ssl.cert_time_to_seconds("Jan  1 08:06:00 2027 GMT"),
+                )
+                self.assertEqual(
+                    [
+                        c.kwargs["server_hostname"]
+                        for c in ctx.wrap_socket.call_args_list
+                    ],
+                    site.plan()["dns"],
+                )
+
     def test_gateway_preserves_private_clinic_and_certificate_boundaries(self):
         path = move.ROOT / "pilot"
         config = mac_gateway.caddy((path / "Caddyfile").read_text(), self.site)

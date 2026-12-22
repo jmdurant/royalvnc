@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from pilot import admin, clinic, deployment, observe, registration
+from pilot import admin, clinic, deployment, observe, registration, workspace
 
 ROOT = Path.cwd()
 if (
@@ -154,6 +154,7 @@ def switch(initial):
     )
 
     def confirm(app, action, revision, data, loaded):
+        assert app.local is None and app.desk.parent == ROOT
         req = json.loads(data)
         assert req["registrations"] == {
             second.desktop: registration.pin(initial[second.desktop])
@@ -488,6 +489,9 @@ if __name__ == "__main__":
         patch.multiple(
             clinic, LAB=ROOT, BASE=ROOT, SOCKET=shared, manager_subject=subject
         ),
+        # Never read a real Mac controller binding from the operator's home.
+        patch.object(workspace, "BASE", ROOT),
+        patch.object(deployment, "MAC", ROOT / "deployment.json"),
         patch.object(deployment, "load", return_value=site),
     ):
         if sys.argv[1] == "serve":

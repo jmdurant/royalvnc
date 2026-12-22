@@ -657,7 +657,13 @@ def binding(site, target):
 
 def edit_hosts(text, site, enable):
     names = site.plan()["dns"]
-    require(len(names) == 4 and site.assignment == "https" and not site.platform_ip)
+    require(
+        len(set(names))
+        == len(names)
+        == len(deployment.ROLES) + len(site.additional_desktops)
+        and site.assignment == "https"
+        and not site.platform_ip
+    )
     marker = "DesktopOnDemand " + site.fingerprint()[:16]
     block = f"# Begin {marker}\n127.0.0.1 " + " ".join(names) + f"\n# End {marker}\n"
     count = text.count(block)

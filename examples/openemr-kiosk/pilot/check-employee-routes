@@ -122,6 +122,7 @@ def controller_report(cfg, app, mode="stage", *, removed=()):
             "pilot/clinic_routes.py",
             "pilot/Caddyfile",
             "tests/check_employee_edge.py",
+            "netbird/mac_gateway.py",
             "netbird/pilot.py",
             "netbird/proxy_check.py",
             "netbird/proxy_source.py",
@@ -132,7 +133,11 @@ def controller_report(cfg, app, mode="stage", *, removed=()):
             path = ROOT / name
             if not path.is_file() or path.resolve() != path:
                 raise SystemExit("Expected plain source files")
-            prefix = "controller/" if name.startswith("netbird/") else ""
+            prefix = (
+                "controller/"
+                if name.startswith("netbird/") and path.name != "mac_gateway.py"
+                else ""
+            )
             archive.add(path, arcname=prefix + path.name, recursive=False)
     command = shlex.join(
         ["bash", "-c", VERIFY, "--", cfg.fingerprint(), mode, *removed]
@@ -142,7 +147,7 @@ def controller_report(cfg, app, mode="stage", *, removed=()):
         input=payload.getvalue(),
         capture_output=True,
         check=False,
-        timeout=150,
+        timeout=230,
     )
     if result.returncode:
         if b"check-failed=isolated-caddy" in result.stderr.splitlines():
@@ -229,7 +234,7 @@ def main():
     verify_manager(cfg, app, report)
     count = verify_entry(app)
     print(
-        f"PASS controller peers, Google memberships, Directory approvals, clinic bindings, active routes, TLS pin, login discovery, {count} signed-out checks and isolated two-desktop Caddy validation"
+        f"PASS controller peers, Google memberships, Directory approvals, clinic bindings, active routes, TLS pin, login discovery, {count} signed-out checks and isolated two-desktop Caddy validation for both gateway modes"
     )
 
 

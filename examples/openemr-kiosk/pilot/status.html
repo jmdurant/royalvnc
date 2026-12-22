@@ -190,7 +190,7 @@ function render() {
                 expiry<=now()?'bad':expiry-now()<=30*86400?'warn':'good');
         }
         item(cert,'p','Checked '+date(c.checked)+'. Schedule renewal at least 30 days before expiry.','note');
-        if (data.local_controller) item(cert,'p','The Mac gateway uses four browser certificates. Renew them manually before the earliest expiry.','note');
+        if (data.local_controller) item(cert,'p','The Mac gateway needs a browser certificate for each site name. Renew them manually before the earliest expiry.','note');
     }
     const a = data.advisories, audit = id('audit');
     audit.replaceChildren(audit.firstElementChild);

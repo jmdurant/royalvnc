@@ -1,5 +1,20 @@
 # OpenEMR workspace test record
 
+## December 22 local roster and paired browser replay
+
+The installed Mac supervisor now keeps each desktop probe on the verified site connection. An isolated Caddy container booted the Mac configuration with five synthetic certificate pairs, a launcher, two desktops and two private clinical listeners. Each name passed a separate HTTPS request. The browser address denied the token and patient API paths. The desktop routes selected the intentionally absent proxy only on the browser address. The other address refused those routes. A missing key, mismatched key and different hostname each failed before browser keys were installed. The existing DNS-enabled configuration passed validation separately.
+
+The first Chrome onboarding run uncovered an accidental dependency on the operator's installed Mac profile in the test harness. After isolating that directory, the retained clinic drill passed. It loaded the stock OpenEMR module, refused both missing Google two-step enrollment and missing enforcement, staged disabled registration through the operator screen, retried activation and rollback and removed the second account after deactivation.
+
+| Two Proxmox guests and two search-only builds | Both identities observed, including probes | Two audited searches |
+| --- | ---: | ---: |
+| Original assignment order | 11.09 s | 6.57 s |
+| Test guests exchanged | 10.37 s | 4.82 s |
+
+Each run observed different grants and audit users. Logout revoked one grant while the other browser completed another search. Both profiles, guest overlays, relays and temporary controller processes were cleared. Both test VMs stopped and were retained. The [paired drill](sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic) uses synthetic external identities, the real module and a separate empty database. The timings exclude a real Google login.
+
+The employee gateway renderer and Mac agents were backed up and refreshed. The existing configuration and browser files matched before installation. The installed roster preflight, all five signed-out checks and a new snapshot restore passed. The employee site still serves one assignment.
+
 ## December 22 controller recovery and rotation
 
 - Restored a current private controller snapshot in a separate Linux VM on the same Mac. Booted the pinned NetBird 0.85.2 server with the saved configuration, staged replacements and original data again. All three isolated discovery requests passed. Ten encrypted values were checked. The first attempt could not read private inputs with capabilities dropped. Matching the unprivileged file owner fixed that without widening file access.
