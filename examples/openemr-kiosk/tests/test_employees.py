@@ -9,10 +9,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
-from access import policy
+from access import policy, refresh, suspension
 from broker.assignment import directory
 from maintenance.identity import asset
-from pilot import employees, roster
+from pilot import admin_inventory, employees, roster
 from proxmox import prewarm
 
 
@@ -185,14 +185,84 @@ class RosterTests(unittest.TestCase):
             desks, (current / "prewarm.list").read_text().splitlines()
         )
         self.assertIn(target, warm)
-        roster.save(
-            policy.suspension(first["google_id"]),
-            {"asset": asset(desks[first["email"]])},
-        )
+        self.check_account_controls(current, desks, access, clinic, warm)
         moved = roster.retire(current, key=asset(target), **self.kw)
         remaining = directory(moved / "assignments", None)
         self.assertEqual(list(remaining), [self.employee[1]["email"]])
         self.assertEqual(len(roster.private(moved / "access.json")["bindings"]), 1)
+
+    def check_account_controls(self, current, desks, access, clinic, warm):
+        boot = self.root / "boot"
+        boot.write_text(str(uuid4()))
+        self.enterContext(
+            patch.multiple(
+                suspension,
+                BOOT=boot,
+                ASSIGNMENTS=current / "assignments",
+                BINDINGS=current / "access.json",
+            )
+        )
+        self.enterContext(patch.object(policy, "now", return_value=100))
+        log = self.enterContext(patch.object(admin_inventory, "syslog"))
+        self.enterContext(
+            patch.multiple(
+                employees,
+                STAGING=self.root,
+                settings=lambda: (self.kw["entry"], self.kw["proxy"]),
+                read_loaded=lambda *_: self.kw["profile"],
+                reader=lambda: self.google.get,
+            )
+        )
+        email = self.employee[0]["email"]
+        initial = json.dumps([access, clinic], sort_keys=True)
+        bindings = access["bindings"]
+        refresh.publish(
+            policy.SNAPSHOT, 100, refresh.decisions(desks, bindings, self.google.get)
+        )
+        ref = admin_inventory.account_ref(desks, bindings, email)
+        self.assertTrue(all(policy.allowed(asset(d)) for d in desks.values()))
+
+        def execute(action, account=ref):
+            return admin_inventory.apply_access(
+                {"action": action, "account": account, "operation": "c" * 24},
+                desks,
+                bindings,
+                clinic,
+                warm,
+            )
+
+        with self.assertRaises(ValueError):
+            execute("stage-removal")
+        with self.assertRaises(ValueError):
+            execute("restore")
+        with self.assertRaises(ValueError):
+            execute("suspend", "a" * 64)
+        self.assertEqual(execute("suspend"), {"count": 2})
+        for desk in desks.values():
+            self.assertEqual(policy.allowed(asset(desk)), desk.email != email)
+        for action in ("suspend", "stage-removal"):
+            with self.assertRaises(ValueError):
+                execute(action)
+        updated = admin_inventory.account_ref(desks, bindings, email)
+        self.assertNotEqual(ref, updated)
+        with (
+            patch.dict(self.google["2"], isEnforcedIn2Sv=False),
+            self.assertRaises(ValueError),
+        ):
+            execute("stage-removal", updated)
+        self.assertEqual(list(self.root.glob("roster-*")), [current])
+        result = execute("stage-removal", updated)
+        self.assertEqual(result["count"], 2)
+        successor = self.root / result["roster"]
+        self.assertEqual(
+            list(directory(successor / "assignments", None)),
+            [self.employee[1]["email"]],
+        )
+        self.assertEqual(len((successor / "prewarm.list").read_text().splitlines()), 1)
+        self.assertEqual(json.dumps([access, clinic], sort_keys=True), initial)
+        self.assertEqual(directory(current / "assignments", None), desks)
+        self.assertNotIn("@", str(log.syslog.call_args_list))
+        self.assertIn("result=" + result["roster"], str(log.syslog.call_args_list))
 
     def test_reject_collisions_and_wrong_destinations(self):
         first, second = self.employee

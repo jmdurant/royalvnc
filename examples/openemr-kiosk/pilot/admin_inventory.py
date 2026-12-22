@@ -1,5 +1,6 @@
 """Run on the manager via the pinned admin SSH channel. No secrets on stdout."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -7,12 +8,13 @@ import re
 import socket
 import subprocess
 import sys
+import syslog
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 from uuid import UUID
 
-from access import policy, refresh, renewable
+from access import policy, refresh, renewable, suspension
 from broker.assignment import directory
 from maintenance.identity import asset
 from pilot import deployment, employees, peer_tls, roster
@@ -160,13 +162,96 @@ def compare_roster(
     require(seen == members.keys())
 
 
-def report(profile, label, requested=(), comparison=None):
+def account_ref(desks, access, email):
+    """Pin all grants, the immutable Directory identity and the current hold."""
+    grants = sorted(asset(d) for d in desks.values() if d.email == email)
+    require(grants)
+    uid = access[grants[0]]["google_id"]
+    require(
+        {key for key, item in access.items() if item["google_id"] == uid} == set(grants)
+    )
+    marker = policy.suspension(uid)
+    try:
+        details = marker.lstat()
+        held = [details.st_dev, details.st_ino, details.st_ctime_ns]
+    except FileNotFoundError:
+        held = None
+    return hashlib.sha256(json.dumps([grants, uid, held]).encode()).hexdigest()
+
+
+def apply_access(command, desks, access, clinic, selected):
+    """Serialise with the local suspension tool. No administrator-supplied VM IDs."""
+    require(command.keys() == {"account", "action", "operation"})
+    action, operation = command["action"], command["operation"]
+    require(
+        action in ("suspend", "stage-removal")
+        and re.fullmatch("[a-f0-9]{24}", operation)
+    )
+    folder = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(directory(suspension.ASSIGNMENTS, None) == desks)
+        require(roster.private(suspension.BINDINGS)["bindings"] == access)
+        targets = [
+            d
+            for d in desks.values()
+            if account_ref(desks, access, d.email) == command["account"]
+        ]
+        require(targets and len({d.email for d in targets}) == 1)
+        email = targets[0].email
+        key, uid, marker = suspension.find(email)
+        require(key in {asset(d) for d in targets} and uid == access[key]["google_id"])
+        require(os.path.samestat(os.fstat(folder), marker.parent.lstat()))
+        log = f"action={action} operation={operation} asset={key[:12]} grants={len(targets)}"
+        syslog.openlog("dod-access-admin", facility=syslog.LOG_AUTHPRIV)
+        syslog.syslog(syslog.LOG_NOTICE, log + " result=requested")
+        result = {"count": len(targets)}
+        try:
+            if action == "suspend":
+                require(suspension.apply(action, email, folder) == "suspended")
+                require(roster.private(marker)["asset"] == key)
+            else:
+                require(marker.exists() and len(targets) < len(desks))
+                entry, proxy = employees.settings()
+                scopes = employees.read_loaded(
+                    "oauth-client-profiles.json", "oauth-client-profiles.json"
+                )
+                employees.STAGING.mkdir(mode=0o700, exist_ok=True)
+                version = roster.stage_removal(
+                    employees.STAGING,
+                    desks,
+                    {"bindings": access},
+                    clinic,
+                    selected,
+                    entry=entry,
+                    proxy=proxy,
+                    key=key,
+                    profile=scopes,
+                    lookup=employees.reader(),
+                )
+                result["roster"] = version.name
+            require(all(policy.subject(asset(d)) is None for d in targets))
+            require(directory(suspension.ASSIGNMENTS, None) == desks)
+            require(roster.private(suspension.BINDINGS)["bindings"] == access)
+        except Exception:
+            syslog.syslog(syslog.LOG_WARNING, log + " result=unconfirmed")
+            raise
+        syslog.syslog(
+            syslog.LOG_NOTICE, log + " result=" + result.get("roster", "suspended")
+        )
+        return result
+    finally:
+        os.close(folder)
+
+
+def report(profile, label, requested=(), comparison=None, command=None):
     cfg = deployment.load(deployment.MANAGER, owner=0)
     require(cfg.fingerprint() == profile and cfg.node == socket.gethostname())
     before = employees.audit(profile)
     desks = directory(employees.CONFIG / "assignments", cfg.assigned("workspace"))
     members = cfg.require_assignments(desks)
-    clinic = employees.read_loaded("clinic.json", "handoff.json")["bindings"]
+    loaded = employees.read_loaded("clinic.json", "handoff.json")
+    clinic = loaded["bindings"]
     access = roster.private(renewable.CONFIG / "access.json")["bindings"]
     warm = employees.CONFIG / "prewarm.list"
     selected = (
@@ -196,6 +281,7 @@ def report(profile, label, requested=(), comparison=None):
                 "vmid": member.vmid,
                 "uuid": d.uuid,
                 "email": d.email,
+                "account": account_ref(desks, access, d.email),
                 "staff": None if member.application else clinic[key]["uuid"],
                 "state": state,
                 "warm": d in selected,
@@ -236,6 +322,9 @@ def report(profile, label, requested=(), comparison=None):
     require(directory(employees.CONFIG / "assignments", None) == desks)
     require(employees.read_loaded("clinic.json", "handoff.json")["bindings"] == clinic)
     require(roster.private(renewable.CONFIG / "access.json")["bindings"] == access)
+    if command is not None:
+        require(not label and not requested and comparison is None)
+        return apply_access(command, desks, access, loaded, selected)
     return {"site": proposed.settings(), "rows": rows, "verified": verified}
 
 
@@ -245,12 +334,24 @@ if __name__ == "__main__":
         sys.stdin.buffer.read(65536), object_pairs_hook=deployment.unique
     )
     require(isinstance(request["addresses"], list))
-    print(
-        json.dumps(
-            report(
-                *sys.argv[1:],
-                requested=request["addresses"],
-                comparison=request["comparison"],
+    os.umask(0o077)
+    if request["command"] is not None:
+        # Exclude coordinated manager upgrades while checking the installed bindings.
+        with open("/run/dod-install-employees.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            print(
+                json.dumps(
+                    report(
+                        *sys.argv[1:],
+                        request["addresses"],
+                        request["comparison"],
+                        request["command"],
+                    )
+                )
+            )
+    else:
+        print(
+            json.dumps(
+                report(*sys.argv[1:], request["addresses"], request["comparison"])
             )
         )
-    )

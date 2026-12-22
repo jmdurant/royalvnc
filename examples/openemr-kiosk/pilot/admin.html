@@ -55,6 +55,14 @@ input {width:17px;height:17px;accent-color:var(--teal);margin:0}
 #changes p {font-size:14px}
 #review button {width:100%}
 footer {padding:19px 0}
+button.caution {color:#993e1e;border-color:#cd8c74;margin-top:13px}
+#confirm {margin:20px auto;max-width:580px;border-top:4px solid #b05c31}
+#confirm .actions {margin-top:19px;justify-content:flex-end}
+#confirm button.caution {color:white;background:#953b1a;margin:0}
+#confirm button.caution:disabled {background:#f3e6df;color:#876e65}
+#confirm input {display:block;width:100%;height:auto;font:inherit;font-size:16px;font-weight:400;border:1px solid #91abb3;padding:10px;border-radius:7px;margin-top:5px}
+#who {display:block;margin:14px 0 3px}
+#targets {margin:6px 0 16px;padding-left:22px}
 [hidden] {display:none!important}
 @media(max-width:800px){.layout {grid-template-columns:minmax(0,1fr)}main{padding:18px}.bar{margin:23px 0 17px}}
 @media(max-width:520px){.form{grid-template-columns:minmax(0,1fr);gap:12px}.panel{padding:17px}.brand{font-size:16px}header{gap:8px}.bar{gap:16px}h3{font-size:16px}}
@@ -64,16 +72,25 @@ footer {padding:19px 0}
 <main>
 <header>
 <div class="brand"><span class="logo" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M12 17v4M7 21h10M9 10h6m-3-3v6"/></svg></span>Workspace administration</div>
-<span class="pill neutral">Local review</span>
+<span class="pill neutral" id="mode">Local review</span>
 </header>
-<div class="bar"><div><h1>Desktop assignments</h1><p>Review OpenEMR staff groups and choose who should get each desktop.</p></div>
+<div class="bar"><div><h1 id="heading">Desktop assignments</h1><p id="intro">Review OpenEMR staff groups and choose who should get each desktop.</p></div>
 <button id="refresh" disabled>Refresh records</button></div>
 <div id="notice" class="notice" role="status" aria-live="polite">Checking the clinic and Proxmox manager…</div>
+<section id="confirm" class="panel" hidden aria-labelledby="question">
+<h2 id="question"></h2><p id="impact"></p>
+<strong id="who"></strong><ul id="targets"></ul>
+<label>Type the full employee email to confirm<input id="match" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<div class="actions"><button id="cancel">Cancel</button><button class="caution" id="apply" disabled>Confirm</button></div>
+</section>
 <div id="board" hidden class="layout">
 <section class="column" aria-labelledby="desktops"><div class="row"><h2 id="desktops">Applications</h2><small id="count"></small></div>
 <div class="column" id="cards"></div>
 </section>
 <aside class="column">
+<section class="panel" hidden id="guide"><h2>Account controls</h2>
+<p>Suspension blocks every workspace assigned to the employee on this manager at the next access check. Unsaved work may be lost.</p>
+<p class="hint">Check session cleanup and revoke external access separately. A staged removal stays inactive until deployment. Restoration requires an operator check on the manager.</p></section>
 <section class="panel"><h2>OpenEMR staff</h2><div id="staff"></div><p class="hint">Only active staff with a unique Google sign-in email and direct access groups appear here.</p></section>
 <section class="panel" id="review"><h2>Proposed changes</h2><div id="changes"></div>
 <button id="save" class="primary" disabled>Save for review</button>
@@ -87,7 +104,7 @@ footer {padding:19px 0}
 let key=location.hash.slice(1);
 history.replaceState(null,'','/');
 const $=id=>document.getElementById(id);
-let model, picks=[];
+let model, picks=[], pending;
 function el(tag,text,cls) {
  const n=document.createElement(tag);
  if (text!==undefined) n.textContent=text;
@@ -142,7 +159,17 @@ function card(m){
    const line=el('div',undefined,'list row');
    line.append(el('strong',m.email),el('small',m.warm?'Warm start selected':'On demand'));
    box.append(line);
-   if(m.state!=='Assigned') box.append(el('p','Review the current identity and access before adding assignments.','hint'));
+   if(model.manage) {
+     const same=model.machines.filter(item=>item.account===m.account);
+     const held=m.state==='Suspended';
+     if(same[0]!==m)box.append(el('p','Managed together with VM '+same[0].vmid+'.','hint'));
+     else if(held && same.length===model.machines.length)box.append(el('p','Access is suspended. Keep at least one other employee before staging removal.','hint'));
+     else {
+       const button=el('button',held?'Review removal':'Review suspension','caution');
+       button.onclick=()=>prepare(m.account,held?'stage-removal':'suspend');
+       box.append(button,el('p','Applies to '+same.length+(same.length===1?' desktop.':' desktops.'),'hint'));
+     }
+   } else if(m.state!=='Assigned') box.append(el('p','Review the current identity and access before adding assignments.','hint'));
    return box;
  }
  const eligible=model.people.filter(p=>available(p,m));
@@ -171,6 +198,12 @@ function card(m){
 }
 function render(data) {
  model=data; picks=[];
+ if(model.manage) {
+   document.title=$('heading').textContent='Employee access';
+   $('mode').textContent='Live assignments';$('mode').className='pill warning';
+   $('intro').textContent='Manage access to commissioned desktops on this manager.';
+   $('review').hidden=true;$('guide').hidden=false;
+ }
  const current=model.machines.filter(m=>m.assigned).length;
  $('count').textContent=current+' assigned · '+(model.machines.length-current)+' unassigned';
  $('cards').replaceChildren(...model.machines.map(card));
@@ -189,10 +222,37 @@ function render(data) {
  $('time').textContent='Last checked '+new Date().toLocaleTimeString()+' · Refresh records to discard unsaved choices.';
 }
 function clear() {
- $('board').hidden=true;
- for(const id of ['staff','changes','cards','time']) $(id).replaceChildren();
- model=null;picks=[];
+ $('board').hidden=$('confirm').hidden=true;
+ $('match').value='';$('apply').disabled=true;
+ for(const id of ['staff','changes','cards','time','who','targets']) $(id).replaceChildren();
+ model=null;picks=[];pending=null;
 }
+async function prepare(account,action) {
+ const version=model.version;
+ clear();$('refresh').disabled=true;note('Checking affected desktops…');
+ try {
+   pending=await call('/prepare',{version,account,action});
+   const held=pending.action==='stage-removal';
+   $('question').textContent=held?'Stage removal from these desktops?':'Suspend access to these desktops?';
+   $('impact').textContent=held?'This prepares a private roster without this employee. The suspension stays in force. No route or VM will be deleted.':'This blocks access on the next workspace check. Unsaved work may be lost. Google, NetBird and OpenEMR accounts stay unchanged.';
+   $('who').textContent=pending.email;
+   for(const d of pending.desktops)$('targets').append(el('li',d.title+' · VM '+d.vmid));
+   $('apply').textContent=held?'Stage removal':'Suspend access';
+   $('confirm').hidden=false;note('');$('match').focus();
+ } catch {clear();note('Could not prepare this action. Refresh records and review the account.');$('refresh').disabled=false;}
+}
+$('match').oninput=()=>{$('apply').disabled=!pending || $('match').value!==pending.email;};
+$('cancel').onclick=()=>load();
+$('apply').onclick=async()=>{
+ if(!pending || $('match').value!==pending.email)return;
+ const {operation,email}=pending;
+ clear();note('Rechecking the assignments and recording the action…');
+ try{
+   const result=await call('/confirm',{operation,email});
+   note(result.roster?'Removal staged · '+result.roster+'. The live roster is unchanged.':'Access suspended for '+result.count+(result.count===1?' desktop.':' desktops.')+' Verify session and token cleanup separately.');
+ }catch{note('Action unconfirmed. Refresh the records and check the manager audit before trying again.');}
+ finally{$('refresh').disabled=false;}
+};
 async function load(){
  clear();
  if(!key){note('Reopen Workspace administration from the Mac to start a private review.');return;}

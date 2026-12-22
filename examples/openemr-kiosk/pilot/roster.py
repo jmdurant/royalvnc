@@ -208,6 +208,30 @@ def retire(current, *, entry, proxy, key, profile, lookup):
     desks = directory(current / "assignments", entry)
     access = private(current / "access.json")
     clinic = private(current / "clinic.json")
+    warm = current / "prewarm.list"
+    selected = {}
+    if warm.exists() or warm.is_symlink():
+        check_file(warm)
+        selected = prewarm.select(desks, warm.read_text().splitlines())
+    return stage_removal(
+        current.parent,
+        desks,
+        access,
+        clinic,
+        selected,
+        entry=entry,
+        proxy=proxy,
+        key=key,
+        profile=profile,
+        lookup=lookup,
+    )
+
+
+def stage_removal(
+    root, desks, access, clinic, selected, *, entry, proxy, key, profile, lookup
+):
+    """Rebuild from the exact reviewed records without modifying the active set."""
+    check_file(root, folder=True)
     validate(desks, access, clinic, profile, entry, proxy)
     indexed = {asset(d): d for d in desks.values()}
     require(key in indexed and len(indexed) > 1)
@@ -218,31 +242,29 @@ def retire(current, *, entry, proxy, key, profile, lookup):
         marker["asset"] in retiring and all(policy.subject(k) is None for k in retiring)
     )
     require(retiring < indexed.keys())
-    selected = []
-    warm = current / "prewarm.list"
-    if warm.exists() or warm.is_symlink():
-        check_file(warm)
-        for desk, expected in prewarm.select(
-            desks, warm.read_text().splitlines()
-        ).items():
-            require(
-                prewarm.binding(desk, access["bindings"][asset(desk)]["google_id"])
-                == expected
-            )
-            if asset(desk) not in retiring:
-                selected.append(desk)
-    for k in retiring:
-        del indexed[k]
-        del access["bindings"][k]
-        clinic["bindings"].pop(k, None)
+    for desk, expected in selected.items():
+        require(
+            desk in indexed.values()
+            and prewarm.binding(desk, access["bindings"][asset(desk)]["google_id"])
+            == expected
+        )
+
+    def remaining(records):
+        return {
+            **records,
+            "bindings": {
+                k: row for k, row in records["bindings"].items() if k not in retiring
+            },
+        }
+
     return write_version(
-        current.parent,
+        root,
         entry,
         proxy,
-        indexed.values(),
-        access,
-        clinic,
-        selected,
+        [desk for k, desk in indexed.items() if k not in retiring],
+        remaining(access),
+        remaining(clinic),
+        [desk for desk in selected if asset(desk) not in retiring],
         profile,
         lookup,
     )

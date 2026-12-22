@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 employee access controls
+
+Ran the [disposable pair with Chrome](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) against two active provider registrations. Chrome exercised the local HTTP console, including cancellation, a mismatched address, a fresh confirmation, five viewport widths and readback. The test used synthetic Google decisions, a local copy of the manager records and the actual suspension and roster writers. OpenEMR and MariaDB processed the searches and token revocation.
+
+The first provider lost guest, bookmark and handoff access with a valid lease. The first API retry failed, both token types were revoked and the previously issued token failed. The second provider's search succeeded. Cleanup was observed 1.49 seconds after starting the automated Chrome review, including browser launch and cancellation. This is a single lab observation. It does not measure the delay from a live operator click to revocation.
+
+Staging left the active records unchanged. The harness then switched the disposable roster, verified all four record sets and checked the previous broker state still denied the removed employee. The separate three-grant test checked two desktops for one person, a second person, changed account references, and a failed Directory check for the remaining employee. All 364 Python tests passed.
+
+Installed both [operator launchers](pilot/EMPLOYEES.md#suspend-access-and-stage-removal) and updated the manager's roster helper after an idle rehearsal. Installed route, TLS and Directory checks passed. The retained manager still had one approved and eligible employee, zero suspensions and no running desktops. The retained pilot was not used for a suspension or removal.
+
 ## December 22 staff assignment review
 
 - **Retained pilot.** Installed [Workspace Administration.command](pilot/EMPLOYEES.md#review-assignments-on-the-mac) on the operator Mac. The SSO module found one eligible linked clinician. The manager returned one assigned desktop and one unassigned lab VM. Chrome exercised the private console at 320, 390, 768, 1024 and 1440 pixels. Selection, reset, save, refresh, revalidation against the real Google Directory, private file permissions, redacted audit events and loss of access on page reload passed. The test stored its proposal in a temporary directory. It did not activate the assignment.

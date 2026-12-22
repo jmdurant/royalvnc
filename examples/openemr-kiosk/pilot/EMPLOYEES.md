@@ -31,6 +31,17 @@ Verification refreshes the staff, desktop and Google checks and compares the pro
 
 To repeat the Chrome check, set `CHROME_BIN` to the Chrome executable and make `puppeteer-core` available to Node. Run `python3 -B tests/check-admin "$LABEL"` with a single eligible clinician and the retained secondary lab VM. This checks the live read paths and saves to a temporary directory. See the [disposable pair](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) for multi-user testing.
 
+## Suspend access and stage removal
+
+**Workspace Access.command** is a separate live control for the operator Mac. Keep **Workspace Administration.command** for reviewing proposed assignments. The review server has no live action endpoints. Neither launcher belongs on employee desktops.
+
+1. Install the matching [manager tools](#install-or-update). From `examples/openemr-kiosk` run `python3 -B -m pilot.admin --access --install`. This checks the commissioned inventory and places the access launcher beside the review launcher. Reinstall after code updates. Run `python3 -B -m pilot.admin --access --check` to read counts without opening a browser.
+2. Open **Workspace Access.command**. Choose **Review suspension** and check the list of affected VMs. This blocks **every application for that Google identity on this manager**. It can interrupt work. To cancel, use **Cancel**. To proceed, type the exact primary email and choose **Suspend access** within two minutes. A confirmation is single-use. A refresh cancels it.
+3. Refresh and verify **Suspended** on each affected desktop. Confirm the session stopped, the browser profile was removed and the clinical grants were revoked. Follow [external offboarding](#remove-an-employee) separately. If the result is unconfirmed, inspect the current state before retrying. If the clinic or the Mac is unavailable, use the [manager suspension tool](../access/README.md#suspend-an-assigned-employee) directly. Only that tool can restore access after the required checks.
+4. With at least one other employee remaining, choose **Review removal** for a suspended employee. Confirm the address again. This stages a private `/root/dod-rosters/roster-*` revision on the manager from the current records. It excludes all of that employee's desktops, Directory bindings, clinic handoffs and scheduled starts. The remaining accounts must still pass Directory checks. This does not activate a new configuration, erase a VM or lift a suspension. Retain the revision name for cutover.
+
+The manager compares the commissioned identities, assignment files and current suspension before acting. A change requires a fresh review. Check the private Mac `administration/audit.jsonl` and `sudo journalctl -t dod-access-admin` on the manager. Match the Mac revision to the manager operation ID. The entries record the action and count without the employee email. Use the manager's sudo logs for operator attribution. Close the Terminal server with Control-C when finished.
+
 ## Verify the live assignment
 
 From the Mac application directory run these commands.

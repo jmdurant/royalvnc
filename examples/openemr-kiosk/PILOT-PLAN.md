@@ -68,7 +68,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [ ] Commission independent network paths and clinic API sockets for the additional enrolled guests. Verify both live route maps, group membership, addresses and assignment isolation before enabling two employee sign-ins.
 - [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
 - [x] [Review desktop assignments on the Mac](pilot/EMPLOYEES.md#review-assignments-on-the-mac) using OpenEMR groups, current Google two-step eligibility, private proposals and an audit log. [Exercise synthetic providers and a reviewer](TESTING.md#december-22-staff-assignment-review).
-- [ ] Add audited activation, suspension and removal to the operator screen. Verify onboarding and offboarding with two enrolled employees.
+- [x] [Suspend an employee and stage removal](pilot/EMPLOYEES.md#suspend-access-and-stage-removal) from the Mac. [Verify the two-provider Chrome flow](TESTING.md#december-22-employee-access-controls), including loss of access, token cleanup and the remaining employee's search.
+- [ ] Activate reviewed assignments and complete offboarding across the broker, external identities, network routes and VMs. Verify with two enrolled employees.
 - [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.
 
 **Before the next image build**, check [free space on both volumes](pilot/README.md#operator-dashboard) and the [recovery trial failures](TESTING.md#combined-image-browser-exercise). Reuse the existing networkless guests for diagnostics. Keep the current deployment on its commissioned VM. The new templates remain offline pending kernel, package, startup and enrollment checks.

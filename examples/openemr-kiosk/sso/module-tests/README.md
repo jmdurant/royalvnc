@@ -2,6 +2,8 @@
 
 ## Two clinicians on a disposable clinic
 
+The pair also exercises the operator's suspension and removal logic while both providers have sessions. To drive those actions through the actual console in headless Chrome, export `DOD_PAIR_ADMIN_CHROME=1`, set `CHROME_BIN` to the Chrome executable and make `puppeteer-core` available to Node before running the pair. The driver checks both synthetic addresses, cancellation, a mismatched email, confirmation and refresh. Without that flag the same operator methods run directly. Both paths use the isolated roster and test Directory responses. The retained manager is never a target of these writes.
+
 The pair exercise also runs the [assignment review](../../pilot/EMPLOYEES.md#review-assignments-on-the-mac) against real OpenEMR ACL records in the disposable database. It covers two authorized clinicians, an administrator, mixed group membership, an inactive account and mismatches between a proposal and a roster. Google responses for these synthetic accounts are fixtures. No new Workspace account, phone or MFA exemption is needed. Keep these users out of the retained clinic.
 
 The [retained kit](../../PILOT-PLAN.md#keep-the-harness-between-runs) supplies a pinned OpenEMR archive and the provider modules. Set `KIT` to that directory and `DOD_SEARCH_CANDIDATE` to the absolute path of the [verified search build](../../pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only). Use the same PHP, MariaDB and Composer prerequisites as the single-user lab.

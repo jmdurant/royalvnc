@@ -263,9 +263,129 @@ class AdminTests(unittest.TestCase):
                 ):
                     self.assertEqual(request(**change), (403, b"{}"))
                 self.assertEqual(request("/stage"), (403, b"{}"))
+                for path in ("/prepare", "/confirm"):
+                    self.assertEqual(request(path), (403, b"{}"))
                 self.review.read.assert_not_called()
                 self.assertEqual(request()[0], 200)
                 self.assertEqual(request("/save"), (409, b"{}"))
             finally:
                 server.shutdown()
                 thread.join(3)
+
+    def access_setup(self):
+        second = self.people[1]
+        primary = {**self.existing, "account": "a" * 64}
+        app = {**primary, "uuid": str(uuid4()), "vmid": self.app.vmid, "staff": None}
+        provider = {
+            **primary,
+            "uuid": str(uuid4()),
+            "staff": second["uuid"],
+            "account": "b" * 64,
+            "email": second["email"],
+            "vmid": self.clinic.vmid,
+        }
+        report = {
+            "rows": [primary, provider, app],
+            "site": json.loads(json.dumps(self.cfg.settings())),
+            "verified": {},
+        }
+        review = admin.Review(folder=self.folder, manage=True)
+        self.enterContext(patch.object(deployment, "load", return_value=self.cfg))
+        self.enterContext(patch.object(admin, "staff", return_value=self.people))
+
+        def transport(cfg, label, addresses=(), comparison=None, command=None):
+            self.assertEqual(cfg, self.cfg)
+            self.assertEqual(label, "")
+            if command:
+                return self.actions(command)
+            return report
+
+        self.actions = Mock(return_value={"count": 2})
+        self.enterContext(patch.object(admin, "inventory", side_effect=transport))
+        self.access_rows = report["rows"]
+        return review
+
+    def confirm(self, review, action="suspend"):
+        model = review.show()
+        result = review.prepare(
+            {
+                "account": model["machines"][0]["account"],
+                "version": model["version"],
+                "action": action,
+            }
+        )
+        self.assertEqual(
+            [d["vmid"] for d in result["desktops"]], [self.site.vmid, self.app.vmid]
+        )
+        return {"operation": result["operation"], "email": result["email"]}
+
+    def test_account_confirmation_is_exact_one_use_and_audited(self):
+        review = self.access_setup()
+        for change in (
+            {"email": self.people[1]["email"]},
+            {"operation": "1" * 24},
+            {"vmid": 1},
+        ):
+            data = self.confirm(review)
+            with self.assertRaises(ValueError):
+                review.commit_access({**data, **change})
+            with self.assertRaises(ValueError):
+                review.commit_access(data)
+        self.actions.assert_not_called()
+        data = self.confirm(review)
+        self.assertEqual(review.commit_access(data), {"count": 2})
+        self.actions.assert_called_once_with(
+            {"action": "suspend", "account": "a" * 64, "operation": data["operation"]}
+        )
+        with self.assertRaises(ValueError):
+            review.commit_access(data)
+        audit = (self.folder / "audit.jsonl").read_text()
+        self.assertNotIn("@", audit)
+        self.assertNotIn("a" * 64, audit)
+        self.assertEqual(
+            [json.loads(row)["action"] for row in audit.splitlines()][-2:],
+            ["suspend-requested", "suspend"],
+        )
+
+    def test_access_invalidated_by_expiry_refresh_or_changed_bindings(self):
+        review = self.access_setup()
+        with patch.object(admin.time, "monotonic", return_value=10):
+            data = self.confirm(review)
+        with (
+            patch.object(admin.time, "monotonic", return_value=130),
+            self.assertRaises(ValueError),
+        ):
+            review.commit_access(data)
+        data = self.confirm(review)
+        review.show()
+        with self.assertRaises(ValueError):
+            review.commit_access(data)
+        for change in (
+            {"uuid": str(uuid4())},
+            {"account": "c" * 64},
+            {"state": "Suspended"},
+        ):
+            data = self.confirm(review)
+            with patch.dict(self.access_rows[2], change), self.assertRaises(ValueError):
+                review.commit_access(data)
+        for action in ("restore", "stage-removal", "activate"):
+            with self.assertRaises(ValueError):
+                self.confirm(review, action)
+        self.actions.assert_not_called()
+
+    def test_suspended_staff_can_be_removed_after_clinic_disablement(self):
+        review = self.access_setup()
+        self.people.pop(0)
+        for row in self.access_rows[::2]:
+            row["state"] = "Suspended"
+        with self.assertRaises(ValueError):
+            self.confirm(review)
+        data = self.confirm(review, "stage-removal")
+        self.actions.return_value = {"count": 2, "roster": "roster-" + "9" * 24}
+        self.assertEqual(review.commit_access(data), self.actions.return_value)
+        with self.assertRaises(ValueError):
+            admin.Review(folder=self.folder, manage=True, label="test")
+        with self.assertRaises(ValueError):
+            admin.Review(folder=self.folder, manage=True, candidate=Path("site.json"))
+        with self.assertRaises(ValueError):
+            review.save({})

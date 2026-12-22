@@ -47,7 +47,7 @@ def staff(cfg):
     return values["staff"]
 
 
-def inventory(cfg, label, addresses=(), comparison=None):
+def inventory(cfg, label, addresses=(), comparison=None, command=None):
     # Fixed reader code and arguments only. Browser requests cannot supply these.
     source = (HERE / "admin_inventory.py").read_bytes()
     loader = f"import sys; exec(compile(sys.stdin.buffer.read({len(source)}), 'admin_inventory.py', 'exec'))"
@@ -61,7 +61,9 @@ def inventory(cfg, label, addresses=(), comparison=None):
             "cd /opt/dod-workspace && " + cmd,
         ],
         input=source
-        + json.dumps({"addresses": addresses, "comparison": comparison}).encode(),
+        + json.dumps(
+            {"addresses": addresses, "comparison": comparison, "command": command}
+        ).encode(),
         capture_output=True,
         timeout=60,
         check=True,
@@ -104,9 +106,11 @@ def person(row):
     }
 
 
-def snapshot(current, report, linked, candidate=None):
+def snapshot(current, report, linked, candidate=None, *, manage=False):
     site = deployment.parse(report["site"])
     need(current.assignment == "https" and not current.application)
+    if manage:
+        need(not candidate and current == site)
     if candidate is not None:
         need(current == site)
         site = candidate
@@ -137,7 +141,7 @@ def snapshot(current, report, linked, candidate=None):
             ):
                 who = None
             state = row["state"]
-            if not who or who["email"] != email:
+            if (not who or who["email"] != email) and state != "Suspended":
                 state = "Check staff link"
             if state != "Assigned":
                 disabled.add(email.casefold())
@@ -168,12 +172,25 @@ def snapshot(current, report, linked, candidate=None):
                 ),
             }
         )
+        if manage:
+            need(assigned and re.fullmatch("[a-f0-9]{64}", row["account"]))
+            machines[-1]["account"] = row["account"]
     for address, item in people.items():
         item["available"] = address not in disabled
     public = {
         "machines": machines,
         "people": sorted(people.values(), key=lambda p: p["email"].casefold()),
     }
+    if manage:
+        for machine in machines:
+            need(
+                all(
+                    (m["email"] == machine["email"])
+                    == (m["account"] == machine["account"])
+                    for m in machines
+                )
+            )
+        public["manage"] = True
     public["version"] = digest([current.fingerprint(), site.fingerprint(), public])
     return public
 
@@ -295,7 +312,9 @@ def install(review):
         "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pilot.admin',run_name='__main__')",
         str(folder),
     ]
-    if review.label:
+    if review.manage:
+        command.append("--access")
+    elif review.label:
         command.extend(["--lab", review.label])
     elif review.candidate:
         command.extend(["--candidate", str(review.candidate.resolve(strict=True))])
@@ -306,7 +325,11 @@ def install(review):
         + shlex.join(command)
         + ' "$@"\n'
     )
-    target = deployment.BASE / "Workspace Administration.command"
+    target = deployment.BASE / (
+        "Workspace Access.command"
+        if review.manage
+        else "Workspace Administration.command"
+    )
     if target.exists():
         clinic.owned(target)
         need(target.read_text().startswith(marker))
@@ -323,8 +346,11 @@ def install(review):
 
 
 class Review:
-    def __init__(self, label="", candidate=None, folder=BASE):
+    def __init__(self, label="", candidate=None, folder=BASE, *, manage=False):
         need(not label or (not candidate and re.fullmatch(deployment.LABEL, label)))
+        need(not manage or (not label and not candidate))
+        self.manage = manage
+        self.pending = None
         self.label, self.candidate, self.folder = label, candidate, folder
         folder.mkdir(mode=0o700, exist_ok=True)
         clinic.owned(folder, stat.S_ISDIR)
@@ -335,9 +361,12 @@ class Review:
         cfg = deployment.load()
         candidate = deployment.load(self.candidate) if self.candidate else None
         report = inventory(cfg, self.label, addresses, comparison)
-        return snapshot(cfg, report, staff(cfg), candidate), report["verified"]
+        return snapshot(cfg, report, staff(cfg), candidate, manage=self.manage), report[
+            "verified"
+        ]
 
     def show(self):
+        self.pending = None
         self.model = None
         model, _ = self.read()
         audit(self.folder, "review", model["version"], len(model["machines"]))
@@ -345,6 +374,7 @@ class Review:
         return model
 
     def save(self, request):
+        need(not self.manage)
         previous, self.model = self.model, None
         need(previous)
         selected = self.recheck(previous, request)
@@ -367,6 +397,62 @@ class Review:
             path.unlink()
             raise
         return {"revision": revision, "count": len(selected)}
+
+    def prepare(self, request):
+        """Issue a one-use confirmation for all of one employee's commissioned grants."""
+        model, self.model, self.pending = self.model, None, None
+        need(self.manage and model and model.get("manage"))
+        need(
+            request.keys() == {"version", "account", "action"}
+            and request["version"] == model["version"]
+        )
+        action = request["action"]
+        targets = [m for m in model["machines"] if m["account"] == request["account"]]
+        need(targets and all(m["assigned"] for m in targets))
+        if action == "suspend":
+            need(all(m["state"] != "Suspended" for m in targets))
+        else:
+            need(
+                action == "stage-removal"
+                and len(targets) < len(model["machines"])
+                and all(m["state"] == "Suspended" for m in targets)
+            )
+        operation = secrets.token_hex(12)
+        self.pending = (operation, request.copy(), time.monotonic(), targets)
+        return {
+            "operation": operation,
+            "action": action,
+            "email": targets[0]["email"],
+            "desktops": [{"title": m["title"], "vmid": m["vmid"]} for m in targets],
+        }
+
+    def commit_access(self, request):
+        pending, self.pending = self.pending, None
+        need(self.manage and pending and request.keys() == {"operation", "email"})
+        operation, plan, created, targets = pending
+        need(
+            0 <= time.monotonic() - created < 120
+            and request["operation"] == operation
+            and request["email"] == targets[0]["email"]
+        )
+        cfg = deployment.load()
+        model, _ = self.read()
+        need(model["version"] == plan["version"] and deployment.load() == cfg)
+        action = plan["action"]
+        command = {"action": action, "account": plan["account"], "operation": operation}
+        audit(self.folder, action + "-requested", operation, len(targets))
+        try:
+            result = inventory(cfg, "", command=command)
+            need(result["count"] == len(targets))
+            if action == "stage-removal":
+                need(re.fullmatch("roster-[a-f0-9]{24}", result["roster"]))
+            else:
+                need(result.keys() == {"count"})
+        except Exception:
+            audit(self.folder, action + "-unconfirmed", operation, len(targets))
+            raise
+        audit(self.folder, action, operation, len(targets))
+        return result
 
     def recheck(self, previous, request, comparison=None):
         choices = selection(previous, request)
@@ -447,7 +533,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if (
-            self.path not in ("/review", "/save")
+            self.path not in self.server.paths
             or not self.exact("Host", self.server.authority)
             or not self.exact("Origin", "http://" + self.server.authority)
             or not self.exact("Content-Type", "application/json")
@@ -469,6 +555,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.path == "/review":
                 need(not data)
                 result = self.server.review.show()
+            elif self.path == "/prepare":
+                result = self.server.review.prepare(data)
+            elif self.path == "/confirm":
+                result = self.server.review.commit_access(data)
             else:
                 result = self.server.review.save(data)
         except (
@@ -489,6 +579,11 @@ class Console(http.server.HTTPServer):
     def __init__(self, review):
         super().__init__(("127.0.0.1", 0), Handler)
         self.review = review
+        self.paths = (
+            ("/review", "/prepare", "/confirm")
+            if review.manage
+            else ("/review", "/save")
+        )
         self.authority = "127.0.0.1:" + str(self.server_port)
         self.key = secrets.token_urlsafe(32)
         self.page = (HERE / "admin.html").read_bytes()
@@ -507,6 +602,11 @@ def main():
     arg = parser.add_mutually_exclusive_group()
     arg.add_argument("--lab", default="", metavar="LABEL")
     arg.add_argument("--candidate", type=Path)
+    arg.add_argument(
+        "--access",
+        action="store_true",
+        help="Manage commissioned employee access on this manager",
+    )
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--install", action="store_true")
     actions.add_argument("--check", action="store_true")
@@ -514,7 +614,9 @@ def main():
     parser.add_argument("--compare-roster", metavar="BASENAME")
     args = parser.parse_args()
     os.umask(0o077)
-    review = Review(args.lab, args.candidate)
+    if args.access and args.verify:
+        parser.error("Access controls are separate from proposal verification.")
+    review = Review(args.lab, args.candidate, manage=args.access)
     if args.compare_roster and not (args.verify and args.candidate):
         parser.error("Use --compare-roster with --verify and --candidate.")
     if args.install:

@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,7 @@ from pilot import (
     clinic,
     clinic_routes,
     deployment,
+    employees,
     manager,
     roster,
 )
@@ -493,14 +495,11 @@ class Employee:
         assert self.tokens() == (1, 1)
         self.search()
 
-    def suspend(self):
+    def suspend(self, site, other):
         # Keep a valid Directory decision and a valid VM lease throughout.
         started = time.monotonic()
-        fd = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            assert suspension.apply("suspend", self.desk.email, fd) == "suspended"
-        finally:
-            os.close(fd)
+        result = operator_action(site, self, other, "suspend")
+        assert result == {"count": 1}
         assert self.active and policy.directory_subject(self.key) == self.subject
         assert self.guest_access() == "403 Forbidden"
         assert self.handle({"PATH_INFO": "/"})[0] == "403 Forbidden"
@@ -515,7 +514,7 @@ class Employee:
         wait_for_cleanup(self)
         cleared = time.monotonic()
         print(
-            f"PASS local suspension through broker checks {(denied - started) * 1000:.1f} ms, "
+            f"PASS operator review and suspension through broker checks {(denied - started) * 1000:.1f} ms, "
             f"first API retry refused and cleanup observed after {cleared - started:.3f} s",
             flush=True,
         )
@@ -686,16 +685,111 @@ def onboard(a, b, site):
     )
 
 
-def offboard(a, b):
+def operator_action(site, a, b, action):
+    """Exercise the operator flow using the disposable roster and clinic only."""
+    cfg = deployment.parse(json.loads(json.dumps(site.settings())))
+    linked = json.loads(Path("staff-review.json").read_bytes())
+    review = admin.Review(folder=lab.lab.resolve() / "administration", manage=True)
+    responses = []
+
+    def transport(config, label, addresses=(), comparison=None, command=None):
+        assert config == cfg and not label and not addresses and not comparison
+        desks = directory(DESKS, ENTRY)
+        cfg.require_assignments(desks)
+        access = roster.private(suspension.BINDINGS)["bindings"]
+        clinic_data = roster.private(CURRENT / "clinic.json")
+        warm = prewarm.select(
+            desks, (CURRENT / "prewarm.list").read_text().splitlines()
+        )
+        if command:
+            assert command["action"] == action
+            assert command["account"] == admin_inventory.account_ref(
+                desks, access, a.desk.email
+            )
+            result = admin_inventory.apply_access(
+                command, desks, access, clinic_data, warm
+            )
+            responses.append(result)
+            return result
+        rows = []
+        for e in (a, b):
+            rows.append(
+                {
+                    "vmid": e.desk.vmid,
+                    "uuid": e.desk.uuid,
+                    "staff": e.record["uuid"],
+                    "account": admin_inventory.account_ref(desks, access, e.desk.email),
+                    "warm": e.desk in warm,
+                    "email": e.desk.email,
+                    "state": "Suspended"
+                    if policy.suspension(e.subject).exists()
+                    else "Assigned",
+                }
+            )
+        return {
+            "site": json.loads(json.dumps(cfg.settings())),
+            "rows": rows,
+            "verified": {},
+        }
+
+    with (
+        patch.object(deployment, "load", return_value=cfg),
+        patch.object(admin, "staff", return_value=linked),
+        patch.object(admin, "inventory", side_effect=transport),
+        patch.object(admin_inventory, "syslog"),
+        patch.object(employees, "STAGING", lab.lab),
+        patch.object(employees, "reader", return_value=directory_lookup((b,))),
+        patch.object(employees, "settings", return_value=(ENTRY, PROXY)),
+        patch.object(employees, "read_loaded", return_value=scope_manifest()),
+    ):
+        if os.environ.get("DOD_PAIR_ADMIN_CHROME") == "1":
+            script = (
+                Path(admin.__file__).resolve().parents[1] / "tests/admin-access.cjs"
+            )
+            with admin.Console(review) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    subprocess.run(
+                        ["node", script, action],
+                        input=f"http://{server.authority}/#{server.key}".encode(),
+                        timeout=50,
+                        check=True,
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join(3)
+        else:
+            model = review.show()
+            confirmation = review.prepare(
+                {
+                    "version": model["version"],
+                    "action": action,
+                    "account": model["machines"][0]["account"],
+                }
+            )
+            assert confirmation["email"] == a.desk.email
+            review.commit_access(
+                {"operation": confirmation["operation"], "email": a.desk.email}
+            )
+    (result,) = responses
+    audit = (review.folder / "audit.jsonl").read_text()
+    assert a.desk.email not in audit and b.desk.email not in audit
+    events = [json.loads(line) for line in audit.splitlines()]
+    assert [e["action"] for e in events if e["action"] != "review"][-2:] == [
+        action + "-requested",
+        action,
+    ]
+    assert directory(DESKS, ENTRY) == {e.desk.email: e.desk for e in (a, b)}
+    return result
+
+
+def offboard(a, b, site):
     assert a.tokens() == (0, 0) and a.adapter.bearer is None
-    successor = roster.retire(
-        CURRENT.resolve(strict=True),
-        entry=ENTRY,
-        proxy=PROXY,
-        key=a.key,
-        profile=scope_manifest(),
-        lookup=directory_lookup((b,)),
-    )
+    staged = operator_action(site, a, b, "stage-removal")
+    assert staged["count"] == 1
+    successor = lab.lab / staged["roster"]
+    assert a.guest_access() == "403 Forbidden" and b.guest_access() == "204 No Content"
     # Simulate the configuration cutover only in the disposable lab. Keep
     # the running broker's old in-memory map for the stale access checks.
     link = lab.lab / "next"
@@ -797,10 +891,10 @@ def run():
     assert warmup.send("workspace-authorize", warmup.args)[0] == 303
     assert (lab.root / "sites/default/documents/certificates/oapublic.key").is_file()
     with gateway(site, (a, b)):
-        exercise(a, b, broker)
+        exercise(a, b, broker, site)
 
 
-def exercise(a, b, broker):
+def exercise(a, b, broker, site):
     def publish(*employees):
         keys = refresh.decisions(
             directory(DESKS, ENTRY),
@@ -1008,7 +1102,7 @@ def exercise(a, b, broker):
         "PASS second search completed during first withdrawal, first response discarded and previous token denied after reapproval",
         flush=True,
     )
-    a.suspend()
+    a.suspend(site, b)
     publish(a, b)
     assert a.guest_access() == "403 Forbidden"
     assert b.guest_access() == "204 No Content"
@@ -1020,7 +1114,7 @@ def exercise(a, b, broker):
         "PASS first employee revoked, reused token refused, second employee still working",
         flush=True,
     )
-    offboard(a, b)
+    offboard(a, b, site)
     # Simulate an OpenEMR administrator offboarding an employee while
     # Directory and the desktop lease still report an active assignment.
     assert b.record["username"] == "labsecond"
