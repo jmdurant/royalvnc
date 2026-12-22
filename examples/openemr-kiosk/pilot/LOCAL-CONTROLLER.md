@@ -130,6 +130,32 @@ See the [recorded result](../TESTING.md#december-22-direct-and-platform-caddy-du
 
 After verifying no test is active, use `limactl stop "$CONTROL"` for a graceful shutdown of just the lab VM. Run `wake` to start it again. To exercise Docker restart policies independently, use `limactl start --tty=false "$CONTROL"` followed by `health` and `check`. To stop only the empty lab containers, use `python3 -B pilot/local-controller "$CONTROL" sleep`. An explicit Compose stop persists until `wake`. Do not run `down -v`, clone a configured identity, or remove the retained disks.
 
+### Recover from Docker startup order
+
+Management joins Caddy's network namespace. Docker can restore management before Caddy after a Linux restart. The resulting Docker error names the Caddy container, and management stays down even with the `unless-stopped` policy.
+
+New labs install `dod-controller-resume.service` during `retain`. To add it to an existing **idle** lab with a pinned host key, start with all three services running. If the lab is already stuck, run `wake` once first. Installation requires a valid [owner token](#maintain-the-lab-token) to prove the lab is empty. Boot recovery uses no admin API credential.
+
+```sh
+python3 -B pilot/local-controller "$CONTROL" install-recovery
+limactl shell --workdir=/tmp "$CONTROL" -- systemctl is-enabled dod-controller-resume.service
+limactl shell --workdir=/tmp "$CONTROL" -- sudo -n journalctl -b -u dod-controller-resume.service --no-pager
+python3 -B pilot/local-controller "$CONTROL" health
+python3 -B pilot/local-controller "$CONTROL" check
+```
+
+The one-shot runs as the locked lab owner after Docker starts. It checks the lab fingerprint, original Compose file, three pinned images, restart policies, loopback binding and disabled bootstrap. It starts only the existing management container if Docker reports exit 128 with the exact failed network join to the running Caddy ID and the dashboard is running. It then verifies the HTTPS issuer. The service leaves normal starts and explicit stops alone. An unrelated error, changed profile or active certificate rehearsal requires operator review. The service never pulls images, recreates the stack or changes the database.
+
+To check recovery, use the [restart drill](#rehearse-local-supervision-and-both-gateway-layouts). Read the current boot journal before using `wake`, which would mask a failure. Expect a successful one-shot to return to inactive. The [test record](../TESTING.md#december-22-controller-startup-order) distinguishes normal starts from forced recovery.
+
+For rollback, disable just the lab service. The original Docker restart policies remain in effect.
+
+```sh
+limactl shell --workdir=/tmp "$CONTROL" -- sudo -n systemctl disable --now dod-controller-resume.service
+```
+
+Reinstalling identical files re-enables the service. The installer refuses to overwrite changes. Before an upgrade, compare and archive the existing root-owned `/etc/systemd/system/dod-controller-resume.service` and `/usr/local/lib/dod-controller-resume.py` inside the lab VM, move the old files aside and repeat installation. Keep the employee controller separate.
+
 ## First installation on another Mac
 
 Start from a commissioned profile and a recent Lima installation at the path used by the [supervisor](workspace.py). Select a new, unused `CONTROL` and an existing absolute, owner-only `DISK_ROOT` on the mounted storage volume. Allow more than 20 GiB free there for the virtual disk and storage reserve, and more than 8 GiB free on the home volume for staging.

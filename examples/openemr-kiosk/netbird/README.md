@@ -6,6 +6,8 @@ This is an isolated Linux lab for the [mobile workspace](../access/README.md#mob
 
 For a new employee site behind [platform Caddy](../pilot/CADDY.md), choose the private listener in the profile before `configure`. Keep the generated `compose.platform.yaml` and `.env` with the controller. Run `python3 -B pilot.py check-platform` after startup to verify the internal login mapping. Leave `platform_ip` unset for the standalone lab.
 
+For the [isolated Lima controller](../pilot/LOCAL-CONTROLLER.md#recover-from-docker-startup-order), use its installer and startup check. That check is scoped to the synthetic profile and must stay separate from a commissioned controller.
+
 ## Bring up an empty lab
 
 Use Docker Engine with Compose v2 or newer, OpenSSL, Python 3.11 or newer, and a working /dev/net/tun. The proxy fixture expects the host user to have UID 1000 to read the temporary certificate as the image's unprivileged user. The test peers receive NET_ADMIN inside their own containers. Never mount the host network or point these tests at an existing account.

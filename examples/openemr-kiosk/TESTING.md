@@ -1,5 +1,21 @@
 # OpenEMR workspace test record
 
+## December 22 controller startup order
+
+The first restart from the installed Mac supervisor reached the isolated Linux VM over pinned SSH, but Docker tried to start NetBird management before Caddy. Management exited with code 128 and Docker named the stopped Caddy container in its network join error. Starting management by hand restored discovery. That run required intervention.
+
+After installing [lab startup recovery](pilot/LOCAL-CONTROLLER.md#recover-from-docker-startup-order), stopped management and Caddy in the idle lab, attempted to start management first, confirmed the exact Docker failure, then started only Caddy. The installed service restored management and verified the issuer. All three container IDs were unchanged and the lab was empty. A deliberate Compose stop survived a separate Linux restart until an explicit wake.
+
+Eight further Linux shutdown and startup cycles used the installed Mac supervisor code, checked distinct boot IDs and pinned SSH, and passed issuer, binding, restart policy and controller inventory checks. The journal showed normal Docker ordering on all eight. The forced failure above exercised the retry. Peer access, denied ports, device authorization and the five protected requests passed after restart. No macOS reboot or employee login was involved.
+
+## December 22 installed employee services and advisory check
+
+The installed comparison found older controller code even though the staged routes passed. Updated the reader, manager profile code, Mac agents and audit scripts using their installers with private backups. Rechecked installed files and the five signed-out routes. An initial check caught the clinic restarting. Subsequent samples passed 19 of 19. Chrome displayed the live health, advisory, booted kernel and Arm64 boot file checks, then passed the operator screen tests at five widths.
+
+The assigned guest reached its private tunnel in 20.3 seconds from stopped. This measurement excludes Google sign-in and Flutter readiness. All four mounted trust files and three peer pins matched. The guest returned to stopped with no employee session. Both monitoring timers were active. The live inventory covered 531 packages, the selected kernel and both Arm64 EFI boot paths.
+
+The scan reported 3,798 source matches with fixes, including 3,689 on the running kernel source. The one known exploited catalog match was on the OpenSSH source package. [Debian's tracker for CVE-2026-123158](https://security-tracker.debian.org/tracker/CVE-2026-123158) describes Debian-built binaries as unaffected. Kept the raw finding and review state visible. The guest has glibc and PAM. No update or automatic image promotion ran. The manager had 10,601 MiB free, above its 8,192 MiB operational reserve but below the independent build allowance.
+
 ## December 22 direct and platform Caddy during controller rotation
 
 Ran [the combined rehearsal](pilot/LOCAL-CONTROLLER.md#test-both-caddy-paths-through-a-trust-change) in the retained Linux VM on the Mac. The first attempt found an older installed deployment reader without platform support. The test now stages the matching reader with the renderers. The controller's installed files stay in place.

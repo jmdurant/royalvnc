@@ -465,6 +465,85 @@ def create(machine, root):
     print("Controller VM ready. Continue with pull, init and retain.")
 
 
+INSTALL_RECOVERY = r"""
+set -euo pipefail
+umask 077
+[[ $EUID == 0 && $(hostname) == "$1" && ! -e /etc/pve && ! -e /etc/dod-workspace ]]
+[[ $(id -u dodcontrol) == 1000 && $(getent passwd dodcontrol | cut -d: -f6-) == /home/dodcontrol:/usr/sbin/nologin ]]
+[[ $(passwd -S dodcontrol | cut -d' ' -f2) == L ]]
+systemctl is-active --quiet docker.service
+unit=dod-controller-resume.service
+script=/usr/local/lib/dod-controller-resume.py
+target=/etc/systemd/system/$unit
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/resume.py" "$tmp/$unit"; rmdir "$tmp"' EXIT
+cat >"$tmp/resume.py"
+echo "$2  $tmp/resume.py" | sha256sum --check --status
+printf '%s' "$3" >"$tmp/$unit"
+systemd-analyze verify "$tmp/$unit"
+for file in "$target" "$script"; do
+    if [[ -e $file || -L $file ]]; then
+        [[ -f $file && ! -L $file && $(stat -c %u:%g:%a "$file") == 0:0:644 ]]
+        if [[ $file == "$target" ]]; then
+            cmp -s "$file" "$tmp/$unit"
+        else
+            cmp -s "$file" "$tmp/resume.py"
+        fi
+    fi
+done
+[[ -f $script ]] || install -m644 "$tmp/resume.py" "$script"
+[[ -f $target ]] || install -m644 "$tmp/$unit" "$target"
+systemctl daemon-reload
+systemctl enable --now "$unit"
+systemctl is-enabled --quiet "$unit"
+test "$(systemctl show -p Result --value "$unit")" = success
+"""
+
+
+def install_recovery(site, cfg):
+    # Check the actual lab through its pinned SSH identity first. Never run
+    # controller-owned code as root or pass credentials to the boot service.
+    workspace.local_operator(site, cfg.controller).ensure_controller()
+    verify = (
+        (ROOT / "netbird/lab_tls.py").read_bytes()
+        + b"""
+with locked_lab():
+    require(not pilot.verify())
+"""
+    )
+    subprocess.run(
+        remote(cfg, ACTIONS["health"] + "exec python3 -B -"),
+        input=verify,
+        check=True,
+        timeout=120,
+    )
+    script = (ROOT / "netbird/resume.py").read_bytes()
+    unit = (ROOT / "netbird/dod-controller-resume.service.in").read_text()
+    unit = unit.replace("@LAB@", LAB).replace("@PROFILE@", cfg.fingerprint())
+    subprocess.run(
+        [
+            workspace.LIMA,
+            "shell",
+            "--workdir=/tmp",
+            cfg.controller,
+            "--",
+            "sudo",
+            "-n",
+            "bash",
+            "-ec",
+            INSTALL_RECOVERY,
+            "--",
+            "lima-" + cfg.controller,
+            hashlib.sha256(script).hexdigest(),
+            unit,
+        ],
+        input=script,
+        check=True,
+        timeout=180,
+    )
+    print("PASS installed and exercised the lab controller startup check")
+
+
 def lab_token(site, cfg, action):
     need(action in ("credentials", "renew-token", "rotate-token"))
     ssh, host = workspace.local_operator(site, cfg.controller).controller_ssh()
@@ -486,6 +565,7 @@ def main():
             "create",
             "pin",
             "supervise-check",
+            "install-recovery",
             "pull",
             "edge",
             "credentials",
@@ -515,6 +595,8 @@ def main():
         return edge(cfg, args.binary, args.image)
     if args.command == "pin":
         return pin_controller(args.machine, site.manager)
+    if args.command == "install-recovery":
+        return install_recovery(site, cfg)
     if args.command == "supervise-check":
         workspace.local_operator(site, args.machine).ensure_controller()
         print("PASS supervisor verified the local controller SSH identity")
@@ -563,6 +645,8 @@ done"""
         input=archive(cfg, args.command) if args.command in PAYLOADS else b"",
         check=True,
     )
+    if args.command == "retain":
+        install_recovery(site, cfg)
 
 
 if __name__ == "__main__":
