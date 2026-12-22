@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 clinical observer after adding an application
+
+The observer initially treated the full roster as a clinical registration and stopped. The [updated monitor and session drill](pilot/SETUP.md#time-a-fresh-employee-login) select the single registered clinician with the manager and controller still pinned to the full deployment. They refuse an ambiguous clinician. The Directory cache reset remains disabled when an application shares the employee.
+
+A read-only live check confirmed the clinical subject and zero active access tokens, active refresh tokens, persistent approvals, logged request bodies and sensitive parameter matches. No login or session termination was requested by the monitor. The suite passed 698 tests. Guest cleanup on this new roster still needs an active desktop.
+
+The manager had four vCPUs and 5 GiB allocated, with roughly 3.2 GiB available while both 2 GiB guests slept. The scheduled plan selected one eligible VM. The reserve and overhead settings apply to the warm-up worker. A separate employee request could still start the other VM. Keep the pilot sequential pending a capacity check for on-demand starts.
+
 ## December 22 live two-application release
 
 The [coordinated change](pilot/EMPLOYEES.md#switch-the-transferred-controller-for-one-application) published OpenEMR and Workspace status for one approved employee on separate retained VMs. Parked the old isolated lab network and kept the lab VM and its identity. Verified both commissioned guests were stopped and kept scheduled starts off. The manager loaded the two assignments and held sign-ins closed.

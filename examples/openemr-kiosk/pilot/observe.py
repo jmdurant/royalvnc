@@ -91,7 +91,10 @@ FIELDS = (
 def counts(cfg, *, site=None):
     for name in ("isolated-lab", "retained-clinic", "clinic-ready", "assigned-desktop"):
         clinic.owned(clinic.LAB / name)
-    site = site or cfg
+    if site is None:
+        site = cfg
+        (cfg,) = site.clinicians()
+        clinic.require(cfg == site.profiles()[0])
     record = clinic.retained_fixture(cfg, site=site)
     clinic.require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,79}", cfg.provider_client))
     path = clinic.LAB / "fixture.json"

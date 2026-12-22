@@ -226,7 +226,17 @@ data=json.load(sys.stdin)
 cfg=deployment.load(deployment.MANAGER,owner=0)
 if cfg.fingerprint()!=data["profile"] or cfg.assignment!="https":
     raise ValueError("Wrong profile")
-provider,desk=manager.target(cfg)
+if cfg.additional_desktops:
+    primary,desk,others=manager.clinic_and_apps(cfg)
+    if cfg.clinicians()!=(primary,) or any(not m.application for m,_ in others) or data["action"]=="lost":
+        raise ValueError("Expected exactly one clinical desktop and no shared approval reset")
+    provider,desk=manager.checked_provider(primary,desk)
+    cfg=primary
+else:
+    provider,desk=manager.target(cfg)
+if data.pop("desktop_profile")!=cfg.fingerprint():
+    raise ValueError("Unexpected guest profile")
+data["profile"]=cfg.fingerprint()
 if data["action"]=="start":
     newest = max([manager.RUNTIME.stat().st_mtime] + [
         f.lstat().st_mtime for f in manager.RUNTIME.glob("*.signin")
@@ -322,9 +332,18 @@ def run():
         parser.error("Choose a separate run for --timing")
     cfg = deployment.load()
     app = Workspace(cfg)
-    fixture = json.loads((clinic.LAB / "fixture.json").read_bytes())
     clinic.require(cfg.assignment == "https")
-    uid = clinic.subject(cfg, fixture, "check")
+    (member,) = cfg.clinicians()
+    clinic.require(
+        member == cfg.profiles()[0]
+        and not (args.lose_approval and cfg.additional_desktops)
+    )
+    fixture = clinic.retained_fixture(member, site=cfg)
+
+    def subject(*args):
+        return clinic.subject(member, fixture, *args, site=cfg)
+
+    uid = subject("check")
     digest = None
 
     def guest(action, delay=None):
@@ -334,6 +353,7 @@ def run():
         )
         payload = {
             "profile": cfg.fingerprint(),
+            "desktop_profile": member.fingerprint(),
             "action": action,
             "digest": digest,
             "guest": GUEST,
@@ -354,9 +374,9 @@ def run():
 
     def denied(value):
         try:
-            clinic.subject(cfg, fixture, "active", value)
+            subject("active", value)
         except subprocess.CalledProcessError:
-            clinic.require(clinic.subject(cfg, fixture, "check") == uid)
+            clinic.require(subject("check") == uid)
             return
         raise ValueError("Expected session denial")
 
@@ -378,7 +398,7 @@ def run():
             clinic.require(not extra and 60 <= args.guard <= 900)
         digest = guest("delivered")
         clinic.require(re.fullmatch("[0-9a-f]{64}", digest))
-        clinic.require(clinic.subject(cfg, fixture, "active", digest) == uid)
+        clinic.require(subject("active", digest) == uid)
         row = observe.counts(cfg)
         observe.verify_logging(row)
         clinic.require(
@@ -419,7 +439,7 @@ def run():
             f"PASS Chromium profile and live Selkies restriction flags ({time.monotonic() - start:.1f}s including management checks)"
         )
         begin = time.monotonic()
-        clinic.require(clinic.subject(cfg, fixture, "active", digest) == uid)
+        clinic.require(subject("active", digest) == uid)
         print(f"PASS live session verified in {time.monotonic() - begin:.2f}s")
         denied(("0" if digest[0] != "0" else "1") + digest[1:])
         print("PASS mismatched session denied")

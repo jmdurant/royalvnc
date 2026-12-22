@@ -274,12 +274,18 @@ class ObservationTests(unittest.TestCase):
 
     def test_revoke_trial_binds_guest_call_and_rejects_a_changed_search(self):
         script = Path(observe.__file__).with_name("check-session")
-        cfg = Mock(assignment="https")
+        cfg = Mock(assignment="https", additional_desktops=True)
         cfg.fingerprint.return_value = "current"
+        member = Mock()
+        member.fingerprint.return_value = "clinical"
+        cfg.clinicians.return_value = (member,)
+        cfg.profiles.return_value = (member, Mock())
         calls = []
 
         def guest(*_, input, **kwargs):
             req = json.loads(input)
+            self.assertEqual(req["profile"], "current")
+            self.assertEqual(req["desktop_profile"], "clinical")
             calls.append(req["action"])
             if req["action"] != "delivered":
                 self.assertEqual(req["digest"], "a" * 64)
@@ -313,6 +319,9 @@ class ObservationTests(unittest.TestCase):
             patch.object(observe.workspace, "Workspace") as app,
             patch.object(observe, "counts", return_value=row),
             patch.object(observe, "wait_for_revocation") as cleared,
+            patch.object(
+                observe.clinic, "retained_fixture", return_value={}
+            ) as fixture,
             patch.object(observe.clinic, "subject", return_value="tester") as subject,
             patch.object(observe.subprocess, "check_output", side_effect=guest),
             contextlib.redirect_stdout(io.StringIO()),
@@ -344,6 +353,8 @@ class ObservationTests(unittest.TestCase):
             cleared.assert_called_once_with(cfg, row)
             self.assertEqual(subject.call_args_list[-2].args[2:], ("active", "a" * 64))
             self.assertEqual(subject.call_args_list[-1].args[2:], ("check",))
+            fixture.assert_called_with(member, site=cfg)
+            subject.assert_called_with(member, {}, "check", site=cfg)
 
     def test_trial_revocation_verifies_both_token_counts_without_other_changes(self):
         row = dict(
@@ -552,6 +563,51 @@ class ObservationTests(unittest.TestCase):
                 path.chmod(0o644)
                 with self.assertRaises(ValueError):
                     observe.search_timing()
+
+    def test_observer_selects_only_the_sole_clinician_on_a_mixed_roster(self):
+        site, member, app = Mock(), Mock(), Mock()
+        site.clinicians.return_value = (member,)
+        site.profiles.return_value = (member, app)
+        with (
+            patch.object(observe.clinic, "owned"),
+            patch.object(
+                observe.clinic,
+                "retained_fixture",
+                side_effect=RuntimeError("stop before query"),
+            ) as read,
+        ):
+            with self.assertRaises(RuntimeError):
+                observe.counts(site)
+            read.assert_called_once_with(member, site=site)
+            for invalid in ((), (app,), (member, app)):
+                site.clinicians.return_value = invalid
+                with self.assertRaises(ValueError):
+                    observe.counts(site)
+            read.assert_called_once()
+
+    def test_shared_directory_approval_reset_stops_before_clinic_contact(self):
+        cfg = Mock(assignment="https", additional_desktops=True)
+        member = Mock()
+        cfg.clinicians.return_value = (member,)
+        cfg.profiles.return_value = (member, Mock())
+        script = Path(observe.__file__).with_name("check-session")
+        with (
+            patch.dict(
+                sys.modules,
+                clinic=observe.clinic,
+                workspace=observe.workspace,
+                deployment=observe.deployment,
+            ),
+            patch.object(sys, "argv", [str(script), "--lose-approval"]),
+            patch.object(observe.deployment, "load", return_value=cfg),
+            patch.object(observe.workspace, "Workspace"),
+            patch.object(observe.clinic, "retained_fixture") as fixture,
+            patch.object(observe.subprocess, "check_output") as guest,
+            self.assertRaises(ValueError),
+        ):
+            runpy.run_path(str(script))["run"]()
+        fixture.assert_not_called()
+        guest.assert_not_called()
 
     def test_wrong_database_or_client_and_inconsistent_rows_stop_reporting(self):
         for bad in (

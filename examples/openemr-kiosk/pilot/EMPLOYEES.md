@@ -1,6 +1,6 @@
 # Employee administration
 
-The retained HTTPS pilot has one assigned desktop. The employee tools compare its installed records, rehearse rebuilding them and prepare private configurations. The two-employee exercise uses a separate synthetic clinic. Keep the deployed bridge, DNS, routes, OAuth clients and access policies unchanged during that exercise.
+The retained HTTPS pilot has two assignments for one employee. OpenEMR and Workspace status each have a dedicated VM. Only the first has a clinic registration. The employee tools compare its installed records, rehearse rebuilding them and prepare private configurations. The two-employee exercise uses a separate synthetic clinic. Keep the deployed bridge, DNS, routes, OAuth clients and access policies unchanged during that exercise.
 
 ## Review assignments on the Mac
 

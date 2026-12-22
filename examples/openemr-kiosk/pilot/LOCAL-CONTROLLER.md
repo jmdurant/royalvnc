@@ -5,10 +5,10 @@ Use this lab to test the controller, proxy, policy and guest enrollment on Apple
 | Location | Retained employee pilot | Isolated lab |
 | --- | --- | --- |
 | Mac | Login agents, private deployment profile and operator tools, synthetic OpenEMR and MariaDB, workspace SSO module | Lab commands and temporary private SSH link |
-| Proxmox manager VM on the Mac | Broker, frontend, access checks, desktop template and assigned Flutter kiosk VM | Reuses the idle manager and an unassigned application VM. The employee desktop stays off during the exercise. |
+| Proxmox manager VM on the Mac | Broker, frontend, access checks, desktop template and two assigned VMs for Flutter and Workspace status | Reuses the idle manager and an unassigned application VM. Keep both employee desktops off during the exercise. The earlier lab network is parked. |
 | Dedicated Linux controller on the Mac | NetBird management, embedded identity provider, dashboard, reverse proxy, route reader and Caddy with transferred certificates | Separate VM with its own controller and disposable proxy |
 | Former Linux host | Original volume retained with all six pilot services stopped and restart disabled | No dependency |
-| External services | Google Workspace login and Directory, certificate issuance and renewal. Four private names resolve to Mac loopback locally. | No Google login, DNS write or public certificate. Initial OS and image downloads need internet access. |
+| External services | Google Workspace login and Directory, certificate issuance and renewal. Five private names resolve to Mac loopback locally. | No Google login, DNS write or public certificate. Initial OS and image downloads need internet access. |
 
 The additional VM has two virtual CPUs, 2 GiB of memory and a sparse 12 GiB disk. The retained manager has 5 GiB of memory. Its desktops run **inside** that budget. On the 16 GiB test Mac, keep an eye on host memory pressure when running more builds. Keep the external disk mounted. An outage of that drive can affect both VMs.
 
