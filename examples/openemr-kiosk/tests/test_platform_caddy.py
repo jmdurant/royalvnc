@@ -12,6 +12,7 @@ from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from netbird import pilot
 from pilot import deployment, platform_caddy, workspace
@@ -294,3 +295,204 @@ class ControllerTransportTests(unittest.TestCase):
             self.assertEqual(
                 call.call_args_list[1].args[0], ["ssh", "operator@lab", "hostname"]
             )
+
+
+class LoginRehearsalTests(unittest.TestCase):
+    def setUp(self):
+        with patch.dict(
+            sys.modules, deployment=deployment, platform_caddy=platform_caddy
+        ):
+            self.probe = runpy.run_path(str(ROOT / "pilot/check-platform-login"))
+        self.site = replace(
+            deployment.load(ROOT / "pilot/deployment.example.json"),
+            assignment="https",
+            zone="example.org",
+            domain="docs.example.org",
+            desktop="app",
+        )
+        self.login = self.site.origin("login")
+        self.auth = self.login + "/oauth2/auth?"
+        self.fields = {
+            "client_id": "netbird-dashboard",
+            "state": "state+token",
+            "response_type": "code",
+            "scope": "openid profile email",
+            "redirect_uri": self.login + "/api/reverse-proxy/callback",
+            "code_challenge_method": "S256",
+            "code_challenge": "a" * 43,
+        }
+        self.query = urlencode(self.fields)
+        self.client = "123-test.apps.googleusercontent.com"
+        self.out = "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(
+            {
+                "client_id": self.client,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "redirect_uri": self.login + "/oauth2/callback",
+                "state": "fixture",
+            }
+        )
+
+    def test_google_connector_is_optional_and_bounded(self):
+        site = replace(self.site, platform_ip=LISTENER)
+        standard = platform_caddy.render(site, GATEWAY)
+        self.assertNotIn("rewrite @employee_login", standard)
+        args = {"google_connector": "google-ab01"}
+        active = platform_caddy.render(site, GATEWAY, **args)
+        self.assertEqual(
+            active.count("rewrite @employee_login /oauth2/auth/google-ab01"), 1
+        )
+        self.assertIn("query redirect_uri=" + self.fields["redirect_uri"], active)
+        self.assertNotIn("/pins/", active)
+        self.assertNotIn("browser.sock", active)
+        private = platform_caddy.rehearsal(self.site, GATEWAY, **args)
+        self.assertEqual(private.count("bind unix//probe/browser.sock"), 4)
+        self.assertNotIn("bind " + LISTENER, private)
+        with self.assertRaises(ValueError):
+            platform_caddy.rehearsal(site, GATEWAY)
+        for bad in (
+            "",
+            "local",
+            "google-",
+            "google-other/..",
+            "google-a\nimport foo",
+            "google-" + "x" * 81,
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                platform_caddy.render(site, GATEWAY, google_connector=bad)
+
+    def test_netbird_requires_exact_issuer_client_pkce_callback_and_state(self):
+        check = self.probe["authorization"]
+        self.assertEqual(
+            check(self.site, 302, self.auth + self.query), "/oauth2/auth?" + self.query
+        )
+        for bad in (
+            self.auth + self.query + "&state=second",
+            self.auth + self.query + "#fragment",
+            self.auth.replace("https", "http") + self.query,
+            self.auth.replace("login.", "login.other.") + self.query,
+            self.auth + self.query + "&secret=unexpected",
+            *(
+                self.auth + urlencode(self.fields | change)
+                for change in (
+                    {"client_id": "other"},
+                    {"state": ""},
+                    {"code_challenge": "too-short"},
+                    {"code_challenge_method": "plain"},
+                    {"redirect_uri": self.login + "/oauth2/callback"},
+                    {"response_type": "token"},
+                    {"scope": "openid email profile extra"},
+                )
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                check(self.site, 302, bad)
+        with self.assertRaises(ValueError):
+            check(self.site, 301, self.auth + self.query)
+
+    def test_button_must_be_unique_and_keep_original_pkce_query(self):
+        check = self.probe["choice"]
+        src = "/oauth2/auth?" + self.query
+        button = "/oauth2/auth/google-xyz?" + self.query
+        page = ('<a href="' + button.replace("&", "&amp;") + '">Google</a>').encode()
+        self.assertEqual(check(src, page), ("google-xyz", button))
+        for bad in (
+            page + page,
+            page.replace(b"S256", b"plain"),
+            page.replace(b"google-xyz", b"local"),
+            page.replace(b"/oauth2/", b"https://other.invalid/oauth2/"),
+            page.replace(b"google-xyz", b"google-X"),
+            page.replace(b"state=", b"unused="),
+        ):
+            with self.assertRaises(ValueError):
+                check(src, bad)
+
+    def test_google_url_validation_refuses_unexpected_input_before_get(self):
+        pilot.validate_google_redirect(302, self.out, self.client, self.login)
+        for target in (
+            self.out + "&state=second",
+            self.out.replace("openid", "openid+openid"),
+            self.out.replace("fixture", "value\r\n"),
+            self.out.replace(self.client, "other"),
+            self.out.replace("accounts.google.com", "accounts.google.com.example.org"),
+            self.out.replace("callback", "other"),
+            self.out + "&extra",
+        ):
+            with self.assertRaises(ValueError):
+                pilot.validate_google_redirect(302, target, self.client, self.login)
+
+    def test_google_entry_stops_at_first_redirect_without_credentials(self):
+        entry = self.probe["google_entry"]
+        with patch("http.client.HTTPSConnection") as make:
+            conn = make.return_value
+            reply = conn.getresponse.return_value.__enter__.return_value
+            reply.status = 302
+            reply.getheader.return_value = (
+                "https://accounts.google.com/v3/signin/identifier?flow=1"
+            )
+            entry(self.out)
+            make.assert_called_once_with("accounts.google.com", timeout=10)
+            conn.request.assert_called_once_with(
+                "GET",
+                self.out.removeprefix("https://accounts.google.com"),
+                headers={"Accept": "text/html"},
+            )
+            conn.close.assert_called_once()
+            for blocked in (
+                "https://accounts.google.com/v3/signin/error?code=2",
+                "https://bad.invalid/v3/signin/",
+                "https://accounts.google.com/signin/?error=invalid",
+                "http://accounts.google.com/v3/signin/",
+            ):
+                reply.getheader.return_value = blocked
+                with self.assertRaises(ValueError):
+                    entry(self.out)
+            make.reset_mock()
+            with self.assertRaises(ValueError):
+                entry("https://other.invalid/o/oauth2/v2/auth")
+            make.assert_not_called()
+
+    def test_certificate_mounts_are_owner_only_read_only_and_unambiguous(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder).resolve()
+            name = self.site.host("login")
+            path = store / "ca" / name
+            path.mkdir(parents=True)
+            for suffix in ("crt", "key"):
+                file = path / (name + "." + suffix)
+                file.write_text("fixture")
+                file.chmod(0o600)
+            args = list(self.probe["pins"](store, [name]))
+            self.assertEqual(len(args), 4)
+            self.assertEqual(args[-1], f"{file}:/pins/0.key:ro")
+            file.chmod(0o644)
+            with self.assertRaises(ValueError):
+                list(self.probe["pins"](store, [name]))
+            file.chmod(0o600)
+            (store / "other" / name).mkdir(parents=True)
+            with self.assertRaises(ValueError):
+                list(self.probe["pins"](store, [name]))
+
+    def test_failed_start_only_removes_the_new_container(self):
+        cid = "a" * 64
+        calls = []
+
+        def command(*args):
+            calls.append(args)
+            if args[1] == "start":
+                raise RuntimeError("failed start")
+            return cid
+
+        probe = self.probe["proxy"]
+        with (
+            patch.dict(probe.__wrapped__.__globals__, pins=lambda *_: (), read=command),
+            self.assertRaisesRegex(RuntimeError, "failed start"),
+            probe(self.site, GATEWAY, None, "sha256:" + "b" * 64, None),
+        ):
+            self.fail("listener should be unavailable")
+        self.assertEqual(calls[-1], ("docker", "rm", "-f", cid))
+        create = calls[0]
+        self.assertIn("--read-only", create)
+        self.assertNotIn("--network=host", create)
+        self.assertNotIn("--publish", create)
+        self.assertIn("--log-driver=none", create)

@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Rehearse a platform Caddy with the installed employee gateway. No sign-in."""
+
+import argparse
+import contextlib
+import html
+import http.client
+import io
+import json
+import os
+import re
+import shlex
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse as url
+from pathlib import Path
+
+import deployment
+import platform_caddy
+
+
+class Refusal(ValueError):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Refusal(reason)
+
+
+def params(query):
+    return url.parse_qs(
+        query, keep_blank_values=True, strict_parsing=True, max_num_fields=16
+    )
+
+
+def authorization(site, status, target):
+    """Accept only an unauthenticated NetBird proxy entry, before sending the next request."""
+    first = url.urlsplit(target)
+    query = params(first.query)
+    expected = {
+        "client_id": ["netbird-dashboard"],
+        "response_type": ["code"],
+        "redirect_uri": [site.origin("login") + "/api/reverse-proxy/callback"],
+        "scope": ["openid profile email"],
+        "code_challenge_method": ["S256"],
+    }
+    require(
+        status == 302
+        and first.scheme == "https"
+        and first.netloc == site.authority("login")
+        and first.path == "/oauth2/auth"
+        and not first.fragment
+        and set(query) == set(expected) | {"state", "code_challenge"}
+        and all(query[key] == value for key, value in expected.items())
+        and len(query["state"]) == 1
+        and bool(query["state"][0])
+        and len(query["code_challenge"]) == 1
+        and re.fullmatch("[a-zA-Z0-9_-]{43}", query["code_challenge"][0]),
+        "employee sign-in redirect",
+    )
+    return first.path + "?" + first.query
+
+
+def choice(path, page):
+    candidates = []
+    for link in re.findall(r'href="([^"]+)"', page.decode()):
+        link = html.unescape(link)
+        if not link.startswith("/oauth2/auth/google-"):
+            continue
+        out = url.urlsplit(link)
+        match = re.fullmatch("/oauth2/auth/(google-[a-z0-9]{1,80})", out.path)
+        require(
+            match
+            and not out.fragment
+            and params(out.query) == params(url.urlsplit(path).query),
+            "Google link changed the sign-in request",
+        )
+        candidates.append((match[1], link))
+    require(len(candidates) == 1, "missing or ambiguous Google choice")
+    return candidates[0]
+
+
+def read(*args):
+    return subprocess.check_output(
+        args, text=True, timeout=12, stderr=subprocess.DEVNULL
+    ).strip()
+
+
+def pins(root, names):
+    for index, host in enumerate(names):
+        (folder,) = root.glob("*/" + host)
+        for suffix in ("crt", "key"):
+            path = folder / (host + "." + suffix)
+            info = path.lstat()
+            require(
+                path.resolve() == path
+                and stat.S_ISREG(info.st_mode)
+                and not info.st_mode & 0o077
+                and info.st_uid == os.getuid()
+                and info.st_nlink == 1
+                and 0 < info.st_size < 65536,
+                "certificate inventory",
+            )
+            yield "-v"
+            yield f"{path}:/pins/{index}.{suffix}:ro"
+
+
+OPTIONS = """{
+    admin off
+    persist_config off
+    auto_https off
+    servers {
+        strict_sni_host
+        protocols h1 h2
+    }
+    log default {
+        output discard
+    }
+}
+"""
+
+
+def request(path, host, site, uri, *, method="GET"):
+    """Verify browser TLS for the original hostname. Do not follow redirects or save cookies."""
+    # Reject unencoded controls or spaces in links from upstream pages.
+    require(
+        re.fullmatch(r"/[!-~]{0,16384}", uri) and not uri.startswith("//"),
+        "unexpected request path",
+    )
+    trust = ssl.create_default_context()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
+        raw.settimeout(8)
+        raw.connect(str(path))
+        with trust.wrap_socket(raw, server_hostname=host) as sock:
+            authority = host if site.https_port == 443 else f"{host}:{site.https_port}"
+            sock.sendall(
+                (
+                    f"{method} {uri} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/html\r\n"
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                ).encode("ascii")
+            )
+            with http.client.HTTPResponse(sock) as response:
+                response.begin()
+                data = response.read(256 * 1024 + 1)
+                require(
+                    len(data) <= 256 * 1024
+                    and len(response.headers.get_all("Location", [])) <= 1,
+                    "unexpected response",
+                )
+                return response.status, response.getheader("Location", ""), data
+
+
+@contextlib.contextmanager
+def proxy(site, gateway, root, image, connector):
+    config = OPTIONS + platform_caddy.rehearsal(
+        site, gateway, google_connector=connector
+    )
+    with tempfile.TemporaryDirectory(prefix="dod-platform-", dir="/tmp") as temp:
+        folder = Path(temp)
+        conf = folder / "Caddyfile"
+        conf.write_text(config)
+        probe = folder / "probe"
+        probe.mkdir(mode=0o700)
+        path = probe / "browser.sock"
+        cid = read(
+            "docker",
+            "create",
+            "--pull=never",
+            "--network=bridge",
+            "--user",
+            f"{os.getuid()}:{os.getgid()}",
+            "--read-only",
+            "--cap-drop=ALL",
+            # The deployed image sets this file capability on /usr/bin/caddy.
+            "--cap-add=NET_BIND_SERVICE",
+            "--security-opt=no-new-privileges",
+            "--memory=160m",
+            "--pids-limit=64",
+            "--tmpfs",
+            "/tmp:mode=1777,nosuid,nodev,noexec",
+            "--log-driver=none",
+            "-e",
+            "XDG_CONFIG_HOME=/tmp/config",
+            "-e",
+            "XDG_DATA_HOME=/tmp/data",
+            "-v",
+            f"{conf}:/test/Caddyfile:ro",
+            "-v",
+            f"{probe}:/probe:rw",
+            *pins(root, site.plan()["dns"]),
+            "--entrypoint",
+            "/usr/bin/timeout",
+            image,
+            "75",
+            "caddy",
+            "run",
+            "--config",
+            "/test/Caddyfile",
+            "--adapter",
+            "caddyfile",
+        )
+        require(re.fullmatch("[0-9a-f]{64}", cid), "temporary Caddy ID")
+        try:
+            read("docker", "start", cid)
+            deadline = time.monotonic() + 7
+            while not path.is_socket() and time.monotonic() < deadline:
+                if (
+                    read("docker", "inspect", "--format", "{{.State.Running}}", cid)
+                    != "true"
+                ):
+                    break
+                time.sleep(0.12)
+            require(
+                path.is_socket() and path.stat().st_uid == os.getuid(),
+                "private Caddy listener",
+            )
+            yield path
+        finally:
+            require(read("docker", "rm", "-f", cid) == cid, "temporary Caddy removal")
+
+
+def verify_google(site, status, target, client_id):
+    import pilot
+
+    pilot.validate_google_redirect(status, target, client_id, site.origin("login"))
+
+
+def google_entry(target):
+    """Send a single signed-out GET to Google's validated authorization endpoint."""
+    dest = url.urlsplit(target)
+    require(
+        dest.scheme == "https"
+        and dest.netloc == "accounts.google.com"
+        and dest.path == "/o/oauth2/v2/auth"
+        and not dest.fragment,
+        "Google endpoint",
+    )
+    with contextlib.closing(
+        http.client.HTTPSConnection("accounts.google.com", timeout=10)
+    ) as conn:
+        conn.request(
+            "GET", dest.path + "?" + dest.query, headers={"Accept": "text/html"}
+        )
+        with conn.getresponse() as reply:
+            next_url = url.urlsplit(reply.getheader("Location", ""))
+            require(
+                reply.status in (302, 303)
+                and next_url.scheme == "https"
+                and next_url.netloc == "accounts.google.com"
+                and next_url.path.startswith(
+                    ("/v3/signin/", "/signin/", "/ServiceLogin", "/AccountChooser")
+                )
+                and "error" not in next_url.path.lower()
+                and "error" not in url.parse_qs(next_url.query),
+                "Google did not return a signed-out sign-in redirect",
+            )
+
+
+def trial(site, gateway, store, image, client_id, connector=None, *, google=False):
+    with proxy(site, gateway, store, image, connector) as path:
+
+        def fetch(role, uri, method="GET", *, member=site):
+            return request(path, member.host(role), site, uri, method=method)
+
+        for host in site.plan()["dns"]:
+            status, _, _ = request(path, host, site, "/_pilot/tls")
+            require(status == 204, "trusted platform to gateway TLS")
+        login = site.origin("login")
+        status, _, body = fetch("login", "/oauth2/.well-known/openid-configuration")
+        require(
+            status == 200 and json.loads(body)["issuer"] == login + "/oauth2",
+            "NetBird issuer",
+        )
+        for role, uri, method in (
+            ("login", "/oauth2/auth/local", "GET"),
+            ("login", "/oauth2/token", "POST"),
+            ("login", "/oauth2/userinfo", "GET"),
+            ("clinic", "/oauth2/default/token", "POST"),
+        ):
+            require(fetch(role, uri, method)[0] == 403, "private routes")
+        # Never trigger a wake POST on the installed site. All routes here
+        # are the same signed-out GETs the Mac supervisor already checks.
+        for member in site.profiles():
+            for endpoint in ("/workspace", "/open", "/"):
+                status, target, _ = fetch("desktop", endpoint, member=member)
+                authorization(site, status, target)
+        status, target, _ = fetch("workspace", "/")
+        start = authorization(site, status, target)
+        status, target, body = fetch("login", start)
+        if connector is None:
+            require(status == 200, "NetBird method selection page")
+            connector, button = choice(start, body)
+            status, target, _ = fetch("login", button)
+        verify_google(site, status, target, client_id)
+        if google:
+            google_entry(target)
+        return connector
+
+
+def worker(expected, google, report_id):
+    import pilot
+
+    home = Path.home()
+    controller = home / "dod-netbird-pilot"
+    edge = home / "dod-private-edge"
+    site = deployment.load(edge / "deployment.json")
+    require(
+        site.fingerprint() == expected
+        and deployment.load(controller / "deployment.json") == site
+        and not site.platform_ip
+        and site.assignment == "https",
+        "matching installed direct profiles",
+    )
+    gateway = str(deployment.gateway_address(read("tailscale", "ip", "-4")))
+    for name in site.plan()["dns"]:
+        require(set(socket.gethostbyname_ex(name)[2]) == {gateway}, "gateway DNS")
+    client_id = pilot.check_private(controller / "private/google-web.json")["web"][
+        "client_id"
+    ]
+    require(
+        re.fullmatch(r"[0-9]+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com", client_id),
+        "client ID",
+    )
+    live = read(
+        "docker",
+        "ps",
+        "--no-trunc",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project=dod-private-edge",
+        "--filter",
+        "label=com.docker.compose.service=tls",
+    )
+    require(re.fullmatch("[0-9a-f]{64}", live), "one installed workspace gateway")
+    image = read("docker", "inspect", "--format", "{{.Image}}", live)
+    require(re.fullmatch("sha256:[a-f0-9]{64}", image), "installed Caddy image")
+    args = (site, gateway, edge / "private/data/caddy/certificates", image, client_id)
+    connector = trial(*args)
+    if not report_id:
+        print(
+            "PASS trusted TLS, signed-out workspace and desktop routes, NetBird chooser, S256, Google client, callback and scopes",
+            flush=True,
+        )
+    trial(*args, connector, google=google)
+    if report_id:
+        print(connector)
+        return
+    print(
+        "PASS Google-only route reached matching Google authorization endpoint without chooser",
+        flush=True,
+    )
+    if google:
+        print(
+            "PASS Google returned its signed-out sign-in redirect. No account or MFA used.",
+            flush=True,
+        )
+    print("PASS temporary platform containers and sockets removed", flush=True)
+
+
+def run(google=False, report_id=False):
+    import workspace
+
+    site = deployment.load()
+    require(
+        site.assignment == "https" and not site.platform_ip,
+        "direct employee pilot required",
+    )
+    ssh, dest = workspace.Workspace(site).controller_ssh()
+    payload = io.BytesIO()
+    with tarfile.open(mode="w", fileobj=payload) as archive:
+        root = Path(__file__).resolve().parents[1]
+        for name in (
+            "pilot/check-platform-login",
+            "pilot/deployment.py",
+            "pilot/platform_caddy.py",
+            "netbird/pilot.py",
+        ):
+            item = root / name
+            require(item.resolve() == item and item.is_file(), "regular source files")
+            archive.add(item, arcname=item.name, recursive=False)
+    command = shlex.join(
+        [
+            "bash",
+            "-c",
+            r"""
+set -euo pipefail
+umask 077
+stage=$(mktemp -d "$HOME/.dod-login-check.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+tar --no-same-owner -xf - -C "$stage"
+cd "$stage"
+python3 -B check-platform-login --worker "$@"
+""",
+            "--",
+            site.fingerprint(),
+            *(["--google"] if google else []),
+            *(["--connector-id"] if report_id else []),
+        ]
+    )
+    result = subprocess.run(
+        [*ssh, dest, command],
+        input=payload.getvalue(),
+        check=True,
+        timeout=180,
+        stdout=subprocess.PIPE if report_id else None,
+    )
+    if report_id:
+        require(
+            re.fullmatch(rb"google-[a-z0-9]{1,80}\n", result.stdout),
+            "single verified connector",
+        )
+        sys.stdout.buffer.write(result.stdout)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--google",
+        action="store_true",
+        help="Also verify Google's signed-out redirect without credentials",
+    )
+    parser.add_argument(
+        "--connector-id",
+        action="store_true",
+        help="Print the verified NetBird connector name alone for the platform renderer",
+    )
+    parser.add_argument("--worker", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    try:
+        if args.worker:
+            worker(args.worker, args.google, args.connector_id)
+        else:
+            run(args.google, args.connector_id)
+    except Refusal as error:
+        sys.exit("Login rehearsal stopped at " + str(error))
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        KeyError,
+        TypeError,
+        ValueError,
+        http.client.HTTPException,
+    ) as exc:
+        # Never print exception strings with client IDs, authorization URLs or query data.
+        sys.exit("Login rehearsal failed (" + type(exc).__name__ + ").")

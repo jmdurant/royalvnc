@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -483,6 +484,7 @@ import /tmp/platform.caddy
             authority=None,
             dest=browser,
             source="127.0.0.1",
+            upstream_path=None,
         ):
             name = authority or host + suffix
             with connect(host, dest, source) as sock:
@@ -500,7 +502,7 @@ import /tmp/platform.caddy
                 assert resp.status == expected, (method, path, expected, resp.status)
                 if expected == 200:
                     verb, uri, headers = json.loads(resp.read())
-                    assert (verb, uri) == (method, path)
+                    assert (verb, uri) == (method, upstream_path or path), (verb, uri)
                     return headers
 
         for name in site.plan()["dns"]:
@@ -586,6 +588,66 @@ import /tmp/platform.caddy
         )
         request(site.host("workspace"), "/open", dest=other, expected=502)
         print("PASS untrusted workspace certificate rejected")
+        # Replay the same authorization request against both choices. The
+        # optional shortcut must preserve every byte of the proxy query.
+        fast = "127.0.0.6"
+        choice = platform_caddy.render(
+            site, "100.64.0.12", google_connector="google-lab"
+        )
+        choice = choice.replace(site.platform_ip, fast).replace("100.64.0.12", edge)
+        Path("choice.caddy").write_text(
+            choice.replace(
+                "    bind ", "    tls /tmp/test.crt /tmp/test.key\n    bind "
+            )
+        )
+        start(
+            "choice",
+            config.replace("/tmp/platform.caddy", "/tmp/choice.caddy"),
+            fast,
+            site.https_port,
+            stack,
+            dict(env, SSL_CERT_FILE="/tmp/test.crt"),
+        )
+        fields = {
+            "client_id": "netbird-dashboard",
+            "response_type": "code",
+            "redirect_uri": site.origin("login") + "/api/reverse-proxy/callback",
+            "scope": "openid profile email",
+            "state": "test+abc/def=",
+            "code_challenge": "t" * 43,
+            "code_challenge_method": "S256",
+        }
+        query = urllib.parse.urlencode(fields)
+        path = "/oauth2/auth?" + query
+        request(login, path)
+        request(
+            login, path, dest=fast, upstream_path="/oauth2/auth/google-lab?" + query
+        )
+        for change in (
+            {"client_id": "other"},
+            {"redirect_uri": site.origin("login") + "/nb-auth"},
+            {"code_challenge_method": "plain"},
+            {"response_type": "other"},
+        ):
+            request(
+                login,
+                "/oauth2/auth?" + urllib.parse.urlencode(fields | change),
+                dest=fast,
+            )
+        for key in ("code_challenge", "state"):
+            request(
+                login,
+                "/oauth2/auth?"
+                + urllib.parse.urlencode({k: v for k, v in fields.items() if k != key}),
+                dest=fast,
+            )
+        request(login, "/oauth2/callback?state=test&code=test", dest=fast)
+        request(login, "/oauth2/approval", "POST", dest=fast)
+        request(login, "/oauth2/auth/local", expected=403, dest=fast)
+        request(login, "/oauth2/token", "POST", expected=403, dest=fast)
+        print(
+            "PASS employee Google choice, intact PKCE query, unchanged callbacks and other clients"
+        )
 
 
 if __name__ == "__main__":

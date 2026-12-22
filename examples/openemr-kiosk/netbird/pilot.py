@@ -762,26 +762,34 @@ def check_connector(provider, origin, fetch):
     if status != 200 or len(links) != 1:
         raise ValueError("Missing or ambiguous Google login link")
     status, target = fetch(links[0], public=True, redirect=True)
+    validate_google_redirect(status, target, provider["client_id"], origin)
+    print("PASS Google sign-in URL, client, callback and scopes. Login not attempted.")
+
+
+def validate_google_redirect(status, target, client_id, origin):
+    if not isinstance(target, str) or not re.fullmatch(r"[!-~]{1,16384}", target):
+        raise ValueError("Malformed Google redirect")
     url = urllib.parse.urlsplit(target)
-    params = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+    params = urllib.parse.parse_qs(
+        url.query, keep_blank_values=True, strict_parsing=True, max_num_fields=12
+    )
     if (
         status != 302
         or url.scheme != "https"
         or url.netloc != "accounts.google.com"
         or url.path != "/o/oauth2/v2/auth"
         or url.fragment
-        or params.get("client_id") != [provider["client_id"]]
+        or params.get("client_id") != [client_id]
         or params.get("redirect_uri") != [origin + "/oauth2/callback"]
         or params.get("response_type") != ["code"]
         or len(params.get("scope", [])) != 1
-        or set(params["scope"][0].split()) != {"openid", "email", "profile"}
+        or sorted(params["scope"][0].split()) != ["email", "openid", "profile"]
         or len(params.get("state", [])) != 1
         or not params["state"][0]
         or set(params)
         != {"client_id", "redirect_uri", "response_type", "scope", "state"}
     ):
         raise ValueError("Unexpected Google authorization redirect")
-    print("PASS Google sign-in URL, client, callback and scopes. Login not attempted.")
 
 
 if __name__ == "__main__":
