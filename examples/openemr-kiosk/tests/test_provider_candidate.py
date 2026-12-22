@@ -165,3 +165,22 @@ class ProviderCandidateTests(unittest.TestCase):
             self.web(**change)
             with self.assertRaises(ValueError):
                 verify(self.root, self.site)
+
+    def test_fixture_build_cannot_substitute_for_another_client_or_site(self):
+        with (
+            patch.dict(sys.modules, deployment=deployment),
+            patch.object(sys, "path", list(sys.path)),
+        ):
+            helpers = runpy.run_path(str(PILOT.parent / "tests/clinic_provider.py"))
+        first, second = map(helpers["test_profile"], helpers["CLIENTS"])
+        self.web(OPENEMR_URL=helpers["SERVER"], OAUTH_CLIENT_ID=first.provider_client)
+        with patch("builtins.print"):
+            verify(self.root, first)
+        for other in (second, deployment.parse(first.settings()), self.site):
+            with self.assertRaises(ValueError):
+                verify(self.root, other)
+        with self.assertRaises(ValueError):
+            helpers["test_profile"]("not-a-clinic-registration")
+        with self.assertRaises(ValueError):
+            build["build"](self.root, self.root / "discard", first, revision="HEAD")
+        self.assertFalse((self.root / "discard").exists())

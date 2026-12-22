@@ -15,7 +15,7 @@ import cutover
 import deployment
 
 
-def package(folder):
+def package(folder, client=None):
     manifest = folder / "oauth-client-profiles.json"
     if not manifest.is_file():
         raise ValueError("Missing provider scope manifest")
@@ -23,8 +23,31 @@ def package(folder):
         folder, "openid api:oemr api:port api:fhir user/Patient.read"
     )
     checker = runpy.run_path(str(BASE / "pilot/check-provider"))
+    cfg = deployment.load(folder / "deployment.json")
+    if client is not None:
+        import os
+
+        from clinic_provider import test_profile
+
+        candidate = Path(os.environ["DOD_SEARCH_CANDIDATE"])
+        cutover.verify_inventory(
+            candidate, "openid api:oemr api:port api:fhir user/Patient.read"
+        )
+        mounted = test_profile(client)
+        if mounted.settings() != cfg.settings() or any(
+            (candidate / name).read_bytes() != (folder / name).read_bytes()
+            for name in (
+                "revision",
+                "desktop_on_demand_provider_web.json",
+                "oauth-client-profiles.json",
+            )
+        ):
+            raise ValueError(
+                "Expected the same provider source, scope and test registration"
+            )
+        cfg = mounted
     with redirect_stdout(sys.stderr):
-        checker["verify"](folder, deployment.load(folder / "deployment.json"))
+        checker["verify"](folder, cfg)
     mount = json.loads((folder / "desktop_on_demand_provider_web.json").read_bytes())[
         "webBasePath"
     ]
@@ -60,6 +83,9 @@ def package(folder):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--clinic" and not sys.stdout.isatty():
+        package(Path(sys.argv[3]), sys.argv[2])
+        sys.exit(0)
     if len(sys.argv) != 2 or sys.stdout.isatty():
         sys.exit("Usage: package_pair.py RELEASE | ...")
     package(Path(sys.argv[1]))

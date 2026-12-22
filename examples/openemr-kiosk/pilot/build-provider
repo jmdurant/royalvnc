@@ -96,11 +96,13 @@ def record(candidate):
             manifest.write(f"{digest}  {name}\n")
 
 
-def build(repo, candidate, source, *, search=False):
+def build(repo, candidate, source, *, search=False, revision=None):
     os.umask(0o077)
     cfg = replace(source, assignment="https")
+    if revision is not None and not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("Expected a full provider commit")
     rev = subprocess.check_output(
-        ["git", "-C", repo, "rev-parse", "HEAD"], text=True
+        ["git", "-C", repo, "rev-parse", revision or "HEAD"], text=True
     ).strip()
     if not re.fullmatch("[a-f0-9]{40}", rev):
         raise ValueError("Choose a committed app revision")
@@ -209,17 +211,12 @@ def build(repo, candidate, source, *, search=False):
     with tarfile.open(candidate / "web.tgz", "x:gz") as archive:
         for part in (candidate / "web").iterdir():
             archive.add(part, arcname=part.name)
-    subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            HERE / "check-provider",
-            candidate,
-            "--profile",
-            candidate / "deployment.json",
-        ],
-        check=True,
-    )
+    import runpy
+
+    saved = load(candidate / "deployment.json")
+    if saved.settings() != cfg.settings():
+        raise ValueError("Build profile changed")
+    runpy.run_path(str(HERE / "check-provider"))["verify"](candidate, cfg)
     record(candidate)
     print("Verified candidate from", rev, "for", cfg.origin("clinic"))
 
