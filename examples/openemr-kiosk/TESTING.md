@@ -1,5 +1,34 @@
 # OpenEMR workspace test record
 
+## December 21 cold Chrome login and live revocation
+
+Started with the retained VM stopped and the search-only clinic empty. All 19 health checks and five signed-out routes passed. Used Chrome Guest and the [fresh login observer](pilot/SETUP.md#time-a-fresh-employee-login) with `--trial cold --watch 480 --search-watch 240 --cleanup-after 120`. The employee bookmark started the VM. Google requested the assigned password and second factor once. Chrome showed startup and connection progress, then one OpenEMR permission review. Remember Me stayed off. No certificate warning appeared. The provider dashboard opened, Patient List accepted keyboard input and showed **No patients found for "labtest"**. There was one new search and no additional privileged request.
+
+| Event | UTC on December 22 |
+| --- | --- |
+| Assigned NetBird login | 01:25:46 |
+| Guest launcher listening, guest clock | 01:26:07.237 |
+| Authorization first observed | 01:26:27 |
+| Clinic MFA acceptance first observed | 01:26:28 |
+| Consent submission first observed | 01:26:35 |
+| Grant first observed | 01:26:40 |
+| Clinic finished writing the validated empty response | 01:26:56.529 |
+| Kiosk still running with the one-time timer | 01:28:41.162 |
+| Profile, capture and controller first seen clear | 01:28:42.313 |
+| Both unrevoked counts first seen at zero | 01:28:43.178 |
+
+One completed cold trial. The observer measured 54.7 seconds to observed issuance and 70.529 seconds to the response. These include VM startup, permission review and browser interaction. The guest measured 3.746 seconds from handoff availability to the first Flutter claim. The gap between the launcher listening and authorization needs separate instrumentation. Allow for polling and different clocks.
+
+The one-time timer worked after the observer exited with the viewer still connected. Chrome showed **Your session has ended**. The regular session still had over 27 minutes left. Both token rows were still active at the first sample after guest cleanup. The next sample showed both revoked. The idle check passed.
+
+### Reopening and revoking the assigned test desktop
+
+Reopening in the same Chrome Guest window within the five-minute proof window reached a fresh permission review and grant at 01:29:22 without a new Google prompt. Patient List opened with a blank search field. The viewer menus exposed no clipboard, transfer, printing, sharing or command controls. This checks visibility only. Guest restriction checks passed with media inactive.
+
+At 01:31:25 UTC, verified the single live assigned grant and delivered invocation, then used the session drill's guest-local revocation marker. The installed monitor cleared the kiosk, profile, capture and controller in 685 ms, before lease expiry. Both access and refresh rows were confirmed revoked within 2.587 seconds of starting the request. The old invocation was denied after the drill removed its marker and the assignment was available again. Chrome showed **Your session has ended**. This covers local revocation. Directory suspension and direct API use of a revoked token are separate checks.
+
+After the proof window expired, **Open desktop** led to a plain-text request for a fresh Google two-step sign-in. One additional MFA denial was recorded with no new consent, grant or search. Closed the temporary browser window. The guest idle check, health and signed-out routes passed. No persistent approvals, unrevoked rows, logged bodies or credential parameter matches remained.
+
 ## December 21 Chrome on the search-only release
 
 Chrome Guest opened the trusted employee bookmark against a running VM. Google accepted the assigned tester's password and second factor. The workspace opened without a certificate warning or a second password. Stock OpenEMR with the workspace SSO module accepted MFA. One permission page listed Patient Read and Search and the three API flags. Remember Me remained off. The Developmental On Demand provider dashboard appeared, Patient List accepted keyboard input and the screen showed **No patients found for "labtest"**. End session displayed **Your desktop is closed**. The temporary Chrome Guest window was closed.
@@ -19,7 +48,7 @@ The guest also passed a separate idle check after logout. There was no active ki
 
 ### Unattended test cleanup
 
-After the Chrome test the [session drill](pilot/SETUP.md#check-session-cleanup) verified the live Selkies restrictions and denied a mismatched session. On a separate empty kiosk the guest scheduled a six-second one-time timer. Cleanup was confirmed 7.7 seconds after starting the timer request, before normal lease expiry. The ended session was denied. A second idle check passed. An [observer trial](pilot/SETUP.md#time-a-fresh-employee-login) with no fresh login and optional cleanup selected reported an incomplete attempt, scheduled no stop and left the guest idle. All five signed-out routes passed. Unit tests covered a delayed login, separate search observation window, stale and missing logins and a replacement kiosk invocation. A full Google sign-in with the optional timer armed remains to be tested.
+After the Chrome test the [session drill](pilot/SETUP.md#check-session-cleanup) verified the live Selkies restrictions and denied a mismatched session. On a separate empty kiosk the guest scheduled a six-second one-time timer. Cleanup was confirmed 7.7 seconds after starting the timer request, before normal lease expiry. The ended session was denied. A second idle check passed. An [observer trial](pilot/SETUP.md#time-a-fresh-employee-login) with no fresh login and optional cleanup selected reported an incomplete attempt, scheduled no stop and left the guest idle. All five signed-out routes passed. Unit tests covered a delayed login, separate search observation window, stale and missing logins and a replacement kiosk invocation. The [cold Chrome trial](#december-21-cold-chrome-login-and-live-revocation) exercised the timer after Google sign-in.
 
 ## December 21 offline image replacement and recovery
 
