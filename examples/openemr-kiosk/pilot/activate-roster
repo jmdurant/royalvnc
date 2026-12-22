@@ -54,6 +54,25 @@ def acceptance(app, *, removed=()):
         raise PreflightFailure("The controller route check timed out.") from None
 
 
+def gateway_review(app, candidate):
+    # Keep the access hold available for suspensions and recovery even if a
+    # certificate is missing. Only the addition path can grant new access.
+    if app.local is None:
+        return
+    from pilot import mac_roster
+
+    try:
+        missing = mac_roster.review(app, candidate)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        raise PreflightFailure(
+            "Check the local Mac roster preview, private controller and TLS files."
+        ) from None
+    if missing:
+        raise PreflightFailure(
+            "Missing browser certificate. Run python3 -B -m pilot.mac_roster --candidate with the reviewed profile."
+        )
+
+
 def switch_clients(args):
     # The clinic agent must be stopped. The private DB lock excludes restarts.
     original, candidate = (
@@ -201,6 +220,7 @@ def run(args):
             expected.clinicians()[0] == primary
             and expected.profiles()[: len(cfg.profiles())] == cfg.profiles()
         )
+        gateway_review(app, expected)
         review = admin.Review(candidate=args.candidate)
         rows = changes(review, revision, cfg)
         need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)

@@ -105,6 +105,21 @@ If the [setup tool](#prepare-unassigned-desktops) opened the console, skip to st
 
 **Staging grants no access.** Confirm the OpenEMR registration and scopes against the actual clinic, guest identity, power permissions, proxy source, NetBird memberships, routes and TLS before a coordinated cutover. Each additional clinical assignment needs a [separate registration and private API connection](#connect-a-second-clinical-desktop). The [two-provider exercise](#verify-two-employees) changes only a disposable roster.
 
+### Preview roster changes on the transferred Mac
+
+A transferred pilot has one additional binding on the Mac. Before pausing access, review the proposed profile with the operator logged in. For an existing unassigned application use the first command alone. For a real addition or removal use the second command with the exact private file intended for that change.
+
+```sh
+python3 -B -m pilot.mac_roster --lab "$LABEL"
+python3 -B -m pilot.mac_roster --candidate "$CANDIDATE" --save
+```
+
+The [preview](mac_roster.py) compares the installed site, pinned controller, exact Mac hosts block, gateway configuration and browser certificates. It accepts appended desktops or deletion of secondary desktops. It rejects changes to the primary, existing assignments, domain, port, manager and controller. Exit 3 identifies a new browser name without a certificate. Obtain a matching trusted chain and private key through the site's existing certificate process and verify them on the controller before continuing. Keep the DNS credential outside the controller. The addition steps `plan` and `load` repeat the check on a transferred site. This does not block suspension or emergency removal.
+
+With `--save`, a private `review-*` folder under the Mac's `controller-local` directory contains the two deployment profiles, local binding, proposed hosts file and rendered Caddy configuration. A second export compares every byte. Keep the directory private because the hosts preview includes unrelated local names. Nothing is installed, no DNS record changes and no employee is enrolled. For a removal use a freshly staged certificate directory keyed to the remaining host order. Do not reuse a numbered key slot for another name.
+
+The preview is one prerequisite for a coordinated change. Complete the controller, proxy, network and VM work under the manager hold. Compare the live hosts file again immediately before any authorized change. Keep the matching profiles, binding and host block together for restoration. Verify the signed-out checks and separately verify the employee's own identity and access before release. The [controller transfer, snapshot and maintenance tools](CONTROLLER-MOVE.md) still target the single-desktop installation. Validate recovery for the expanded site before enabling additional employees.
+
 ### Load, verify and release an application assignment
 
 Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles manager changes for clinical desktops and named applications. The operator commissions the actual VM, network, controller, edge and Mac. For clinical additions, also follow [the registration and relay steps](#connect-a-second-clinical-desktop) throughout this procedure. For an employee leaving the organization, use the [removal procedure](#apply-a-secondary-employee-removal). Changing a grant for a current employee requires a separate migration.

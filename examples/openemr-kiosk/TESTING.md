@@ -1,5 +1,9 @@
 # OpenEMR workspace test record
 
+## December 22 Mac roster preview
+
+The live manager validated the retained, unassigned application clone against the current single-desktop deployment. The [Mac preview](pilot/EMPLOYEES.md#preview-roster-changes-on-the-transferred-mac) verified all four existing browser names and identified precisely the additional certificate still needed. A temporary export round-tripped the two profiles, controller binding and Mac host mappings to the original configuration. The installed hosts file, DNS, service configuration and employee roster stayed unchanged. Existing roster acceptance still passed. Tests also cover mixed clinical and application additions, incorrect controller identity, edited previews, hostname conflicts and missing or malformed certificate reports.
+
 ## December 22 local roster and paired browser replay
 
 The installed Mac supervisor now keeps each desktop probe on the verified site connection. An isolated Caddy container booted the Mac configuration with five synthetic certificate pairs, a launcher, two desktops and two private clinical listeners. Each name passed a separate HTTPS request. The browser address denied the token and patient API paths. The desktop routes selected the intentionally absent proxy only on the browser address. The other address refused those routes. A missing key, mismatched key and different hostname each failed before browser keys were installed. The existing DNS-enabled configuration passed validation separately.

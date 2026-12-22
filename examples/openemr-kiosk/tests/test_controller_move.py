@@ -2,16 +2,17 @@
 
 import io
 import json
+import runpy
 import tarfile
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from netbird import mac_gateway
 from pilot import controller_move as move
-from pilot import deployment, workspace
+from pilot import deployment, mac_roster, workspace
 
 
 class ControllerMoveTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class ControllerMoveTests(unittest.TestCase):
         )
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.base = Path(tmp.name)
+        self.base = Path(tmp.name).resolve()
 
     def test_binding_changes_only_the_controller_location(self):
         file = self.base / "controller-local.json"
@@ -95,6 +96,92 @@ class ControllerMoveTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             move.edit_hosts(local + local, self.site, False)
+
+    def roster(self):
+        return replace(
+            self.site,
+            additional_desktops=(
+                deployment.Application(
+                    "reports", 2211, "10.96.91.41", "Reports", "Reports team"
+                ),
+                deployment.Desktop(
+                    "west", 2210, "10.96.91.46", "west-care", "West clinical"
+                ),
+            ),
+        )
+
+    def test_review_keeps_local_controller_and_independent_app_and_clinic(self):
+        after = self.roster()
+        text = move.edit_hosts("127.0.0.1 localhost\n", self.site, True)
+        files = mac_roster.artifacts(self.site, self.target, after, text)
+        self.assertEqual(files["Caddyfile.local"].count(b"tls /run/site/"), 6)
+        self.assertEqual(len(after.clinicians()), 2)
+        for _ in range(2):
+            dest = mac_roster.export(self.base, self.site, self.target, after, files)
+            self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in dest.iterdir()))
+        local = deployment.load(dest / "destination.json")
+        hosts = (dest / "hosts.preview").read_text()
+        self.assertEqual(local.controller, self.target.controller)
+        self.assertEqual(local.ssh_user, self.target.ssh_user)
+        self.assertEqual(
+            workspace.local_binding(after, dest / "controller-local.json"), local
+        )
+        self.assertEqual(
+            mac_roster.prepare(after, local, self.site, hosts), (self.target, text)
+        )
+        (dest / "hosts.preview").write_text("changed")
+        with self.assertRaises(ValueError):
+            mac_roster.export(self.base, self.site, self.target, after, files)
+
+    def test_roster_preview_refuses_host_conflicts_and_primary_or_transport_changes(
+        self,
+    ):
+        after = self.roster()
+        raw = "127.0.0.1 localhost\n"
+        text = move.edit_hosts(raw, self.site, True)
+        conflict = "10.10.1.2 " + after.plan()["dns"][-1].upper() + ".\n"
+        for invalid in (raw, text + text, conflict + text, text + "# unknown change\n"):
+            with self.assertRaises(ValueError):
+                mac_roster.prepare(self.site, self.target, after, invalid)
+        for invalid in (
+            self.site,
+            replace(after, domain="other.example.org"),
+            replace(after, controller_transport="lima"),
+            replace(after, desktop="new-primary"),
+            replace(after, https_port=22244),
+            replace(after, controller="other-controller"),
+        ):
+            with self.assertRaises(ValueError):
+                mac_roster.prepare(self.site, self.target, invalid, text)
+
+    def test_roster_preflight_does_not_accept_missing_or_malformed_tls_checks(self):
+        cmd = runpy.run_path(str(move.ROOT / "pilot/activate-roster"))
+        app = Mock(cfg=self.site, local=self.target)
+        candidate = self.roster()
+        with patch.object(move, "remote") as remote:
+            for report in (
+                ["verified"] * 5,
+                ["unknown"] * 6,
+                ["missing"] * 6,
+                {"message": "private"},
+            ):
+                remote.return_value = json.dumps(report).encode()
+                with self.assertRaises(ValueError):
+                    mac_roster.inspect(app, candidate)
+            remote.return_value = json.dumps(["verified"] * 5 + ["missing"]).encode()
+            self.assertEqual(
+                mac_roster.inspect(app, candidate), candidate.plan()["dns"][-1:]
+            )
+        with patch.object(mac_roster, "review", return_value=["missing"]) as review:
+            with self.assertRaises(cmd["PreflightFailure"]):
+                cmd["gateway_review"](app, candidate)
+            review.side_effect = ValueError("private details")
+            with self.assertRaises(cmd["PreflightFailure"]) as failure:
+                cmd["gateway_review"](app, candidate)
+            self.assertNotIn("private details", str(failure.exception))
+            app.local = None
+            cmd["gateway_review"](app, candidate)
+            self.assertEqual(review.call_count, 2)
 
     def test_disallow_foreign_or_incomplete_volume(self):
         def volume(names):
