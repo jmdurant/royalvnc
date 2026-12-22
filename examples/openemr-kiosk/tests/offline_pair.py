@@ -90,10 +90,28 @@ stopped() {
 }
 """
 
-PREPARE = r"""
-cloud-init status | grep -qx 'status: done'
+RECOVER = r"""
 stopped
 [[ ! -e $drop && ! -e $work && ! -e $tokens ]]
+if [[ -e $release || -L $release ]]; then
+    [[ -d $release && ! -L $release && $(stat -c %u:%a "$release") == 0:700 ]]
+    [[ -f $release/owned && ! -L $release/owned && $(stat -c %u:%s "$release/owned") == 0:0 ]]
+    for dir in "$release"/{current,bin}; do
+        if [[ -e $dir || -L $dir ]]; then
+            [[ -d $dir && ! -L $dir && $(stat -c %u "$dir") == 0 ]]
+            ! mountpoint -q "$dir" || exit 1
+        fi
+    done
+    # A reboot clears /run and the temporary unit. Only remove the two
+    # extracted test directories inside this harness's root-owned cache.
+    rm -r --one-file-system -f -- "$release/current" "$release/bin"
+fi
+"""
+
+PREPARE = (
+    RECOVER
+    + r"""
+cloud-init status | grep -qx 'status: done'
 python3 - <<'PY'
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -126,6 +144,7 @@ systemctl daemon-reload
 touch "$work/armed"
 sha256sum /etc/machine-id /etc/dod-kiosk/server.crt /etc/dod-kiosk/media.password | cut -d' ' -f1
 """.replace("PROBE_JS", repr(PROBE))
+)
 
 START = r"""
 [[ -f $work/armed ]]
@@ -166,6 +185,16 @@ PY
 echo "$id"
 echo "$ms"
 systemctl show -p MemoryCurrent --value dod-kiosk
+python3 - "$id" <<'PY'
+import json, subprocess, sys
+args=['journalctl','--no-pager','-o','json','_SYSTEMD_INVOCATION_ID='+sys.argv[1]]
+events=[json.loads(line) for line in subprocess.check_output(args).splitlines()]
+start=int(subprocess.check_output(['systemctl','show','-p','ExecMainStartTimestampMonotonic','--value','dod-kiosk']))
+end=next(int(event['__MONOTONIC_TIMESTAMP']) for event in events
+         if 'GET /?pair=clean-' in str(event.get('MESSAGE','')))
+assert end>start>0
+print((end-start)//1000)
+PY
 """
 STOP = r"""
 [[ -f $work/armed ]]
@@ -294,6 +323,36 @@ def wait_for_pair(vms, timeout=240):
                 break
 
 
+def check_browsers(vms, versions):
+    identities = []
+    for vm, version in zip(vms, versions, strict=True):
+        require(re.fullmatch(r"[0-9][a-zA-Z0-9.+~-]+", version), "Invalid version")
+        values = run(
+            vm,
+            r"""
+stopped
+[[ -z $(dpkg --audit) ]]
+for pkg in chromium chromium-common chromium-sandbox; do
+    dpkg-query -W -f='${db:Status-Status} ${Version}\n' "$pkg"
+done
+chromium --version
+sha256sum /etc/ssh/ssh_host_ed25519_key.pub | cut -c1-64
+""",
+            label="image verification",
+        )
+        require(
+            len(values) == 5
+            and values[:3] == ["installed " + version] * 3
+            and values[3].startswith("Chromium " + version.split("-")[0] + " ")
+            and re.fullmatch("[a-f0-9]{64}", values[-1]),
+            f"Unexpected VM {vm} browser or SSH host key",
+        )
+        identities.append(values[-1])
+        print(f"PASS VM {vm} Chromium {version} and clean package state", flush=True)
+    require(len(set(identities)) == 2, "Shared host key")
+    print("PASS distinct SSH host keys", flush=True)
+
+
 def shutdown(vms):
     for vm in vms:
         run(
@@ -320,8 +379,8 @@ stopped
 
 def measure(vms, label, changed=None):
     rows = both(vms, OBSERVE)
-    require(all(len(row) == 4 for row in rows), "Incomplete desktop observations")
-    for vm, (_, _, timing, memory) in zip(vms, rows):
+    require(all(len(row) == 5 for row in rows), "Incomplete desktop observations")
+    for vm, (_, _, timing, memory, elapsed) in zip(vms, rows):
         if changed is not None and vm != changed:
             continue
         ms, saved, renderer = timing.split("-")
@@ -329,10 +388,10 @@ def measure(vms, label, changed=None):
         print(
             f"VM {vm} {label} {renderer} clean state, Flutter first frame {frame} ms, "
             + (f"synthetic staff saved {staff} ms, " if staff else "")
-            + f"kiosk {int(memory) // 1048576} MiB",
+            + f"kiosk {int(memory) // 1048576} MiB, service to probe {int(elapsed)} ms",
             flush=True,
         )
-    return [(token, session) for token, session, _, _ in rows]
+    return [(token, session) for token, session, _, _, _ in rows]
 
 
 def stage_provider(vm):
@@ -530,6 +589,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", action="store_true")
     parser.add_argument(
+        "--expect-browser",
+        nargs=2,
+        metavar=("FIRST", "SECOND"),
+        help="Verify exact Debian Chromium versions and distinct SSH keys before launch",
+    )
+    parser.add_argument(
         "--shutdown",
         action="store_true",
         help="Shut down both lab VMs after a successful run",
@@ -544,6 +609,8 @@ if __name__ == "__main__":
         "Expected two VM IDs",
     )
     wait_for_pair(args.vms)
+    if args.expect_browser:
+        check_browsers(args.vms, args.expect_browser)
     check(args.vms, args.provider, args.rounds)
     if args.shutdown:
         shutdown(args.vms)

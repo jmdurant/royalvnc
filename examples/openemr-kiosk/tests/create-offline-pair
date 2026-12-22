@@ -2,23 +2,30 @@
 # Run locally as root on a disposable Proxmox manager, once per new pair.
 set -euo pipefail
 umask 077
-template=${1:?Supply the stopped unassigned template ID}
-[[ $# == 1 && $template =~ ^[1-9][0-9]{2,8}$ && $EUID == 0 ]]
+first=${1:?Supply a stopped unassigned template ID and optionally a recovery template}
+[[ $# -le 2 && $EUID == 0 ]]
+templates=("$first" "${2-$first}")
+cores=${PAIR_CORES:-2}
+[[ $cores == 1 || $cores == 2 ]]
 no_passthrough='^(args|hookscript|sshkeys|cipassword|cicustom|hostpci[0-9]+|usb[0-9]+|virtiofs[0-9]+|parallel[0-9]+|net[1-9][0-9]*|lock):|^serial[0-9]+: /'
-source_config=$(qm config "$template")
-for condition in 'template: 1' 'onboot: 0' 'ciupgrade: 0' 'ipconfig0: ip=dhcp' 'net0: .*' 'agent: enabled=1' 'scsi2: .*cloudinit.*'; do
-    grep -Eqx "$condition" <<<"$source_config"
+# Validate both inputs before allocating even the first VM.
+for template in "${templates[@]}"; do
+    [[ $template =~ ^[1-9][0-9]{2,8}$ ]]
+    source_config=$(qm config "$template")
+    for condition in 'template: 1' 'onboot: 0' 'ciupgrade: 0' 'ipconfig0: ip=dhcp' 'net0: .*' 'agent: enabled=1' 'scsi2: .*cloudinit.*'; do
+        grep -Eqx "$condition" <<<"$source_config"
+    done
+    if grep -Eq "$no_passthrough" <<<"$source_config"; then exit 1; fi
+    [[ $(qm status "$template") == 'status: stopped' ]]
 done
-if grep -Eq "$no_passthrough" <<<"$source_config"; then exit 1; fi
-[[ $(qm status "$template") == 'status: stopped' ]]
 [[ $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) -gt 3050000 ]]
 ids=()
-for copy in 1 2; do
+for template in "${templates[@]}"; do
     id=$(pvesh get /cluster/nextid)
     [[ $id =~ ^[1-9][0-9]{2,8}$ ]]
-    echo "Allocating new offline clone $id"
+    echo "Allocating new offline clone $id from template $template"
     qm clone "$template" "$id" --full 0 --name "dod-pair-$id" >/dev/null
-    qm set "$id" --delete net0,ipconfig0 --onboot 0 --memory 1152 --cores 2 >/dev/null
+    qm set "$id" --delete net0,ipconfig0 --onboot 0 --memory 1152 --cores "$cores" >/dev/null
     config=$(qm config "$id")
     grep -qx "name: dod-pair-$id" <<<"$config"
     grep -qx 'onboot: 0' <<<"$config"

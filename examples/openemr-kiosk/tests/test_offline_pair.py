@@ -8,6 +8,30 @@ import offline_pair as pair
 
 
 class OfflinePairTests(unittest.TestCase):
+    def test_browser_pair_requires_exact_packages_executables_and_distinct_hosts(self):
+        def response(version, key):
+            return [f"installed {version}-1"] * 3 + [
+                f"Chromium {version} Debian",
+                key * 64,
+            ]
+
+        a, b = response("12", "a"), response("11", "b")
+        with patch.object(pair, "run", side_effect=[a, b]):
+            pair.check_browsers(["124", "125"], ["12-1", "11-1"])
+        for wrong in (
+            a,
+            b[:-1],
+            response("11", "a"),
+            [*b[:3], a[3], b[4]],
+            [b[0], a[1], *b[2:]],
+        ):
+            with (
+                self.subTest(result=wrong),
+                patch.object(pair, "run", side_effect=[a, wrong]),
+                self.assertRaises(RuntimeError),
+            ):
+                pair.check_browsers(["124", "125"], ["12-1", "11-1"])
+
     def test_guest_exec_requires_an_offline_clone(self):
         clean = "name: dod-pair-124\nonboot: 0\nserial0: socket\n"
         with patch.object(pair.subprocess, "check_output") as config:

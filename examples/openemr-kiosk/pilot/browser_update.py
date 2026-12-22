@@ -75,12 +75,12 @@ def versions(folder, hashes):
     return old, new
 
 
-def plan(text):
+def plan(text, expected=PACKAGES):
     changed = [
         line.split()[1] for line in text.splitlines() if line.startswith("Inst ")
     ]
     require(
-        sorted(changed) == sorted(PACKAGES)
+        sorted(changed) == sorted(expected)
         and not any(line.startswith(("Remv ", "Purg ")) for line in text.splitlines()),
         "Unexpected APT transaction",
     )

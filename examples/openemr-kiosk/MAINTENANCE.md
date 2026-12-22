@@ -59,6 +59,10 @@ python3 -B pilot/workspace.py check
 
 The [updater](pilot/browser_update.py) takes the existing manager and guest maintenance locks, verifies the guest identity and both package sets, then limits APT to local files. The checks simulate the forward or reverse transaction. Only `apply` and `restore` install packages. A failed installation can leave `/etc/dod-maintenance` marked `inspect-browser-…`. Keep access closed, inspect the package state and logs and verify all versions before releasing that hold. Use `restore` with the same arguments only for a reviewed rollback from a complete new set. It can reintroduce known risks. Mixed versions need manual repair. This updates the assigned browser only. Qualify a fresh template before provisioning additional desktops.
 
+## Refresh the base image
+
+Follow the [offline replacement and recovery procedure](proxmox/IMAGE-UPDATE.md) with the approved packages. It creates an independent Arm64 template and compares a fresh clone with a clone of the original using a shared feed snapshot. The [assigned guest monitor](pilot/SETUP.md#schedule-advisory-checks) does not cover those templates. Keep the release decision and any route change separate from the build.
+
 ## Release without interrupting routine visits
 
 1. **Build and test.** Use a new template or AMI ID, with no assignee, machine credentials or profile. Qualify a fresh clone with the [retest guide](TESTING.md). Check boot, rendered login, correct assignment, denied access, reconnect and cleanup. For browser, graphics, media, proxy or Jitsi changes also run the synthetic media test and a protected two-person demo. Keep backup and restore tests separate.

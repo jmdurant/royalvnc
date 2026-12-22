@@ -10,6 +10,8 @@ On the manager as root, provide the template number as `TEMPLATE`. Run the creat
 tests/create-offline-pair "$TEMPLATE"
 ```
 
+For an image recovery drill, use `tests/create-offline-pair "$NEW" "$RECOVERY"` instead. It checks both templates first. The new image goes to A and the recovery image goes to B. The default is two virtual CPUs and 1152 MiB each. Prefix the creation command with `PAIR_CORES=1` to test a single virtual CPU per guest. Keep memory and CPU identical on both sides. Record any changes between runs and keep the timing series separate.
+
 Set `A` and `B` to the two printed IDs. On repeat visits, check both configurations before starting the stopped test guests. Each must have the exact name `dod-pair-<id>`, no NIC, no host devices, no hooks or custom arguments, and autostart disabled. Wait for cloud-init and the kiosk installation marker. An offline boot on this image can spend two minutes waiting for network setup. The test does not change the network wait policy.
 
 ```sh
@@ -45,8 +47,10 @@ The temporary systemd override mounts the extracted release and launcher inside 
 
 ## Interpret and close the run
 
-- Time starts at browser navigation. The probe records the Flutter first frame and when the provider ID appears in storage. Neither includes Google, VM boot, Selkies viewer connection or a working search. Memory is the live kiosk cgroup sample, including charged file cache. Do not treat it as total VM memory or a capacity estimate.
+For the image drill add `--expect-browser "$NEW_VERSION" "$RECOVERY_VERSION"` to the Python runner before the VM IDs. Use the full approved Debian package revisions. It checks all three packages, the executable, package consistency and distinct Ed25519 SSH host keys. Also [compare the inventories](../proxmox/IMAGE-UPDATE.md#compare-the-clones) before starting the provider.
+
+- The frame and saved identity times start at browser navigation. The service time uses the guest's monotonic clock from the systemd process start through the first successful probe entry in that invocation's journal. It includes browser startup and both probe conditions. Neither clock measures Google, VM boot, viewer connection or a working search. Memory is the live kiosk cgroup sample, including charged file cache. Do not treat it as total VM memory or a capacity estimate.
 - Each session must start without the previous cookie, local storage marker, provider ID or IndexedDB key. The probe writes and reads all three storage types. The test verifies the Selkies HTTPS listener against its own certificate and checks the controller token and systemd invocation are distinct.
 - During independent restarts the other guest must retain its invocation and grant. After stopping the service the profile, capture directory, processes, active grant and listeners must be gone. Session stops exercise systemd cleanup. Browser logout and lease expiry require their own [session tests](../pilot/SETUP.md#check-session-cleanup).
-- Expect both final cleanup messages. On interruption, inspect both guests. Keep them isolated and resolve any failed cleanup before repeating. Do not attach a network interface to recover a lab guest.
+- Expect both final cleanup messages. On interruption, record the failure and inspect both guests. Never attach a NIC for recovery. If the agent stops responding, recheck the VM names and isolation and use a graceful `qm shutdown "$ID" --timeout 95 --forceStop 0` on each test guest. Confirm both stopped. After restarting just these guests, confirm the volatile profiles, tokens and overrides are gone. On the next launch the harness removes only stale extracted `current` and `bin` directories under its marked root-only provider cache. It stops on an active kiosk, leftover runtime override, unexpected ownership or symbolic link. The compressed release is retained and verified before extraction. A successful retry does not erase the failed trial.
 - With `--shutdown` the runner checks both kiosks are inactive, the test overrides and profiles are gone and the ports are closed before requesting graceful shutdown. Confirm both stopped. When running without this option, use `qm shutdown "$A" --timeout 90` and the same for `B` after those checks. Keep the harness, test IDs, version and aggregate results outside temporary storage. Leave the assigned employee guest alone.

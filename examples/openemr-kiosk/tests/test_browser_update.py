@@ -36,6 +36,12 @@ class BrowserReviewTests(unittest.TestCase):
     def test_only_reviewed_package_operations(self):
         rows = ["Inst " + name + " [old] (new)" for name in update.PACKAGES]
         update.plan("\n".join(rows))
+        reviewed = [*rows, "Inst libbrotli1 [old] (new)"]
+        update.plan("\n".join(reviewed), [*update.PACKAGES, "libbrotli1"])
+        with self.assertRaises(ValueError):
+            update.plan("\n".join(reviewed))
+        with self.assertRaises(ValueError):
+            update.plan("\n".join(rows), [*update.PACKAGES, "libbrotli1"])
         for changed in (
             rows[1:],
             rows + ["Remv app"],

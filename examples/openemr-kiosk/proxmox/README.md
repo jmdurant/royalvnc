@@ -4,6 +4,8 @@ Use the Proxmox API to prepare one dedicated VM per lab tester. Then [connect th
 
 For a repeatable browser isolation and startup check without a login, use the [offline two-guest harness](../tests/OFFLINE-PAIR.md). Keep those linked clones separate from any employee assignment.
 
+To update the browser in a fresh base and verify that the recovery template still boots, follow the [offline image procedure](IMAGE-UPDATE.md). The build creates an independent template without touching the assigned desktop.
+
 ## What ran
 
 We installed the signed Proxmox VE 9.3.1 management and QEMU packages on Debian 13 Arm64 in a disposable Apple M4 Lima VM. We kept the Debian 6.12 cloud kernel. The outer VM had nested virtualization enabled, four virtual CPUs, 5 GiB RAM and a private bridge for the guests. We verified hardware-backed KVM and two running Arm64 guests. This is a functional lab. Consult [Proxmox's current Arm64 hardware requirements](https://github.com/proxmox/pve-docs/blob/master/pve-system-requirements.adoc#64-bit-arm-arm64-support) for server selection. The M4 configuration is outside the named enterprise platforms.
