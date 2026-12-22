@@ -1,7 +1,10 @@
 """Safety checks for the isolated two-guest harness. No actual VM access."""
 
+import io
+import json
 import subprocess
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 import offline_pair as pair
@@ -152,3 +155,52 @@ class OfflinePairTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "^VM 125 failed at observe$"),
         ):
             pair.run("125", pair.OBSERVE)
+
+    def test_preserve_other_result_when_one_times_out(self):
+        def result(vm, script):
+            if vm == "124":
+                raise RuntimeError("VM 124 failed at observe (staff timeout)")
+            return [
+                "private token",
+                "private invocation",
+                "700-950-canvas",
+                "3145728",
+                "2200",
+            ]
+
+        text = io.StringIO()
+        with (
+            patch.object(pair, "run", side_effect=result),
+            redirect_stdout(text),
+            self.assertRaisesRegex(RuntimeError, "staff timeout"),
+        ):
+            pair.measure(["124", "125"], "parallel")
+        self.assertIn("VM 125 parallel canvas", text.getvalue())
+        self.assertIn("service to probe 2200 ms", text.getvalue())
+        self.assertNotIn("private", text.getvalue())
+
+    def test_probe_exposes_only_fixed_failure_categories(self):
+        for code, category in [
+            (41, "browser storage"),
+            (42, "staff timeout"),
+            (43, "staff state"),
+            (44, "renderer"),
+            (45, "browser probe"),
+            (46, "network service crash"),
+            (47, "no browser probe"),
+        ]:
+            data = json.dumps(
+                {"exitcode": code, "out-data": "private", "err-data": "private"}
+            ).encode()
+            with (
+                self.subTest(code=code),
+                patch.object(pair, "verify"),
+                patch.object(
+                    pair.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess([], 0, stdout=data),
+                ),
+                self.assertRaisesRegex(RuntimeError, category) as err,
+            ):
+                pair.run("125", pair.OBSERVE)
+            self.assertNotIn("private", str(err.exception))

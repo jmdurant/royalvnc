@@ -54,16 +54,22 @@ PROBE = r"""<script>
             }
             await new Promise(resolve => setTimeout(resolve, 100));
         }
-        throw Error();
+        throw Error('timeout');
     }
-    Promise.all([storage(), frame, checkStaff()]).then(([,ms,staff]) => {
+    // Send only fixed categories, never exception text, storage or staff data.
+    const storageResult = storage().catch(() => {throw 'storage';});
+    const staffResult = checkStaff().catch(error => {
+        throw error?.message === 'timeout' ? 'staff-timeout' : 'staff-state';
+    });
+    Promise.all([storageResult, frame, staffResult]).then(([,ms,staff]) => {
         const resources = performance.getEntriesByType('resource');
         const wasm = resources.some(e => e.name.endsWith('/skwasm.wasm'));
         const js = resources.some(e => e.name.endsWith('/canvaskit.wasm'));
-        if (wasm === js) throw Error();
+        if (wasm === js) throw 'renderer';
         report('clean-' + ms + '-' + staff + '-' + (wasm ? 'skwasm' : 'canvas'));
     })
-        .catch(() => report('failed'));
+        .catch(reason => report('failed-' +
+            (['storage','staff-timeout','staff-state','renderer'].includes(reason) ? reason : 'other')));
 })();
 </script>"""
 
@@ -159,12 +165,21 @@ id=$(systemctl show -p InvocationID --value dod-kiosk)
 for attempt in {1..190}; do
     systemctl is-active --quiet dod-kiosk
     events=$(journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$id")
-    if grep -q 'GET /?pair=failed' <<<"$events"; then exit 1; fi
+    case "$events" in
+        *'GET /?pair=failed-storage '*) exit 41 ;;
+        *'GET /?pair=failed-staff-timeout '*) exit 42 ;;
+        *'GET /?pair=failed-staff-state '*) exit 43 ;;
+        *'GET /?pair=failed-renderer '*) exit 44 ;;
+        *'GET /?pair=failed'*) exit 45 ;;
+    esac
     ms=$(sed -nE 's@.*GET /\?pair=clean-([0-9]+-[0-9]+-(canvas|skwasm)) HTTP/.* 200 .*@\1@p' <<<"$events")
     if [[ $ms =~ ^[0-9]+-[0-9]+-(canvas|skwasm)$ ]]; then break; fi
     sleep 1
 done
-[[ $ms =~ ^[0-9]+-[0-9]+-(canvas|skwasm)$ ]]
+if [[ ! $ms =~ ^[0-9]+-[0-9]+-(canvas|skwasm)$ ]]; then
+    if grep -q 'Network service crashed' <<<"$events"; then exit 46; fi
+    exit 47
+fi
 if [[ -e $work/fixture.json ]]; then
     [[ ! $ms =~ -0- ]]
     [[ $(grep -cE 'POST /.*session HTTP/.* 200 ' <<<"$events") == 1 ]]
@@ -270,6 +285,18 @@ def run(vm, script, *, data=None, label=None, timeout=230):
     require(response.returncode == 0, f"VM {vm} guest agent unavailable")
     result = json.loads(response.stdout)
     # Never log guest output, credentials or profile contents.
+    if script == OBSERVE:
+        category = {
+            41: "browser storage",
+            42: "staff timeout",
+            43: "staff state",
+            44: "renderer",
+            45: "browser probe",
+            46: "no probe after network service crash",
+            47: "no browser probe",
+        }.get(result.get("exitcode"))
+        if category:
+            raise RuntimeError(f"VM {vm} failed at observe ({category})")
     require(
         result.get("exitcode") == 0 and not result.get("out-truncated"),
         f"VM {vm} failed at {label or stage(script)}",
@@ -378,20 +405,40 @@ stopped
 
 
 def measure(vms, label, changed=None):
-    rows = both(vms, OBSERVE)
-    require(all(len(row) == 5 for row in rows), "Incomplete desktop observations")
-    for vm, (_, _, timing, memory, elapsed) in zip(vms, rows):
-        if changed is not None and vm != changed:
-            continue
-        ms, saved, renderer = timing.split("-")
-        frame, staff = int(ms), int(saved)
-        print(
-            f"VM {vm} {label} {renderer} clean state, Flutter first frame {frame} ms, "
-            + (f"synthetic staff saved {staff} ms, " if staff else "")
-            + f"kiosk {int(memory) // 1048576} MiB, service to probe {int(elapsed)} ms",
-            flush=True,
+    def observe(vm):
+        row = run(vm, OBSERVE)
+        require(
+            len(row) == 5
+            and re.fullmatch(r"[0-9]+-[0-9]+-(canvas|skwasm)", row[2])
+            and all(re.fullmatch("[0-9]{1,15}", v) for v in row[3:]),
+            f"VM {vm} invalid measurement",
         )
-    return [(token, session) for token, session, _, _, _ in rows]
+        token, session, timing, memory, elapsed = row
+        if changed is None or vm == changed:
+            ms, saved, renderer = timing.split("-")
+            frame, staff = int(ms), int(saved)
+            print(
+                f"VM {vm} {label} {renderer} clean state, Flutter first frame {frame} ms, "
+                + (f"synthetic staff saved {staff} ms, " if staff else "")
+                + f"kiosk {int(memory) // 1048576} MiB, service to probe {int(elapsed)} ms",
+                flush=True,
+            )
+        return token, session
+
+    # Emit each observation as it arrives, and keep VM ordering for the
+    # isolation checks. A failed neighbour still fails the overall round.
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        futures = [pool.submit(observe, vm) for vm in vms]
+        errors = []
+        rows = []
+        for future in futures:
+            try:
+                rows.append(future.result())
+            except RuntimeError as error:
+                errors.append(str(error))
+        if errors:
+            raise RuntimeError(", ".join(errors))
+        return rows
 
 
 def stage_provider(vm):
