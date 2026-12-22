@@ -1,0 +1,169 @@
+"""In-memory restore in the dedicated rehearsal VM only."""
+
+import hashlib
+import io
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+
+from rotate_store import check, require, rotate
+
+
+def call(*args, timeout=30):
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def docker(*args):
+    return call("docker", *args).strip()
+
+
+def boot(root, cfg, image):
+    token = secrets.token_hex(12)
+    name = "dod-offline-" + token
+    path = root.parent / "config.yaml"
+    path.write_bytes(json.dumps(cfg).encode())
+    cid = docker(
+        "create",
+        "--name",
+        name,
+        "--pull=never",
+        "--network=none",
+        "--user=1000:1000",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--restart=no",
+        "--log-driver=none",
+        "--read-only",
+        "--memory=480m",
+        "--pids-limit=100",
+        "--tmpfs=/tmp:noexec,nosuid,nodev",
+        "--mount",
+        f"type=bind,source={root},destination=/var/lib/netbird",
+        "--mount",
+        f"type=bind,source={path},destination=/etc/netbird/config.yaml,readonly",
+        "-e",
+        "NB_SETUP_PAT_ENABLED=false",
+        image,
+    ).decode()
+    require(len(cid) == 64 and all(ch in "0123456789abcdef" for ch in cid))
+    try:
+        print("step=container", file=sys.stderr)
+        record = json.loads(docker("inspect", cid))[0]
+        host = record["HostConfig"]
+        require(
+            record["Name"] == "/" + name
+            and record["Config"]["Image"] == image
+            and not host["Privileged"]
+            and not host["PortBindings"]
+            and host["NetworkMode"] == "none"
+            and host["ReadonlyRootfs"]
+            and host["LogConfig"]["Type"] == "none"
+            and host["RestartPolicy"]["Name"] == "no"
+            and len(record["Mounts"]) == 2
+        )
+        print("step=start", file=sys.stderr)
+        docker("start", cid)
+        print("step=discovery", file=sys.stderr)
+        for _ in range(45):
+            require(docker("inspect", "-f", "{{.State.Running}}", cid) == b"true")
+            try:
+                reply = docker(
+                    "exec",
+                    cid,
+                    "timeout",
+                    "4",
+                    "bash",
+                    "-ec",
+                    'exec 3<>/dev/tcp/127.0.0.1/8080; printf "GET /oauth2/.well-known/openid-configuration HTTP/1.0\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n" >&3; cat <&3',
+                )
+                header, body = reply.split(b"\r\n\r\n", 1)
+                require(b" 200 " in header.splitlines()[0])
+                metadata = json.loads(body)
+                issuer = cfg["server"]["auth"]["issuer"]
+                require(
+                    metadata["issuer"] == issuer
+                    and metadata["authorization_endpoint"] == issuer + "/auth"
+                )
+                break
+            except (subprocess.CalledProcessError, ValueError):
+                time.sleep(0.5)
+        else:
+            raise ValueError()
+        print("step=stop", file=sys.stderr)
+        docker("stop", "--time=15", cid)
+        require(docker("inspect", "-f", "{{.State.ExitCode}}", cid) in (b"0", b"143"))
+    finally:
+        docker("rm", "-f", cid)
+    print("step=after-boot", file=sys.stderr)
+    check(root)
+
+
+def restore(raw, root):
+    root.mkdir(mode=0o700)
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tape:
+        for e in tape:
+            require(
+                e.isfile()
+                and not e.issparse()
+                and e.name == "./" + Path(e.name).name
+                and e.size <= len(raw)
+            )
+            dst = root / Path(e.name).name
+            with dst.open("xb") as out:
+                shutil.copyfileobj(tape.extractfile(e), out)
+            require(
+                hashlib.sha256(dst.read_bytes()).digest()
+                == hashlib.sha256(tape.extractfile(e).read()).digest()
+            )
+
+
+def trial(image, cfg_size, expected):
+    os.umask(0o077)
+    require(
+        os.getuid() == 1000
+        and call("findmnt", "-n", "-o", "FSTYPE", "-T", "/dev/shm").strip() == b"tmpfs"
+        and len(Path("/proc/swaps").read_text().splitlines()) == 1
+        and not docker("ps", "-aq")
+        and not docker("volume", "ls", "-q")
+        and not (Path.home() / "dod-netbird-pilot").exists()
+        and not (Path.home() / "dod-private-edge").exists()
+    )
+    require(
+        docker("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image)
+        == b"linux/arm64"
+    )
+    payload = sys.stdin.buffer.read(260 * 1024**2)
+    require(
+        hashlib.sha256(payload).hexdigest() == expected
+        and shutil.disk_usage("/dev/shm").free > len(payload) * 3
+    )
+    cfg = json.loads(payload[:cfg_size])
+    require(
+        cfg["server"]["listenAddress"] == "127.0.0.1:8080"
+        and cfg["server"]["dataDir"] == "/var/lib/netbird"
+    )
+    raw = payload[cfg_size:]
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
+        base = Path(tmp)
+        for step in ("restore", "replacement", "rollback"):
+            print("step=" + step, file=sys.stderr, flush=True)
+            root = base / step
+            restore(raw, root)
+            print("step=schema", file=sys.stderr)
+            check(root)
+            print("step=" + step + "-ready", file=sys.stderr)
+            if step == "replacement":
+                settings, n = rotate(root, cfg)
+            else:
+                settings = cfg
+            boot(root, settings, image)
+            shutil.rmtree(root)
+    require(not docker("ps", "-aq") and not docker("volume", "ls", "-q"))
+    print(json.dumps({"boots": 3, "fields": n}))

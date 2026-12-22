@@ -1,0 +1,109 @@
+"""Boot a transferred controller snapshot inside a separate, offline Lima VM."""
+
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+from pilot import controller_move as move
+from pilot import controller_snapshot as snapshot
+from pilot.controller_move import require
+
+
+# Run within the pinned operator VM. Scratch space is RAM only and contains
+# only the input databases and server config. No host volumes or network.
+def script():
+    base = move.ROOT / "netbird"
+    drill = (base / "restore_trial.py").read_text()
+    return (
+        (base / "rotate_store.py").read_text()
+        + "\n"
+        + "\n".join(
+            l
+            for l in drill.splitlines()
+            if not l.startswith("from rotate_store import")
+        )
+    )
+
+
+def image():
+    (value,) = re.findall(
+        r"image: (netbirdio/netbird-server:0\.85\.2@sha256:[a-f0-9]{64})",
+        (move.ROOT / "netbird/compose.yaml").read_text(),
+    )
+    return value
+
+
+def run(site, target, candidate, folder):
+    require(
+        candidate.controller_transport == "lima"
+        and candidate.controller != target.controller
+        and candidate.manager == site.manager
+        and candidate.zone == "example.invalid"
+        and not candidate.additional_desktops
+        and not candidate.platform_ip
+    )
+    move.workspace.require_lab_machine(site, candidate.controller)
+    snapshot.verify(folder, site)
+    payload = snapshot.read(folder / "credentials.tar", 4 * 1024**2)
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as tape:
+        cfg = tape.extractfile(move.CONTROL + "/private/config.yaml").read()
+    raw = snapshot.read(folder / "database.tar", 256 * 1024**2)
+    payload = cfg + raw
+    args = (image(), len(cfg), hashlib.sha256(payload).hexdigest())
+    app = move.workspace.Workspace(candidate)
+    app.ensure_controller()
+    result = move.remote(
+        app.controller_ssh(),
+        shlex.join(["python3", "-IB", "-c", script() + "\ntrial(*" + repr(args) + ")"]),
+        data=payload,
+        timeout=180,
+    )
+    report = json.loads(result)
+    require(report["boots"] == 3 and report["fields"] >= 2)
+    print(
+        "PASS isolated restore, three new keys and rollback. Verified",
+        report["fields"],
+        "encrypted fields and three signed-out discovery responses. Scratch data removed.",
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--snapshot", required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    site, target = move.pair()
+    require(re.fullmatch(snapshot.NAME, args.snapshot))
+    parent = move.BASE / "snapshots"
+    move.private(parent)
+    with (move.BASE / "migration.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(site, target, move.deployment.load(args.candidate), parent / args.snapshot)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        subprocess.SubprocessError,
+        tarfile.TarError,
+    ) as exc:
+        reason = re.search(r"step=[a-z0-9_-]{1,35}", str(exc))
+        sys.exit(
+            "Recovery drill stopped. Check the isolated candidate VM. "
+            + (reason[0] if reason else type(exc).__name__)
+        )
