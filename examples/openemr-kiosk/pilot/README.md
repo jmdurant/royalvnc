@@ -6,6 +6,8 @@ The retained demo runs the [search-only provider](SETUP.md#switch-a-commissioned
 
 The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints, ports and VM. The values below describe the current synthetic lab. Run `python3 -B deployment.py plan` to review the installed settings. Keep the private VM disk and the guest. The December 21 kit is the fallback for rebuilding a lost machine. A routine restart should never restore an archive or enroll the same peers again.
 
+**Where things run.** This bookmark uses the Mac for the clinic, desktop and operator tools and Alienware for NetBird and the HTTPS gateway. The [one-Mac controller lab](LOCAL-CONTROLLER.md) exercises the same networking and enrollment code in a separate VM without changing employee access. It has its own credentials and no Google connector.
+
 ## Use the existing setup
 
 The user login agent runs from `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. It starts the existing Lima VM named by `manager` after macOS login, retries the SSH connections under launchd and writes a health report roughly every 20 seconds in HTTPS mode. The Mac needs Tailscale, the existing SSH permissions to the configured controller and access to the retained Lima disk. FileVault unlock and a Mac login remain necessary.

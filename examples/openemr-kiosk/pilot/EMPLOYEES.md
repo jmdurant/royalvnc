@@ -53,7 +53,22 @@ The permanent network depends on an active assignment. The admin screen needs a 
 6. Enter `read` on the Mac. The manager checks the VM identity and unique tunnel address twice, then writes a private `setup-<digest>.json` inventory under `/root/dod-roster-inputs/`. The Mac opens the [admin screen](#stage-additions-from-the-operator-screen) directly. Continue at step 4 of that procedure. The console rechecks each peer and Google eligibility before staging. Use test staff without MFA only with the disposable clinic.
 7. Wait for the staging result and record the revision. Press Return in the terminal to close the console, shut down the setup VMs and remove the temporary relays and bridges. Pressing Return instead of `read` exits without staging. After interruption, confirm each VM's identity and power state and inspect the temporary network before retrying. A changed identity or uncertain shutdown requires operator review. No force-stop is requested. A saved peer, inventory or staged roster survives shutdown. Follow the separate [release procedure](#load-verify-and-release-an-application-assignment) and applicable [clinical steps](#connect-a-second-clinical-desktop) before allowing sign-ins.
 
-**Rehearsal.** On an idle manager with an unassigned, retained [application lab VM](#test-the-secondary-vm), set `LABEL` to its saved label. Run `python3 -B pilot/setup-desktops --lab "$LABEL"`. This starts a background job and prints the private manager log path. Check the final result with `sudo tail -n 20 "$LOG"` on the manager and run `python3 -B pilot/install-secondary-network check --lab "$LABEL"` on the Mac. Require successful controller probes, a stopped VM, restored lab network and unchanged assignments. The harness temporarily stops only the identified lab network. It uses a separate lab identity check and never enrolls a peer. The production command must continue to refuse that VM.
+#### Automated enrollment for new clones
+
+To have the manager install the guest client and register its peer, use the following commands in place of steps 2 and 3. Keep step 1 and the same provisioning and capacity requirements. This option is for new, stopped full clones without a peer identity. It requires authorized API access on the configured employee controller. A working bookmark alone does not establish that the admin credential is current.
+
+```sh
+python3 -B pilot/deployment.py plan "$CANDIDATE"
+python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --enroll
+# Check each VM and UUID and the manager client checksum. Use that review digest.
+python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --enroll --begin "$REVIEW"
+```
+
+The automatic review also covers the controller certificate and client checksum. It cannot be reused with the manual command. On `--begin` the operator first checks the configured controller, policies, group and certificate. The manager conducts step 4, then uses the guest agent to install the matching client and verified CA. Each reviewed guest receives a separate single-use setup key through private pipes. The controller confirms the peer name, group, connection and address and removes the key. The manager checks the addresses against guest interfaces before publishing the private inventory. The admin screen opens without the manual console or `read` step. Review and stage on the screen and finish with step 7. Release remains separate.
+
+An interruption after registration can leave enrolled peers and private files under `/root/nb` in a stopped VM. Check the controller for unused keys and partially enrolled peers. Reconcile their IDs with the VM records before retrying. Do not duplicate peer identities or reset the VM as a shortcut. The [one-Mac lab](LOCAL-CONTROLLER.md#enroll-a-real-test-guest) exercises key exchange and reconnect on a real unassigned test guest using volatile state. Persistent registration on a new employee full clone and live release still need acceptance testing.
+
+**Network-only rehearsal.** On an idle manager with an unassigned, retained [application lab VM](#test-the-secondary-vm), set `LABEL` to its saved label. Run `python3 -B pilot/setup-desktops --lab "$LABEL"`. This starts a background job and prints the private manager log path. Check the final result with `sudo tail -n 20 "$LOG"` on the manager and run `python3 -B pilot/install-secondary-network check --lab "$LABEL"` on the Mac. Require successful controller probes, a stopped VM, restored lab network and unchanged assignments. The harness temporarily stops only the identified lab network. It uses a separate lab identity check and never enrolls a peer. The production command must continue to refuse that VM.
 
 ### Stage additions from the operator screen
 
