@@ -2,7 +2,7 @@
 
 **Current milestone · Phase 5.** The retained bookmark serves one approved employee on a search-only desktop. Two [Flutter desktops on separate VMs](TESTING.md#december-22-parallel-clinician-sign-in) reached the same empty OpenEMR clinic, searched under different staff identities and signed out independently. The [operator screen](pilot/EMPLOYEES.md) reads staff groups, stages assignments and supports suspension. Sample providers can exercise these workflows without Google accounts in the isolated clinic. Live acceptance still requires two employees with enforced Google two-step verification, independent registrations and verified routes. Automatic image replacement is disabled.
 
-The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) now covers paired Flutter searches and a controller restart. Keep both [direct and platform Caddy](pilot/CADDY.md) available. The next platform check is a separate trusted hostname set with a real Google login and rollback. The employee bookmark remains on the split deployment.
+The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) now covers paired Flutter searches and a controller restart. Keep both [direct and platform Caddy](pilot/CADDY.md) available. The [signed-out rehearsal](TESTING.md#december-22-platform-sign-in-through-the-live-gateway) reached Google through a temporary platform Caddy and live NetBird. Test a real Google login and rollback on dedicated private platform listeners next. The employee bookmark remains on the split deployment.
 
 ## Five-phase status on December 22
 

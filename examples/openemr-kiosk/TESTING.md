@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 platform sign-in through the live gateway
+
+Ran [the platform sign-in rehearsal](pilot/CADDY.md#rehearse-employee-sign-in-before-switching-dns) from the Mac against the installed direct gateway on Alienware. The temporary outer Caddy used a private Unix socket and the installed image. Both hops verified the existing trusted certificates for all four names. The first container could not launch the deployed Caddy executable with all capabilities dropped. Matching the gateway image's `NET_BIND_SERVICE` file capability fixed startup. The rehearsal published no port.
+
+The real NetBird method screen offered local email and Google Workspace. The employee gateway refused local email. Both the ordinary button and the optional Google shortcut produced the expected Google authorization URL, client, callback and three OpenID scopes. With `--google`, a single signed-out GET returned Google's sign-in redirect. No account credentials, cookies or MFA were supplied. The verified connector ID also rendered into a separate candidate configuration. Nothing was deployed to employee traffic.
+
+The lab's two-Caddy fixture on ports 443 and 19444 verified exact query preservation, including encoded state, and unchanged handling of other clients, callbacks and approval. All 497 Python tests passed. After the live rehearsal the temporary containers and staging directories were gone, one existing assignment remained, the employee guest was stopped, all service checks and five signed-out routes passed. The direct pilot is still active. A browser sign-in and actual Google callbacks through a deployed platform listener remain open.
+
 ## December 22 platform Caddy and one-Mac Flutter
 
 **Controller and retained state.** The [one-Mac lab](pilot/LOCAL-CONTROLLER.md) now exercises the supervisor's local SSH path. After stopping only the lab controller VM, `supervise-check` started it again and verified the pinned host key and hostname. Its boot ID changed. The controller certificate, three service restart policies, loopback binding, disabled bootstrap and policy readback survived. Guest 115 enrolled and reconnected with the same identity through that path. Its temporary key, peer and network links were removed. Readback showed no peers, setup keys, active proxy tokens, clusters or services. The lab has no Google connector.

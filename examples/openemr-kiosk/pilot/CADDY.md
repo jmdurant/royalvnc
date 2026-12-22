@@ -5,7 +5,7 @@ The same OpenEMR workspace can use its own private HTTPS gateway or sit behind a
 | Profile choice | Employee browser path | Current evidence |
 | --- | --- | --- |
 | Omit `platform_ip` | Private network → workspace Caddy | Retained employee pilot on Mac and Alienware |
-| Set `platform_ip` | Private network → platform Caddy → workspace Caddy | Two real Caddy processes in an isolated [Mac lab](LOCAL-CONTROLLER.md), with synthetic upstreams and temporary certificates |
+| Set `platform_ip` | Private network → platform Caddy → workspace Caddy | [Mac lab](LOCAL-CONTROLLER.md) and a [signed-out rehearsal](../TESTING.md#december-22-platform-sign-in-through-the-live-gateway) against live NetBird with trusted TLS |
 
 Controller placement is independent. `controller_transport` selects how the Mac supervisor connects to Linux. It defaults to `tailscale`. A dedicated `lima` controller can be rehearsed locally. Neither option changes where the employee signs in. This guide covers private listeners reachable **before** NetBird sign-in. Public ingress is outside the tested design.
 
@@ -28,6 +28,36 @@ python3 -B pilot/platform_caddy.py "$CANDIDATE" --gateway "$GATEWAY_IP" \
 ```
 
 Review every name against the plan, including additional desktops. Each block [binds one address](https://caddyserver.com/docs/caddyfile/directives/bind) and [proxies to a fixed HTTPS IP](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) with the correct TLS server name and exact browser authority. Using the browser hostname as the network destination would loop back through platform DNS. A port change requires rechecking the Google, OpenEMR and provider registrations.
+
+## Rehearse employee sign-in before switching DNS
+
+Run [check-platform-login](check-platform-login) from the Mac checkout against a commissioned **direct** pilot. It needs the pinned SSH operator, the installed edge image, working DNS, the controller's existing Google client metadata and one unambiguous Caddy certificate per hostname. No admin token, database write, new OAuth client, browser exception or DNS change is needed.
+
+```sh
+python3 -B pilot/check-platform-login
+# Optional single signed-out request to Google's validated authorization endpoint
+python3 -B pilot/check-platform-login --google
+```
+
+The check stages source over the pinned SSH connection. On the Linux gateway it runs two short-lived, unprivileged containers in succession, each using a private Unix socket and the original HTTPS authorities. The gateway's existing certificate and key files are mounted individually, read-only. They stay on the gateway. The containers get no DNS API credential or Google client secret. Their only writable storage is temporary. The live Caddy, controller and desktop remain in place.
+
+Both passes verify the browser and upstream TLS connections, the issuer, signed-out workspace and desktop redirects, and denial of local password and private token routes. The first follows the one Google button from the [NetBird sign-in page](https://docs.netbird.io/selfhosted/identity-providers/managed/google-workspace). The second lets the platform select it automatically. Each must yield the same configured Google client ID, callback and OpenID scopes. Only `--google` contacts Google, once, on the second pass. It stops at the first signed-out sign-in redirect. A successful result still needs a browser login, MFA, both callbacks, an OpenEMR search and logout on the intended network.
+
+### Skip the employee login method chooser
+
+Use this option when the only permitted employee login is Google. On the tested controller the other button offers local email sign-in, which the employee gateway denies. The default import keeps the original page. To opt in when moving the **same** direct installation, run the following before switching the active profile. Use the same private variables as in [Generate the platform import](#generate-the-platform-import).
+
+```sh
+set -eu
+umask 077
+CONNECTOR=$(python3 -B pilot/check-platform-login --connector-id)
+python3 -B pilot/platform_caddy.py "$CANDIDATE" --gateway "$GATEWAY_IP" \
+    --google-connector "$CONNECTOR" > "$PRIVATE_STAGE/workspace-google.caddy"
+```
+
+For a **new** controller, first bring up the ordinary import. After checking its Google connector, use that controller's actual `google-…` connector name for `--google-connector`. It appears in the Google button's `/oauth2/auth/` path. Never copy a previous site's identifier, the full authorization URL, Google client ID or a secret. Import only one version of the file. Validate the combined configuration before deploying. Remove the option and restore the reviewed ordinary import to restore the chooser.
+
+The [Caddy rewrite](https://caddyserver.com/docs/caddyfile/directives/rewrite) changes the path only on the exact login site for a matching NetBird employee code request with S256 and the configured reverse-proxy callback. It preserves the proxy's query, including its state and code challenge. Matching selects the login method. The controller still validates the request, Google authenticates the account, and the broker and clinic still enforce approval, MFA and consent. This option affects the platform listener alone. It leaves the controller's local recovery login available to its operator.
 
 ## Install on a private platform
 
