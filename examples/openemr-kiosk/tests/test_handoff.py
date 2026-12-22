@@ -154,6 +154,17 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(request(self.app, LOCAL, path)[0], 403)
         self.conn.request.assert_not_called()
 
+    def test_lost_desktop_membership_stops_guest_renewal_and_claim(self):
+        self.grant()
+        self.app.embedded = True
+        with patch.object(policy, "proxy_source", return_value=None):
+            self.assertEqual(self.guest(PATH_INFO="/guest-access"), (403, b""))
+            self.assertEqual(self.guest(), (403, b""))
+            self.conn.request.assert_not_called()
+        with patch.object(policy, "proxy_source", side_effect=["100.75.1.8", None]):
+            self.assertEqual(self.guest(), (403, b""))
+            self.conn.request.assert_called_once()
+
     def test_embedded_source_rotation_is_separate_from_desktop_identity(self):
         self.app.embedded = True
         live = "100.75.1.8"

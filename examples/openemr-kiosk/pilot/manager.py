@@ -3,12 +3,14 @@
 import argparse
 import fcntl
 import grp
+import hashlib
 import hmac
 import ipaddress
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -23,6 +25,8 @@ from proxmox.provision import PVE
 
 CONFIG = Path("/etc/dod-workspace")
 RUNTIME = Path("/run/dod-workspace")
+ACCESS = Path("/etc/dod-access/access.json")
+LOADED = Path("/run/credentials/dod-workspace.service/handoff.json")
 
 
 def proxy_peers(cfg, desks, report):
@@ -33,12 +37,88 @@ def proxy_peers(cfg, desks, report):
         members[email].peer_prefix + "-guests": desk.peer
         for email, desk in desks.items()
     }
-    # A single existing deployment may still have the original controller.
-    # Never accept its address-only report for a multi-desktop roster.
-    if (cfg.additional_desktops or "peers" in report) and report.get(
-        "peers"
-    ) != expected:
+    if report.get("peers") != expected:
         raise ValueError("Controller and assigned desktop addresses differ")
+    return members
+
+
+def identity_records():
+    """Use only the manager's existing records, including the loaded grant."""
+
+    def read(path, mask):
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != 0
+            or info.st_mode & mask
+            or not 0 < info.st_size <= 65536
+        ):
+            raise ValueError("Untrusted assignment record")
+        return path.read_bytes()
+
+    raw = read(CONFIG / "clinic.json", 0o077)
+    if read(LOADED, 0o027) != raw:
+        raise ValueError("Broker and manager clinic records differ")
+    return (
+        json.loads(read(ACCESS, 0o077), object_pairs_hook=deployment.unique),
+        json.loads(raw, object_pairs_hook=deployment.unique),
+    )
+
+
+def matched_assets(cfg, desks, report, *, audit=False):
+    """Bind each route to its Google user without sending Directory IDs to the Mac."""
+    from access import policy
+
+    members = proxy_peers(cfg, desks, report)
+    owners = report.get("owners")
+    nonce = report.get("nonce")
+    if (
+        not isinstance(owners, dict)
+        or owners.keys() != report["peers"].keys()
+        or not isinstance(nonce, str)
+        or not re.fullmatch("[a-f0-9]{32}", nonce)
+    ):
+        raise ValueError("Incomplete controller identity check")
+    access, clinic = identity_records()
+    keys = {asset(d) for d in desks.values()}
+    if (
+        clinic["server"] != cfg.origin("clinic")
+        or keys != access["bindings"].keys()
+        or keys != clinic["bindings"].keys()
+    ):
+        raise ValueError("Unexpected manager assignments")
+    matched = set()
+    for email, desk in desks.items():
+        member = members[email]
+        key = asset(desk)
+        peer = member.peer_prefix + "-guests"
+        row = clinic["bindings"][key]
+        uid = row["google_id"]
+        if (
+            not isinstance(uid, str)
+            or not re.fullmatch("[0-9]{1,40}", uid)
+            or access["bindings"][key] != {"policy": "google", "google_id": uid}
+            or row["client_id"] != member.provider_client
+        ):
+            raise ValueError("Clinic and Directory bindings differ")
+        expected = hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
+        if owners[peer] == expected and (not audit or policy.subject(key) == uid):
+            matched.add(key)
+    if audit and matched != keys:
+        raise ValueError("Unverified desktop membership or Directory approval")
+    return matched
+
+
+def controller_report(stream):
+    raw = stream.read(8193)
+    if len(raw) > 8192:
+        raise ValueError("Oversized controller report")
+    report = json.loads(raw, object_pairs_hook=deployment.unique)
+    if not isinstance(report, dict):
+        raise TypeError("Expected a controller report")
+    if set(report) != {"profile", "ip", "peers", "nonce", "owners"}:
+        raise ValueError("Incomplete controller report")
+    return report
 
 
 def publish_proxy(cfg, report):
@@ -54,7 +134,7 @@ def publish_proxy(cfg, report):
         raise ValueError("Untrusted proxy state")
     try:
         desks = directory(CONFIG / "assignments", None)
-        proxy_peers(cfg, desks, report)
+        matched = matched_assets(cfg, desks, report)
         if cfg.assignment != "https" or cfg.node != os.uname().nodename:
             raise ValueError("Wrong manager")
         address = str(ipaddress.IPv4Address(report["ip"]))
@@ -71,14 +151,21 @@ def publish_proxy(cfg, report):
         if rule not in accepted:
             raise ValueError("Broker has no matching NetBird route")
         tmp = path.with_suffix(".next")
-        sources = {asset(desk): address for desk in desks.values()}
+        sources = dict.fromkeys(matched, address)
         tmp.write_text(json.dumps({"checked": policy.now(), "assets": sources}))
         os.chown(tmp, 0, grp.getgrnam("dod-workspace").gr_gid)
         tmp.chmod(0o640)
         tmp.replace(path)
         if any(policy.proxy_source(key) != address for key in sources):
             raise ValueError("Failed to publish source")
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        subprocess.SubprocessError,
+    ):
         path.unlink(missing_ok=True)
         raise
 
@@ -165,7 +252,9 @@ def guest_lease(expected):
 
 
 def verify_lease(cfg, desk, key, digest):
-    if not re.fullmatch("[a-f0-9]{64}", digest):
+    from access import policy
+
+    if not re.fullmatch("[a-f0-9]{64}", digest) or not policy.proxy_source(key):
         raise ValueError("Invalid lease")
     # Fixed program, no shell interpolation of request data. Only a boolean
     # leaves the assigned VM. Any transport or parsing failure denies access.
@@ -195,7 +284,7 @@ print('active')
         timeout=4,
         stderr=subprocess.DEVNULL,
     )
-    if result != b"active\n":
+    if result != b"active\n" or not policy.proxy_source(key):
         raise ValueError("Unverified desktop")
 
 
@@ -415,17 +504,22 @@ def main():
             or cfg.node != os.uname().nodename
         ):
             raise ValueError("Unexpected retained profile")
-        report = json.loads(sys.stdin.buffer.read(2048))
-        if "peers" not in report:
-            raise ValueError("No desktop addresses")
-        proxy_peers(
-            cfg, directory(CONFIG / "assignments", cfg.assigned("workspace")), report
-        )
+        report = controller_report(sys.stdin.buffer)
+        desks = directory(CONFIG / "assignments", cfg.assigned("workspace"))
+        matched_assets(cfg, desks, report, audit=True)
+        print("verified-desktop-memberships")
         return
     if args.action == "proxy":
         if not args.profile_id:
             raise ValueError("Missing profile")
-        publish_proxy(cfg, json.loads(sys.stdin.buffer.read(2048)))
+        from access import policy
+
+        try:
+            report = controller_report(sys.stdin.buffer)
+        except (ValueError, TypeError, OSError):
+            policy.PROXY.unlink(missing_ok=True)
+            raise
+        publish_proxy(cfg, report)
         return
     if args.action == "clinic":
         if not args.profile_id:
@@ -457,6 +551,8 @@ if __name__ == "__main__":
     except (
         OSError,
         ValueError,
+        TypeError,
+        AttributeError,
         RuntimeError,
         KeyError,
         subprocess.SubprocessError,

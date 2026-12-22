@@ -1,7 +1,11 @@
 """Read only the connected embedded peer and approved routing data on NetBird 0.85.2."""
 
+import base64
+import hashlib
 import ipaddress
 import json
+import re
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -9,7 +13,79 @@ from contextlib import closing
 from pathlib import Path
 
 
-def resolve(db, settings, *, with_peers=False):
+def google_connector(db):
+    # The retained controller has one recovery login and one Google connector.
+    rows = db.execute("SELECT id,type FROM connector").fetchall()
+    if len(rows) != 2 or ("local", "local") not in rows:
+        raise ValueError("Unexpected connector inventory")
+    (connector,) = [name for name, kind in rows if kind == "google"]
+    if not re.fullmatch(r"google-[a-z0-9]{1,80}", connector):
+        raise ValueError("Unexpected Google connector")
+    return connector
+
+
+def google_subject(identifier, connector):
+    # Pinned NetBird 0.85.2 / Dex IDTokenSubject. Accept only the canonical
+    # two short strings for the numeric Google subject and this connector.
+    if not isinstance(identifier, str) or not 8 <= len(identifier) <= 180:
+        return None
+    try:
+        raw = base64.b64decode(
+            identifier + "=" * (-len(identifier) % 4), altchars=b"-_", validate=True
+        )
+    except ValueError:
+        return None
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode() != identifier:
+        return None
+    uid = raw[2 : 2 + raw[1]]
+    expected = (
+        bytes([10, len(uid)]) + uid + bytes([18, len(connector)]) + connector.encode()
+    )
+    if raw != expected or not re.fullmatch(rb"[0-9]{1,40}", uid):
+        return None
+    return uid.decode()
+
+
+def ownership(db, account, connector, common, desktops):
+    """Report a fresh comparison value per route, never user IDs or emails."""
+    if common in desktops or not desktops:
+        raise ValueError("Ambiguous desktop group")
+    nonce = secrets.token_hex(16)
+    owners = {peer: None for peer in desktops.values()}
+    seen = set()
+    for identifier, role, service, blocked, pending, groups in db.execute(
+        """SELECT id,role,is_service_user,blocked,pending_approval,auto_groups
+        FROM users WHERE account_id=?""",
+        (account,),
+    ):
+        memberships = json.loads(groups)
+        if not isinstance(memberships, list) or any(
+            type(g) not in (str, int) for g in memberships
+        ):
+            raise ValueError("Invalid group membership")
+        assigned = set(memberships) & desktops.keys()
+        if not assigned:
+            continue
+        uid = google_subject(identifier, connector)
+        for group in assigned:
+            peer = desktops[group]
+            if (
+                group in seen
+                or (role, service, blocked, pending) != ("user", 0, 0, 0)
+                or not uid
+                or len(memberships) != len(assigned) + 1
+                or common not in memberships
+            ):
+                owners[peer] = None
+            else:
+                owners[peer] = hashlib.sha256(
+                    f"{nonce}:{peer}:{uid}".encode()
+                ).hexdigest()
+            seen.add(group)
+    return {"nonce": nonce, "owners": owners}
+
+
+def resolve(db, settings, *, with_peers=False, connector=None):
     # Ordinary /api/peers omits embedded clients. Do not read login or session keys.
     domain, workspace, desktop, group, prefix, token_id, *extra = settings
     (peer,) = db.execute(
@@ -37,6 +113,7 @@ def resolve(db, settings, *, with_peers=False):
     if len(extra) % 3:
         raise ValueError("Incomplete desktop route")
     seen_groups, seen_peers = {"dod users"}, {broker}
+    guests = {}
     for host, name, guest in [
         (desktop, group, prefix + "-guests"),
         *zip(extra[::3], extra[1::3], extra[2::3], strict=True),
@@ -45,6 +122,7 @@ def resolve(db, settings, *, with_peers=False):
             raise ValueError("Duplicate desktop route")
         seen_groups.add(name.casefold())
         seen_peers.add(guest)
+        guests[host] = guest
         expected[host] = (
             name,
             {("/workspace", broker, 8445), ("/open", guest, 8444), ("/", guest, 8443)},
@@ -78,11 +156,15 @@ def resolve(db, settings, *, with_peers=False):
         or db.execute("SELECT COUNT(*) FROM services").fetchone() != (len(expected),)
     ):
         raise ValueError("Unexpected active services")
+    groups = {}
     for service, host, auth in rows:
         name, routes = expected[host]
         ((group_id,),) = db.execute(
             "SELECT id FROM groups WHERE account_id=? AND name=?", (account, name)
         ).fetchall()
+        if not group_id or group_id in groups.values():
+            raise ValueError("Ambiguous route group")
+        groups[host] = group_id
         if json.loads(auth) != {
             "bearer_auth": {"enabled": True, "distribution_groups": [group_id]}
         }:
@@ -106,7 +188,18 @@ def resolve(db, settings, *, with_peers=False):
         ):
             raise ValueError("Unexpected backend")
     if with_peers:
-        return {"ip": str(source), "peers": addresses}
+        report = {"ip": str(source), "peers": addresses}
+        if connector is not None:
+            report.update(
+                ownership(
+                    db,
+                    account,
+                    connector,
+                    groups[workspace],
+                    {groups[host]: peer for host, peer in guests.items()},
+                )
+            )
+        return report
     return str(source)
 
 
@@ -204,9 +297,12 @@ def lookup(timing=False):
         print(json.dumps(json.loads(source)))
         return
     report = json.loads(source)
-    if report.keys() != {"ip", "peers"} or set(report["peers"]) != {
-        m.peer_prefix + "-guests" for m in cfg.profiles()
-    }:
+    peers = {m.peer_prefix + "-guests" for m in cfg.profiles()}
+    if (
+        report.keys() != {"ip", "peers", "owners", "nonce"}
+        or report["peers"].keys() != peers
+        or report["owners"].keys() != peers
+    ):
         raise ValueError("Incomplete controller report")
     print(json.dumps({"profile": cfg.fingerprint(), **report}))
 
@@ -223,7 +319,20 @@ if __name__ == "__main__":
             if sys.argv[1] == "times":
                 print(json.dumps(logins(conn, sys.argv[2:])))
             elif sys.argv[1] == "routes":
-                print(json.dumps(resolve(conn, sys.argv[2:], with_peers=True)))
+                with closing(
+                    sqlite3.connect("file:/data/idp.db?mode=ro", uri=True)
+                ) as idp:
+                    idp.execute("PRAGMA query_only=ON")
+                    print(
+                        json.dumps(
+                            resolve(
+                                conn,
+                                sys.argv[2:],
+                                with_peers=True,
+                                connector=google_connector(idp),
+                            )
+                        )
+                    )
             else:
                 print(resolve(conn, sys.argv[2:]))
     else:

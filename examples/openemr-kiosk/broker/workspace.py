@@ -96,6 +96,10 @@ class Workspace:
             if current != desk:
                 return "403 Forbidden"
         key = asset(desk)
+        # A direct guest renewal or code exchange must lose access too when
+        # the controller no longer confirms this desktop's assigned user.
+        if self.embedded and not policy.proxy_source(key):
+            return "403 Forbidden"
         if self.handoff:
             # The clinical account must match even before boot and on renewal.
             if not self.handoff.matches(key, policy.subject(key)):
@@ -204,6 +208,7 @@ class Workspace:
                 uid = policy.subject(key)
                 status, body, extra = self.handoff.handle(desk, uid, env)
                 if (not uid or policy.subject(key) != uid
+                        or (self.embedded and not policy.proxy_source(key))
                         or directory(self.assignments, self.entry).get(desk.email) != desk
                         or (self.holds is not None and (self.holds / key).exists())):
                     return reply("403 Forbidden")

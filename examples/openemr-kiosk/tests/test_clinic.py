@@ -706,9 +706,10 @@ class ClinicTest(unittest.TestCase):
 
     def test_manager_requires_positive_reply_from_assigned_guest(self):
         digest = "a" * 64
-        with patch.object(
-            manager.subprocess, "check_output", return_value=b"active\n"
-        ) as call:
+        with (
+            patch.object(policy, "proxy_source", return_value="100.64.0.2") as route,
+            patch.object(manager.subprocess, "check_output", return_value=b"active\n") as call,
+        ):
             manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", digest)
             cmd = call.call_args.args[0]
             self.assertEqual(cmd[-2], self.cfg.desktop)
@@ -723,6 +724,13 @@ class ClinicTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", "bad")
             self.assertEqual(call.call_count, 2)
+            route.side_effect = [None, "100.64.0.2", None]
+            call.return_value = b"active\n"
+            # Withdrawn before SSH, then withdrawn during the round trip.
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    manager.verify_lease(self.cfg, Mock(uuid="id"), "asset", digest)
+            self.assertEqual(call.call_count, 3)
 
     def test_private_exchange_requires_lease(self):
         body = urlencode(

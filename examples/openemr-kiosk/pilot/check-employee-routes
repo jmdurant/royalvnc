@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Rehearse the candidate NetBird reader and edge against the active pilot."""
+"""Verify the active pilot. Replace controller reader code only on explicit request."""
 
+import argparse
 import io
 import shlex
 import subprocess
@@ -11,8 +12,8 @@ import deployment
 from workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
-# Only unprivileged, temporary output. Never run the installer, expose the PAT
-# to the reader container, or write in the live controller or edge directories.
+# The default rehearsal writes only temporary files. Never run proxy setup,
+# expose the PAT to the container, or modify any edge or controller settings.
 VERIFY = r"""
 set -euo pipefail
 umask 077
@@ -50,15 +51,55 @@ phase=isolated-caddy
 python3 -B check_employee_edge.py >/dev/null
 phase=peer-readback
 cd controller
-python3 -B proxy_source.py source
+python3 -B proxy_source.py source >"$stage/report"
+if [[ $2 == stage ]]; then cat "$stage/report"; exit 0; fi
+phase=reader-check
+python3 -B - "$source_dir" "$2" <<'PY'
+import json,os,shutil,stat,subprocess,sys,tempfile
+from pathlib import Path
+root,mode=Path(sys.argv[1]),sys.argv[2]
+if mode not in ("current","install") or root.resolve()!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077:
+    sys.exit("Unexpected controller")
+files=("deployment.py","pilot.py","proxy_check.py","retained_proxy.py","demo.py",
+       "connector_redirect.py","proxy_source.py")
+def read(path):
+    info=path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+            or info.st_mode&0o022 or info.st_nlink!=1):
+        sys.exit("Unexpected controller file")
+    return path.read_bytes()
+changed=[name for name in files if read(root/name)!=read(Path(name))]
+if changed and mode!="install":
+    sys.exit("Different controller code")
+installed=[]
+if changed:
+    candidate=json.loads(Path("../report").read_bytes())
+    if not all(candidate["owners"].values()):
+        sys.exit("Unassigned desktop")
+    backup=Path(tempfile.mkdtemp(prefix="before-route-reader-",dir=root/"private"))
+    for name in changed:
+        compile(read(Path(name)),name,"exec")
+        shutil.copy2(root/name,backup/name)
+    print("Reader backup:",backup.name,file=sys.stderr)
+try:
+    for name in changed:
+        Path(name).chmod(0o644 if name=="proxy_source.py" else 0o600)
+        os.replace(name,root/name)
+        installed.append(name)
+    result=subprocess.check_output([sys.executable,"-B","proxy_source.py","source"],cwd=root,timeout=18)
+    verified=json.loads(result)
+    if not verified.get("owners") or not all(verified["owners"].values()):
+        sys.exit("Missing Google membership")
+    sys.stdout.buffer.write(result)
+except BaseException:
+    for name in reversed(installed):
+        os.replace(backup/name,root/name)
+    raise
+PY
 """
 
 
-def main():
-    cfg = deployment.load()
-    if cfg.assignment != "https":
-        raise SystemExit("Requires the commissioned HTTPS deployment")
-    app = Workspace(cfg)
+def controller_report(cfg, app, mode="stage"):
     ssh, host = app.controller_ssh()
     payload = io.BytesIO()
     with tarfile.open(mode="w", fileobj=payload) as archive:
@@ -79,13 +120,13 @@ def main():
                 raise SystemExit("Expected plain source files")
             prefix = "controller/" if name.startswith("netbird/") else ""
             archive.add(path, arcname=prefix + path.name, recursive=False)
-    command = shlex.join(["bash", "-c", VERIFY, "--", cfg.fingerprint()])
+    command = shlex.join(["bash", "-c", VERIFY, "--", cfg.fingerprint(), mode])
     result = subprocess.run(
         [*ssh, host, command],
         input=payload.getvalue(),
         capture_output=True,
         check=False,
-        timeout=55,
+        timeout=90,
     )
     if result.returncode:
         for phase in (
@@ -94,28 +135,54 @@ def main():
             "installed-files",
             "isolated-caddy",
             "peer-readback",
+            "reader-check",
         ):
             if ("check-failed=" + phase).encode() in result.stderr.splitlines():
                 raise SystemExit("Employee route check failed during " + phase)
         raise SystemExit("Could not complete the employee route check")
+    for line in result.stderr.splitlines():
+        if line.startswith(b"Reader backup: before-route-reader-"):
+            print(line.decode())
+    return result.stdout
+
+
+def verify_manager(cfg, app, report):
     compare = (
         "cd /opt/dod-workspace && sudo -n python3 -B -m pilot.manager check-peers --profile-id "
         + cfg.fingerprint()
     )
     verified = subprocess.run(
         [*app.manager_ssh(), cfg.node, compare],
-        input=result.stdout,
+        input=report,
         capture_output=True,
         timeout=15,
         check=False,
     )
-    if verified.returncode:
-        raise SystemExit("Could not match controller peers to the manager assignments")
+    if verified.returncode or verified.stdout != b"verified-desktop-memberships\n":
+        raise SystemExit(
+            "Could not verify controller peers, employee identities and Directory approvals on the manager"
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--installed",
+        action="store_true",
+        help="Require the installed reader to match the checkout",
+    )
+    args = parser.parse_args()
+    cfg = deployment.load()
+    if cfg.assignment != "https":
+        raise SystemExit("Requires the commissioned HTTPS deployment")
+    app = Workspace(cfg)
+    report = controller_report(cfg, app, "current" if args.installed else "stage")
+    verify_manager(cfg, app, report)
     routes = app.routes()
     if len(routes) != 1 + 4 * len(cfg.profiles()) or not all(routes.values()):
         raise SystemExit("Signed-out route acceptance failed")
     print(
-        f"PASS controller peers, active routes, TLS pin, {len(routes)} signed-out checks and isolated two-desktop Caddy validation"
+        f"PASS controller peers, Google memberships, Directory approvals, clinic bindings, active routes, TLS pin, {len(routes)} signed-out checks and isolated two-desktop Caddy validation"
     )
 
 

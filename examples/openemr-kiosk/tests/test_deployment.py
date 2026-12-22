@@ -1,6 +1,7 @@
 """A second site must work without editing any Python, shell, or PHP source."""
 
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -10,8 +11,11 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
+from access import policy
 from broker import assignment
+from maintenance.identity import asset
 from netbird import pilot
 from pilot import clinic, deployment, manager, workspace
 from proxmox.desktop import ProxmoxDesktop
@@ -69,6 +73,80 @@ class DeploymentTests(unittest.TestCase):
             tester_group="Another assigned group",
         )
         return replace(self.cfg, https_port=19444, additional_desktops=(additional,))
+
+    def test_per_desktop_controller_ownership_and_active_approval(self):
+        site = replace(self.pair(), https_port=443)
+        desks, peers, users, grants, owners, decisions = {}, {}, {}, {}, {}, {}
+        nonce = "b" * 32
+        for n, member in enumerate(site.profiles(), 1):
+            email = f"user{n}@example.invalid"
+            uid = str(n)
+            peer = member.peer_prefix + "-guests"
+            peers[peer] = f"100.81.1.{n}"
+            desks[email] = ProxmoxDesktop(
+                email,
+                member.assigned("desktop"),
+                peers[peer],
+                "100.81.1.30",
+                member.node,
+                member.vmid,
+                str(uuid4()),
+            )
+            key = asset(desks[email])
+            decisions[key] = uid
+            grants[key] = {"google_id": uid, "client_id": member.provider_client}
+            users[key] = {"policy": "google", "google_id": uid}
+            owners[peer] = hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
+        self.enterContext(patch.object(policy, "subject", side_effect=decisions.get))
+        self.enterContext(
+            patch.object(
+                manager,
+                "identity_records",
+                return_value=(
+                    {"bindings": users},
+                    {"server": site.origin("clinic"), "bindings": grants},
+                ),
+            )
+        )
+        report = {
+            "profile": site.fingerprint(),
+            "peers": peers,
+            "owners": owners,
+            "nonce": nonce,
+        }
+        a, b = decisions
+        first, second = owners
+        self.assertEqual(
+            manager.matched_assets(site, desks, report, audit=True), {a, b}
+        )
+        for value in (
+            None,
+            owners[first],
+            hashlib.sha256(f"{nonce}:{second}:1".encode()).hexdigest(),
+        ):
+            with patch.dict(owners, {second: value}):
+                self.assertEqual(manager.matched_assets(site, desks, report), {a})
+                with self.assertRaises(ValueError):
+                    manager.matched_assets(site, desks, report, audit=True)
+        for bad in (
+            {"nonce": None},
+            {"nonce": "A" * 32},
+            {"owners": {}},
+            {"owners": {**owners, "extra": None}},
+            {"peers": None},
+        ):
+            with self.assertRaises(ValueError):
+                manager.matched_assets(site, desks, report | bad)
+        with patch.dict(decisions, {b: None}), self.assertRaises(ValueError):
+            manager.matched_assets(site, desks, report, audit=True)
+        for changes in ({"google_id": "1"}, {"client_id": site.provider_client}):
+            with patch.dict(grants[b], changes), self.assertRaises(ValueError):
+                manager.matched_assets(site, desks, report)
+
+    def test_ambiguous_and_oversized_proxy_messages_are_refused(self):
+        for message in (b'{"owners":{"a":"x","a":"y"}}', b"[]", b"{}" + b" " * 8191):
+            with self.assertRaises((TypeError, ValueError)):
+                manager.controller_report(io.BytesIO(message))
 
     def test_each_clinic_uses_site_ssh_and_pins_its_own_desktop(self):
         site = self.pair()
@@ -212,11 +290,6 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(("east-wing", "desktop", "viewer"), calls)
 
     def test_directory_and_clinician_bind_host_vm_and_lease_to_same_member(self):
-        from uuid import uuid4
-
-        from access import policy
-        from maintenance.identity import asset
-
         cfg = self.pair()
         self.path.write_text(json.dumps(cfg.settings()))
         self.enterContext(patch.object(assignment, "PROFILE", self.path))

@@ -419,7 +419,9 @@ The [installer](../netbird/retained_proxy.py) retains a dedicated [registration 
 
 NetBird can replace the [embedded peer](https://github.com/netbirdio/netbird/blob/v0.85.2/proxy/internal/roundtrip/netbird.go) on restart. The [reader](../netbird/proxy_source.py) uses the pinned helper, no network, a read-only volume and a query-only SQLite transaction. It requires a single connected peer, matching registration, recent heartbeats and exactly the approved services, groups and TLS targets. Revalidate the schema before upgrading NetBird. The Mac rechecks over pinned SSH about every 20 seconds. The manager verifies the profile and firewall rule and publishes the current source under `/run/dod-proxy/` for up to 45 seconds. A failed observation invalidates approval. Keep this temporary IP out of the permanent assignment.
 
-On the Mac update the reader and broker without enrolling a second grant. With the assigned guest running and idle enable source checks on both nodes.
+The reader checks the local and Google connector inventory. It reads the canonical [NetBird subject](https://github.com/netbirdio/netbird/blob/v0.85.2/idp/dex/provider.go#L554) and [Google ID](https://github.com/netbirdio/dex/blob/0319b501f1a6/connector/google/google.go#L260) from the pinned provider format. It checks for a single active ordinary member in each desktop group with the common workspace group. The manager compares a fresh per-peer digest with the account in both its Directory configuration and the broker's loaded clinic binding. Pinned SSH authenticates the report. The digest keeps raw account IDs out of this relay and provides no independent proof of origin. Keep reports private.
+
+For a commissioned pilot, use the [coordinated reader and manager update](EMPLOYEES.md#install-or-update). For first commissioning use the following steps. On the Mac update the reader and broker without enrolling a second grant. With the assigned guest running and idle enable source checks on both nodes.
 
 ```sh
 python3 -B pilot/deploy-reader prepare

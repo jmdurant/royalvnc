@@ -2,7 +2,7 @@
 
 **Current milestone · Phase 5** — Automate employee onboarding and removal, then size the pool of preassigned desktops. The [employee tools](pilot/EMPLOYEES.md) and [two-guest drill](TESTING.md#december-21-employee-administration) now cover registration matching and removal in an empty clinic. The live pilot still serves one assignment. The two-user Flutter and Google session checks in Phase 3 remain open.
 
-## Five-phase status on December 21
+## Five-phase status on December 22
 
 A check means the named test passed within the stated scope. Open boxes are the remaining work. The [test record](TESTING.md) includes failed attempts and timing details. This is a synthetic, search-only pilot.
 
@@ -61,6 +61,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] [Validate a two-desktop deployment profile](TESTING.md#december-21-commissioned-profile-checks), generate individual guest settings and verify manager selection by assigned hostname, VM and OpenEMR client. Rehearse the installed single assignment against live Directory data.
 - [x] [Rehearse controller and guest route checks](TESTING.md#december-21-netbird-route-rehearsal) on the current assignment. Verify distinct NetBird destinations in fixtures and validate the two-desktop edge with the installed Caddy image offline.
 - [x] [Verify the private API destination from each Proxmox guest](TESTING.md#december-21-desktop-assignment-and-clinic-routing) with the clinic list reversed. Reject missing or crossed desktop profiles and repeat simultaneous search, withdrawal and offboarding with synthetic accounts.
+- [x] [Verify each desktop group against the assigned Google account](TESTING.md#december-22-netbird-desktop-membership), the live Directory decision and loaded OpenEMR binding. Enforce membership on the retained desktop.
+- [ ] Give one employee access to several applications through a [workspace chooser](pilot/EMPLOYEES.md#one-employee-with-several-applications). Keep the direct route for a single grant and isolate each application's permissions, session and VM.
 - [ ] Commission independent network paths and clinic API sockets for the additional enrolled guests. Verify both live route maps, group membership, addresses and assignment isolation before enabling two employee sign-ins.
 - [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
 - [ ] Extend the dashboard to manage employees and assignments with audited actions.

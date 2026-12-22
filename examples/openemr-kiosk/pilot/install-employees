@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Install only the manager's employee tools, without restarting any service."""
+"""Verify NetBird identities, update the reader and install idle manager tools."""
 
 import argparse
 import io
+import runpy
 import shlex
 import subprocess
 import tarfile
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "pilot/deployment.py",
     "broker/assignment.py",
+    "broker/workspace.py",
     "pilot/manager.py",
     "pilot/roster.py",
     "proxmox/prewarm.py",
@@ -30,12 +32,13 @@ for unit in dod-prewarm@plan.service dod-prewarm@run.service dod-prewarm.timer; 
     if systemctl is-active --quiet "$unit"; then exit 1; fi
 done
 stage=$(mktemp -d /root/dod-employees.XXXXXXXX)
-if [[ $2 == check ]]; then
+if [[ $2 != install ]]; then
     trap 'rm -rf -- "$stage"' EXIT
 fi
 tar --no-same-owner -xf - -C "$stage"
 python3 -B - "$stage" "$@" <<'PY'
-import importlib,os,sys,shutil
+import importlib,json,os,secrets,subprocess,sys,shutil,time
+from contextlib import ExitStack
 from pathlib import Path
 import broker,pilot,proxmox
 
@@ -52,35 +55,71 @@ for item in files:
 # Load all candidate modules together before importing any consumers.
 for package, folder in ((pilot,"pilot"), (proxmox,"proxmox"), (broker,"broker")):
     package.__path__=[str(stage/folder),*package.__path__]
-from pilot import deployment,employees
+from pilot import deployment,employees,manager,peer_tls
+from broker.assignment import directory
+from maintenance.identity import asset
+from proxmox import prewarm
 for item in files:
     if Path(importlib.import_module(".".join(item.with_suffix("").parts)).__file__) != stage/item:
         sys.exit("Unexpected staged module")
 cfg=deployment.load(deployment.MANAGER,owner=0)
 if cfg.fingerprint()!=profile or cfg.assignment!="https":
     sys.exit("Wrong deployment")
-if mode=="check":
+with (stage/"routes.json").open("rb") as stream:
+    routes=manager.controller_report(stream)
+(stage/"routes.json").unlink()
+desks=directory(manager.CONFIG/"assignments",cfg.assigned("workspace"))
+manager.matched_assets(cfg,desks,routes,audit=True)
+if mode in ("check","preflight"):
     report=employees.rehearse(profile)
+    if mode=="preflight" and report["running"]:
+        sys.exit("Wait until all commissioned desktops are asleep")
     print("Staged roster matched",report["assigned"],"commissioned desktop(s).")
     sys.exit(0)
 if mode!="install" or employees.audit(profile)["running"]:
     sys.exit("Wait until all commissioned desktops are asleep")
+def restart():
+    subprocess.run(["systemctl","restart","dod-workspace.service"],check=True,timeout=30)
+    for _ in range(60):
+        try:
+            prewarm.broker_receipt(desks)
+            return
+        except (OSError,ValueError,subprocess.SubprocessError):
+            time.sleep(0.25)
+    raise RuntimeError("Missing broker receipt")
 installed=[]
+holds=ExitStack()
+restarted=False
 try:
+    for desk in desks.values():
+        holds.enter_context(peer_tls.hold(manager.CONFIG/"maintenance"/asset(desk),
+                                          manager.RUNTIME,secrets.token_hex(16)))
+    if employees.audit(profile)["running"]:
+        sys.exit("Desktop started during installation")
     for item in files:
         if (dest/item).exists() and (dest/item).read_bytes()==(stage/item).read_bytes():
             continue
         (stage/item).chmod(0o644)
         os.replace(stage/item,dest/item)
         installed.append(item)
-    import subprocess
+    if any(item.parts[0]=="broker" for item in installed):
+        restarted=True
+        restart()
+    response=subprocess.run([sys.executable,"-B","-m","pilot.manager","check-peers","--profile-id",profile],
+                            input=json.dumps(routes).encode(),capture_output=True,timeout=20,check=True)
+    if response.stdout!=b"verified-desktop-memberships\n":
+        raise ValueError("Installed manager did not verify membership")
     subprocess.run([sys.executable,"-B","-m","pilot.employees","audit",profile],check=True,timeout=35)
 except BaseException:
     for item in reversed(installed):
         old=stage/("previous-"+item.name)
         if old.exists(): os.replace(old,dest/item)
         else: (dest/item).unlink()
+    if restarted:
+        restart()
     raise
+finally:
+    holds.close()
 PY
 if [[ $2 == install ]]; then echo "Manager checks passed. Backup in $stage."; fi
 """
@@ -97,8 +136,23 @@ def main():
     cfg = deployment.load()
     if cfg.assignment != "https":
         raise SystemExit("Requires commissioned HTTPS deployment")
+    app = Workspace(cfg)
+    reader = runpy.run_path(str(ROOT / "pilot/check-employee-routes"))[
+        "controller_report"
+    ]
+    staged = reader(cfg, app)
+    run(cfg, app, staged, "check" if args.check else "preflight")
+    if not args.check:
+        run(cfg, app, reader(cfg, app, "install"), "install")
+
+
+def run(cfg, app, report, mode):
     payload = io.BytesIO()
     with tarfile.open(mode="w", fileobj=payload) as archive:
+        entry = tarfile.TarInfo("routes.json")
+        entry.size = len(report)
+        entry.mode = 0o600
+        archive.addfile(entry, io.BytesIO(report))
         for name in FILES:
             source = ROOT / name
             if source.resolve() != source or not source.is_file():
@@ -113,15 +167,15 @@ def main():
             INSTALL,
             "--",
             cfg.fingerprint(),
-            "check" if args.check else "install",
+            mode,
             *FILES,
         ]
     )
     result = subprocess.run(
-        [*Workspace(cfg).manager_ssh(), cfg.node, cmd],
+        [*app.manager_ssh(), cfg.node, cmd],
         input=payload.getvalue(),
         check=False,
-        timeout=100,
+        timeout=170,
     )
     if result.returncode:
         raise SystemExit(

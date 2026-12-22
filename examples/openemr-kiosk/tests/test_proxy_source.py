@@ -1,5 +1,7 @@
 """Replay the retained NetBird source check on a disposable 0.85.2 schema."""
 
+import base64
+import hashlib
 import json
 import sqlite3
 import unittest
@@ -85,7 +87,7 @@ class ProxySourceTests(unittest.TestCase):
             {"ip": "100.72.1.3", "peers": {name: "100.72.1.5"}},
         )
 
-    def test_two_desktop_services_must_use_their_own_peer_and_group(self):
+    def second_service(self):
         host, group, peer = (
             "second.practice.example.invalid",
             "Staff B",
@@ -104,6 +106,10 @@ class ProxySourceTests(unittest.TestCase):
             [(2, "/workspace", 8445), (4, "/open", 8444), (4, "/", 8443)],
         )
         self.db.commit()
+        return args
+
+    def test_two_desktop_services_must_use_their_own_peer_and_group(self):
+        args = self.second_service()
         self.assertEqual(proxy_source.resolve(self.db, args), "100.72.1.3")
         for bad in (self.settings, args[:-1], args + args[-3:]):
             with self.assertRaises(ValueError):
@@ -120,6 +126,100 @@ class ProxySourceTests(unittest.TestCase):
                 self.db.execute(change)
                 proxy_source.resolve(self.db, args)
             self.db.rollback()
+
+    def test_google_subject_matches_only_the_installed_connector(self):
+        self.db.executescript("""
+            CREATE TABLE connector(id,type);
+            INSERT INTO connector VALUES('google-test','google'),('local','local');
+        """)
+        connector = proxy_source.google_connector(self.db)
+        expected = b"\x0a\x03123\x12\x0bgoogle-test"
+
+        def encode(value):
+            return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+        self.assertEqual(
+            proxy_source.google_subject(encode(expected), connector), "123"
+        )
+        for ident in (
+            None,
+            "bad",
+            "........",
+            "☃" * 10,
+            encode(expected) + "=",
+            encode(expected + b"x"),
+            encode(expected[:-1]),
+            encode(expected.replace(b"123", b"a23")),
+            encode(expected.replace(b"google-test", b"google-fake")),
+            encode(expected.replace(b"\x0a", b"\x12")),
+        ):
+            with self.subTest(ident=ident):
+                self.assertIsNone(proxy_source.google_subject(ident, connector))
+        self.db.execute("INSERT INTO connector VALUES('google-next','google')")
+        with self.assertRaises(ValueError):
+            proxy_source.google_connector(self.db)
+
+    def test_membership_is_per_route_with_independent_removal_and_no_raw_ids(self):
+        args = self.second_service()
+        self.db.executescript("""
+            CREATE TABLE users(id,account_id,role,is_service_user,blocked,pending_approval,auto_groups);
+            UPDATE peers SET ip='"100.72.1.5"' WHERE id=3;
+            UPDATE peers SET ip='"100.72.1.6"' WHERE id=4;
+        """)
+        first, second = "practice-guests", args[-1]
+        identifiers = []
+        for group, uid in enumerate(("111222333", "444555666"), 2):
+            raw = b"\x0a\x09" + uid.encode() + b"\x12\x0bgoogle-test"
+            ident = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+            identifiers.append(ident)
+            self.db.execute(
+                "INSERT INTO users VALUES(?,1,'user',0,0,0,?)",
+                (ident, json.dumps([group, 1])),
+            )
+        self.db.commit()
+
+        def inspect():
+            result = proxy_source.resolve(
+                self.db, args, with_peers=True, connector="google-test"
+            )
+            for value in (*identifiers, "111222333", "444555666"):
+                self.assertNotIn(value, json.dumps(result))
+            nonce = result["nonce"]
+
+            def digest(peer, uid):
+                return hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
+
+            self.assertEqual(result["owners"][first], digest(first, "111222333"))
+            return (
+                result["owners"][second],
+                digest(second, "444555666"),
+                digest(second, "111222333"),
+            )
+
+        original, expected, _ = inspect()
+        self.assertEqual(original, expected)
+        self.assertNotEqual(inspect()[0], original)
+        for change in (
+            "UPDATE users SET blocked=1",
+            "UPDATE users SET pending_approval=1",
+            "UPDATE users SET is_service_user=1",
+            "UPDATE users SET role='owner'",
+            "UPDATE users SET id='other'",
+            "UPDATE users SET auto_groups='[3]'",
+            "UPDATE users SET auto_groups='[3,1,1]'",
+            "UPDATE users SET auto_groups='[1,3,4]'",
+            "DELETE FROM users",
+            "INSERT INTO users SELECT * FROM users",
+        ):
+            with self.subTest(change=change):
+                self.db.execute(change + " WHERE rowid=2")
+                self.assertIsNone(inspect()[0])
+                self.db.rollback()
+        # One valid Google account may have several explicit desktop groups.
+        self.db.execute("DELETE FROM users WHERE rowid=2")
+        self.db.execute("UPDATE users SET auto_groups='[3,1,2]'")
+        shared, _, expected = inspect()
+        self.assertEqual(shared, expected)
 
     def test_timing_requires_one_unblocked_member_and_verified_route(self):
         # No email, identifier, credential or session columns are needed.

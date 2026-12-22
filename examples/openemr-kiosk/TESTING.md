@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 NetBird desktop membership
+
+Verified the pinned NetBird controller's Google connector and user mapping through its existing read-only SQLite helper. The bootstrap API credential returned HTTP 401. No credential renewal, new enrollment or change to group membership was needed. The staged reader and manager matched one assigned desktop against its peer, Google Directory account, clinic registration and loaded broker credentials. Clearing its membership in a private copy of the report denied the route. The live records stayed unchanged.
+
+The 335-test suite includes a disposable controller with two routes, independent removal, one account in two groups, blocked and ambiguous membership, and invalid or swapped subjects. It also checks loss of membership during a handoff and during verification of an active guest lease. One user launching two applications through the bookmark remains untested and requires broker changes.
+
+Ran [the coordinated update](pilot/EMPLOYEES.md#install-or-update) on the stopped pilot. Verified the installed reader, loaded broker receipt, five signed-out routes and isolated Caddy checks. The first supervisor refreshes coincided with a database dump on the controller. Three samples lost approval when Docker exceeded the existing 10-second helper timeout. A minimal Docker run printed its result after 2.31 seconds and finished removal after 8.10 seconds. The previous reader also left unstarted containers from earlier runs. No stale approval was extended. Automatic refresh recovered without intervention and passed at least five consecutive times. All 19 health checks passed, the live Directory rehearsal found one approved and eligible VM, and all 17 VMs remained stopped. No live Google sign-in or reboot was performed during this check.
+
 ## December 21 desktop assignment and clinic routing
 
 The first [paired replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) failed before authorization. Its partial deployment fixture lacked the manager's new desktop lookup. Inspection also found that using an individual profile for the manager SSH call would send the wrong site fingerprint and look for the wrong pinned key on a second desktop. The paired clinic now uses the deployment reader's profile selection, validates the client and callback, and sends the desktop fingerprint separately. Unit tests check both SSH arguments and rejection of missing and crossed desktop identities. The single-desktop request format is unchanged.
