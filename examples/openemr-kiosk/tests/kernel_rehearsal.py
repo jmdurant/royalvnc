@@ -406,13 +406,42 @@ def stop_clone(vm, source, media):
     print("Stopped and retained", vm, flush=True)
 
 
+def fixable_counts(inventory, scan, previous):
+    """Separate matches for the retained boot option from other installed code."""
+    running = inventory["kernel_source"]
+    require(
+        ["linux", running] in inventory["sources"]
+        and "linux" not in scan["unmatched_sources"],
+        "Running kernel not covered by the scan",
+    )
+    old = previous["kernel_source"]
+    retained = (
+        old != running
+        and inventory["packages"].get("linux-image-" + previous["kernel"]) == old
+        and ["linux", old] in inventory["sources"]
+    )
+    counts = {"running": 0, "fallback": 0, "other": 0}
+    for f in scan["findings"]:
+        if not f["fixed"]:
+            continue
+        if f["source"] == "linux" and f["installed"] == running:
+            counts["running"] += 1
+        elif retained and f["source"] == "linux" and f["installed"] == old:
+            counts["fallback"] += 1
+        else:
+            counts["other"] += 1
+    require(sum(counts.values()) == scan["fixable"], "Inconsistent scan totals")
+    return counts
+
+
 def report(before, after, out):
     tracker, kev, metadata = advisories.feeds()
     for name, inventory in (("before", before), ("after", after)):
         running = inventory["kernel_source"]
-        require(["linux", running] in inventory["sources"], "Kernel source missing")
         full = advisories.scan(inventory, tracker, kev)
+        counts = fixable_counts(inventory, full, before)
         active = advisories.scan({"sources": [["linux", running]]}, tracker, kev)
+        require(counts["running"] == active["fixable"], "Kernel scan mismatch")
         (out / (name + "-scan.json")).write_text(
             json.dumps(
                 {
@@ -420,6 +449,7 @@ def report(before, after, out):
                     "snapshot": inventory,
                     "scan": full,
                     "running_kernel": active,
+                    "fixable_by_role": counts,
                 },
                 sort_keys=True,
             )
@@ -432,6 +462,10 @@ def report(before, after, out):
             active["fixable"],
             "running KEV",
             active["known_exploited"],
+            "previous kernel with fixes",
+            counts["fallback"],
+            "other installed with fixes",
+            counts["other"],
             "all installed with fixes",
             full["fixable"],
             "all installed KEV",

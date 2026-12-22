@@ -146,6 +146,16 @@ def watch():
     return 10 if changes else 0
 
 
+def covers_kernel_and_browser(report):
+    snap = report["snapshot"]
+    return (
+        bool(snap.get("kernel_source"))
+        and ["linux", snap["kernel_source"]] in snap["sources"]
+        and any(source == "chromium" for source, _ in snap["sources"])
+        and not {"linux", "chromium"}.intersection(report["unmatched_sources"])
+    )
+
+
 def needs_review(report):
     snap = report["snapshot"]
     return bool(
@@ -153,7 +163,7 @@ def needs_review(report):
         or report["fixable"]
         or snap["reboot"]
         or not report["live"]
-        or not snap.get("kernel_source")
+        or not covers_kernel_and_browser(report)
     )
 
 
@@ -232,24 +242,39 @@ def eligible(desk, release, expected):
     report = load(STATE / (key + ".json"))
     snap = report["snapshot"]
     last = load(STATE / "refresh.json")
+    now = time.time()
     require(
         last["complete"] is True
-        and ("scanned" not in last or last["scanned"].get(key) == report["fingerprint"])
-        and report["live"]
+        and isinstance(last.get("scanned"), dict)
+        and last["scanned"].get(key) == report["fingerprint"]
+        and report["live"] is True
+        and type(last.get("checked")) is int
+        and type(report["checked"]) is int
         and report["checked"] == report["collected"]
-        and 0 <= time.time() - report["checked"] < 86400,
+        and now - 86400 < report["checked"] <= last["checked"] <= now,
         "Need a fresh live scan",
     )
-    require(snap.get("kernel_source"), "Unknown running kernel")
+    require(
+        covers_kernel_and_browser(report),
+        "Missing running kernel or browser coverage",
+    )
     require(snap["release"] != "unlabelled", "No commissioned release label")
     require(
-        not (BROKER / "maintenance" / asset(desk)).exists()
+        not (BROKER / "maintenance" / key).exists()
         or (STATE / "job.json").exists()
-        and load(STATE / "job.json")["phase"] == "switching",
+        and (pending := load(STATE / "job.json"))["phase"] == "switching"
+        and pending["new"] == key,
         "Candidate has an existing maintenance hold",
     )
     require(
-        not snap["reboot"] and not report["known_exploited"], "KEV or reboot pending"
+        snap["reboot"] is False
+        and report["known_exploited"] == 0
+        and isinstance(report["findings"], list)
+        and all(
+            isinstance(f, dict) and f.get("known_exploited") is False
+            for f in report["findings"]
+        ),
+        "KEV or reboot pending",
     )
     require(
         not any(f["fixed"] and f["urgency"] == "high" for f in report["findings"]),
@@ -445,7 +470,18 @@ def advance(action, reviewed=None):
         )
     desks = directory(current.parent, None)
     require(desks.get(new.grant) == new, "Unexpected replacement")
+    require(other.is_file(), "Missing replacement hold")
     reload_broker(desks)
+    # Reload can take a minute. Recheck the exact guest and the loaded set
+    # before the last action that can admit a session on the replacement.
+    check()
+    require(
+        marker.is_file()
+        and other.is_file()
+        and read(candidate) == new
+        and directory(current.parent, None) == desks,
+        "Assignment or maintenance state changed during reload",
+    )
     require(remote(new, "release", ticket) == "available", "Replacement still blocked")
     other.unlink(missing_ok=True)
     finish(job, "switched")

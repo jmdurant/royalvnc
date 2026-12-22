@@ -103,6 +103,38 @@ class KernelRehearsalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 kernel.expected_delta(before, after | change, self.review)
 
+    def test_installed_fallback_never_masks_other_fixes(self):
+        old = {"kernel_source": "1", "kernel": "old"}
+        current = {
+            "kernel_source": "2",
+            "packages": {"linux-image-old": "1"},
+            "sources": [["linux", "1"], ["linux", "2"], ["other", "1"]],
+        }
+        scan = {
+            "findings": [
+                {"source": source, "installed": version, "fixed": "3"}
+                for source, version in current["sources"]
+            ]
+            + [{"source": "linux", "installed": "1", "fixed": None}],
+            "fixable": 3,
+            "unmatched_sources": [],
+        }
+        self.assertEqual(
+            kernel.fixable_counts(current, scan, old),
+            {"running": 1, "fallback": 1, "other": 1},
+        )
+        for prior, packages in [
+            (old, {}),
+            (old | {"kernel_source": "2"}, current["packages"]),
+        ]:
+            self.assertEqual(
+                kernel.fixable_counts(current | {"packages": packages}, scan, prior),
+                {"running": 1, "fallback": 0, "other": 2},
+            )
+        for change in ({"fixable": 2}, {"unmatched_sources": ["linux"]}):
+            with self.assertRaises(ValueError):
+                kernel.fixable_counts(current, scan | change, old)
+
     def test_disk_and_network_isolation_for_pending_and_current_config(self):
         media = "local:iso/kernel-test.iso"
         cfg = {

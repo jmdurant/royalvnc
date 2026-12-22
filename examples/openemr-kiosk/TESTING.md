@@ -1,5 +1,29 @@
 # OpenEMR workspace test record
 
+## December 22 Debian update and release checks
+
+The [Debian update rehearsal](proxmox/IMAGE-UPDATE.md#rehearse-a-debian-point-and-security-update) passed using unassigned template 110 and a separate networkless Arm64 clone, 117. These VM numbers describe this run only. The stable and security indexes verified with their respective trixie keys. The verifier also reported missing keys for additional signatures. The reviewed plan digest was `8c1ec7f82358ef98eb1b6d912b4330cbcb52c050adaee14b56815e43338da9e5`.
+
+- **Update.** The guest verified the 39 archives, simulated the transaction and updated 38 installed packages. The only new binary was `linux-image-6.12.122+deb13-cloud-arm64`. A second boot showed the exact planned inventory, both kernel entries, no pending reboot and Chromium `156.0.8078.159-1~deb13u1`. The [one-boot rollback](#december-22-kernel-rollback-and-return) was a separate test on the kernel-only clone.
+- **Flutter.** The verified Customizer archive mounted at `/staff/`. One CanvasKit run took 5.987 seconds from navigation to first frame and 6.882 seconds to save synthetic staff. Kiosk service start to probe was 9.415 seconds with 573 MiB charged to the kiosk. These measurements exclude VM boot and real Google authentication. The browser profile, grant, listeners and test overrides were cleared. The inventory stayed fixed through the browser exercise. The clone stopped and its overlay occupied about 503 MiB. The source disk digest matched after shutdown.
+- **Comparison.** The two snapshots used the same Debian tracker update at 10:32:34 UTC on December 22 and CISA catalog 2026.12.18. Applied the new `fixable_by_role` calculation to the retained private scans and checked it against both independent running-kernel scans. The original files are preserved.
+
+| Observation | Before | After |
+| --- | ---: | ---: |
+| Installed packages | 530 | 531 |
+| Running Linux source | 6.12.111-1 | 6.12.122-1 |
+| Running kernel matches with fixes | 3,689 | 0 |
+| Retained previous kernel matches with fixes | 0 | 3,689 |
+| Other source matches with fixes | 109 | 4 |
+| All installed matches with fixes | 3,798 | 3,693 |
+| All source matches, including those without fixes | 4,957 | 5,255 |
+| Source names without tracker entries | 139 | 139 |
+| Known-exploited catalog matches | 1 | 1 |
+
+The two kernel versions contribute separate source matches. The new running version still had 403 matches without listed fixes. The remaining four non-kernel matches with fixes refer to `rustc` source revision `1.85.0+dfsg3-1` in the Debian `Built-Using` field for installed `sqv 1.3.0-3+b2`. No standalone `rustc` package was installed. Review the affected binaries and rebuilt packages. The [OpenSSH source match](https://security-tracker.debian.org/tracker/CVE-2026-123158) remains visible. Source matches alone cannot establish exposure. The unlabelled image remains isolated and ineligible for release.
+
+**Replacement and live checks.** The [optional controller](maintenance/README.md#replace-one-workspace) now requires a current receipt covering the exact candidate fingerprint and a live scan covering Linux and Chromium. Tests simulated a changed guest, scan receipt and assignment during the broker restart. Each prevented release. A retry after correcting a changed guest admitted only the new assignment. The full local suite passed 436 tests. The separate retained pilot passed all 19 service checks and five route checks, with one approved and eligible employee and no running desktop. No image, route or employee change was applied to the pilot. Automatic replacement remains disabled.
+
 ## December 22 kernel rollback and return
 
 The [three-boot drill](proxmox/IMAGE-UPDATE.md#verify-a-one-boot-fallback-with-the-flutter-provider) passed on the retained networkless Arm64 guest. The source was unassigned template 110 and the clone was 116. IDs are observations for this run. No Mac, host or employee VM restart was required.

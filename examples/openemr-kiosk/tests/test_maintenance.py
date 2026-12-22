@@ -103,6 +103,7 @@ class LifecycleTests(unittest.TestCase):
             "release": "test2",
             "reboot": False,
             "kernel_source": "6.12",
+            "sources": [["linux", "6.12"], ["chromium", "156"]],
         }
         self.now = int(time.time())
         self.report = {
@@ -118,7 +119,12 @@ class LifecycleTests(unittest.TestCase):
         self.report["fingerprint"] = self.expected
         self.path = self.root / (asset(self.new) + ".json")
         fleet.save(self.path, self.report)
-        fleet.save(self.root / "refresh.json", {"complete": True})
+        self.receipt = {
+            "complete": True,
+            "checked": self.now,
+            "scanned": {asset(self.new): self.expected},
+        }
+        fleet.save(self.root / "refresh.json", self.receipt)
         self.remote = stack.enter_context(
             patch.object(fleet, "remote", side_effect=self.answer)
         )
@@ -179,7 +185,7 @@ class LifecycleTests(unittest.TestCase):
         ):
             app = importlib.import_module("launcher.launcher")
             idle.MAINTENANCE.touch()
-            idle.TOKENS.write_text('{"' + 'a' * 64 + '":{"role":"controller"}}')
+            idle.TOKENS.write_text('{"' + "a" * 64 + '":{"role":"controller"}}')
             app.renew("visit")
             with (
                 patch.object(app, "TOKENS", idle.TOKENS),
@@ -263,20 +269,101 @@ class LifecycleTests(unittest.TestCase):
         self.snapshot["release"] = "unlabelled"
         self.report["fingerprint"] = fleet.fingerprint(self.report)
         fleet.save(self.path, self.report)
+        fleet.save(
+            self.root / "refresh.json",
+            self.receipt | {"scanned": {asset(self.new): self.report["fingerprint"]}},
+        )
         with self.assertRaisesRegex(fleet.Refusal, "release label"):
             fleet.eligible(self.new, "unlabelled", self.report["fingerprint"])
         self.remote.assert_not_called()
 
     def test_replacement_requires_current_scan_receipt_for_this_candidate(self):
-        for scanned in ({}, {asset(self.new): "different"}):
-            fleet.save(
-                self.root / "refresh.json", {"complete": True, "scanned": scanned}
-            )
+        for receipt in (
+            {"complete": True, "checked": self.now},
+            self.receipt | {"scanned": {}},
+            self.receipt | {"scanned": {asset(self.new): "different"}},
+            self.receipt | {"checked": self.now - 1},
+            self.receipt | {"checked": self.now + 3600},
+        ):
+            fleet.save(self.root / "refresh.json", receipt)
             with self.assertRaisesRegex(fleet.Refusal, "fresh live scan"):
                 fleet.eligible(
                     self.new, self.snapshot["release"], self.report["fingerprint"]
                 )
         self.remote.assert_not_called()
+
+    def test_missing_browser_or_kernel_coverage_alerts_even_without_findings(self):
+        clean = self.report | {"fixable": 0}
+        self.assertFalse(fleet.needs_review(clean))
+        for source in ("chromium", "linux"):
+            self.assertTrue(fleet.needs_review(clean | {"unmatched_sources": [source]}))
+
+    def test_review_cannot_override_incomplete_coverage_or_kev(self):
+        for delta in (
+            {"unmatched_sources": ["linux"]},
+            {"unmatched_sources": ["chromium"]},
+            {"snapshot": self.snapshot | {"kernel_source": "another"}},
+            {"snapshot": self.snapshot | {"sources": [["linux", "6.12"]]}},
+            {"findings": {}},
+            {
+                "findings": [
+                    {"known_exploited": True, "fixed": None, "urgency": "unimportant"}
+                ]
+            },
+            {"findings": [{"known_exploited": False, "fixed": "3", "urgency": "high"}]},
+        ):
+            report = self.report | delta
+            expected = fleet.fingerprint(report)
+            fleet.save(self.path, report | {"fingerprint": expected})
+            fleet.save(
+                self.root / "refresh.json",
+                self.receipt | {"scanned": {asset(self.new): expected}},
+            )
+            with self.subTest(change=delta), self.assertRaises(fleet.Refusal):
+                fleet.eligible(self.new, "test2", expected)
+        self.remote.assert_not_called()
+
+    def assert_held_after_reload(self, during_reload, reason):
+        self.schedule()
+        self.busy = False
+        fleet.advance("tick")
+        self.remote.reset_mock()
+        with (
+            patch.object(os, "fchown"),
+            patch.object(fleet, "reload_broker", side_effect=during_reload),
+            self.assertRaisesRegex(fleet.Refusal, reason),
+        ):
+            fleet.advance("switch")
+        self.assertTrue(self.hold.is_file())
+        self.assertTrue((self.hold.parent / asset(self.new)).is_file())
+        self.assertEqual(fleet.load(self.job)["phase"], "switching")
+        self.assertFalse(
+            any(c.args[1] == "release" for c in self.remote.call_args_list)
+        )
+
+    def test_changed_replacement_after_broker_reload_stays_held(self):
+        def updated(desks):
+            self.snapshot["reboot"] = True
+
+        self.assert_held_after_reload(updated, "Guest changed")
+        self.snapshot["reboot"] = False
+        with patch.object(fleet, "reload_broker"):
+            fleet.advance("switch")
+        self.assertTrue(self.hold.is_file())
+        self.assertFalse((self.hold.parent / asset(self.new)).exists())
+
+    def test_refresh_during_broker_restart_must_still_cover_the_replacement(self):
+        def refreshed(desks):
+            fleet.save(self.root / "refresh.json", self.receipt | {"scanned": {}})
+
+        self.assert_held_after_reload(refreshed, "fresh live scan")
+
+    def test_replaced_assignment_during_reload_prevents_release(self):
+        def changed(desks):
+            fleet.save(self.current, fleet.load(next(self.root.glob("*.previous"))))
+
+        self.assert_held_after_reload(changed, "changed during reload")
+        self.assertEqual(read(self.current), LOCAL)
 
     def test_failed_collection_rescans_cached_snapshot(self):
         self.remote.side_effect = OSError()
@@ -377,9 +464,11 @@ class LifecycleTests(unittest.TestCase):
 
     def test_candidate_inventory_changes_require_new_review(self):
         self.schedule()
-        self.report["findings"] = [{"fixed": None, "urgency": "unimportant"}]
+        self.report["findings"] = [
+            {"fixed": None, "urgency": "unimportant", "known_exploited": False}
+        ]
         fleet.save(self.path, self.report)
-        with self.assertRaises(fleet.Refusal):
+        with self.assertRaisesRegex(fleet.Refusal, "Review inventory again"):
             fleet.advance("tick")
         self.assertFalse(self.hold.exists())
 
