@@ -278,6 +278,7 @@ class ControllerTests(unittest.TestCase):
             "user_id": "",
             "login_expired": False,
             "ssh_enabled": False,
+            "local_flags": dict(enroll.GUEST_FLAGS),
             "groups": [
                 {"name": "All", "id": "common"},
                 {"name": "DOD guests", "id": self.group},
@@ -293,6 +294,13 @@ class ControllerTests(unittest.TestCase):
             {"connected": False},
             {"approval_required": True},
             {"ssh_enabled": True},
+            {"local_flags": None},
+            {"local_flags": {}},
+            *(
+                {"local_flags": {**enroll.GUEST_FLAGS, key: wrong}}
+                for key, expected in enroll.GUEST_FLAGS.items()
+                for wrong in (not expected, int(expected), None)
+            ),
             {"user_id": "human"},
             {"ephemeral": True},
             {"ip": "127.0.0.1"},

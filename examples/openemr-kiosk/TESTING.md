@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 application isolation during reconnect
+
+Reconnected the staged [full clone](#december-22-persistent-enrollment-and-roster-plan) for a third time using its own stored NetBird identity. Verified the controller’s client flags offline and online. The controller reported that its firewall was enabled and client and server routes, DNS configuration, built-in SSH and VNC servers and remote jobs were disabled.
+
+While the VPN was connected, the manager verified its controller-only relay. The VM still had the reviewed private bridge route, the expected tunnel address and no IPv4 or IPv6 default route. Connections to the gateway’s configured clinic, Proxmox API and broker ports were refused. Checked that the clinic unit, handoff markers, launch credentials and local application and clinic listeners were absent. The controller confirmed the same peer and the manager returned the same inventory. The VM shut down and the temporary namespace disappeared. The original desktop stayed stopped. The installed single assignment and five signed-out routes passed follow-up checks.
+
+This test covers an unassigned VM on the temporary enrollment network. Repeat the checks relevant to the running application with the permanent network, active routes and employee session before accepting the second desktop.
+
 ## December 22 persistent enrollment and roster plan
 
 The [full clone](#december-22-full-application-clone) is now a persistent, unassigned NetBird guest. The original setup token returned HTTP 401. The commissioned controller’s existing private owner completed a dashboard authorization-code login with S256 over verified localhost TLS. The operator helper confirmed the current owner, Google provider and policy readback. It used the access token in memory. No replacement personal token, refresh token or change to employee authentication was required.

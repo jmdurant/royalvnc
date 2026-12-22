@@ -1,10 +1,11 @@
 """Enrollment continuity, unassigned desktop checks and DNS-only certificate staging."""
 
+import hashlib
 import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -98,6 +99,75 @@ class DesktopStaging(unittest.TestCase):
             with self.assertRaises(ValueError):
                 previous(name)
 
+    def test_application_check_requires_positive_guest_confirmation(self):
+        member, addr = self.member, "100.100.20.2"
+        with patch.object(enroll_guest, "guest", return_value="isolated") as guest:
+            enrollment.verify_application(member, "uuid", addr)
+            guest.assert_called_once_with(
+                member,
+                "uuid",
+                enrollment.APPLICATION_ONLINE,
+                member.guest_ip,
+                member.gateway,
+                str(member.controller_port),
+                str(member.clinic_port),
+                str(member.subnet),
+                addr,
+                reconnect=True,
+            )
+            guest.return_value = ""
+            with self.assertRaisesRegex(ValueError, "online application"):
+                enrollment.verify_application(member, "uuid", addr)
+            guest.reset_mock()
+            for target, ip in [(self.site, addr), (member, "10.0.0.3")]:
+                with self.assertRaises(ValueError):
+                    enrollment.verify_application(target, "uuid", ip)
+            guest.assert_not_called()
+
+    def test_application_inventory_waits_for_online_checks(self):
+        network = Mock(member=self.member)
+        pin = {"vmid": self.vm, "uuid": str(uuid4())}
+        address = "100.100.20.2"
+        reviewed = {
+            "guests": [pin],
+            "pin": hashlib.sha256(b"ca").hexdigest(),
+            "client": hashlib.sha256(b"client").hexdigest(),
+            "retained": {"desktops": {self.member.desktop: {"peer": address}}},
+        }
+
+        def run(count):
+            rows = [{"resume": self.vm}, {"verified": self.vm}, {"confirmed": count}]
+            return enrollment.enroll(
+                self.site,
+                self.candidate,
+                reviewed,
+                [network],
+                io.StringIO("".join(json.dumps(row) + "\n" for row in rows)),
+            )
+
+        with (
+            patch.multiple(
+                enrollment,
+                controller_only=Mock(),
+                inspect_clone=lambda m: pin,
+                checked_site=Mock(),
+                employee_lock=nullcontext,
+                respond=Mock(),
+            ),
+            patch.object(Path, "read_bytes", return_value=b"ca"),
+            patch.object(enroll_guest, "client", return_value=b"client"),
+            patch.object(enroll_guest, "reconnect", return_value=address),
+            patch.object(enrollment, "verify_application") as verify,
+        ):
+            with self.assertRaisesRegex(ValueError, "Unexpected inventory"):
+                run(0)
+            verify.assert_not_called()
+            self.assertEqual(run(1), {self.member.desktop: address})
+            verify.assert_called_once_with(self.member, pin["uuid"], address)
+            verify.side_effect = ValueError("clinic relay found")
+            with self.assertRaisesRegex(ValueError, "clinic relay found"):
+                run(1)
+
     def test_no_key_for_reconnect_and_recheck_initial_peer(self):
         name = self.member.peer_prefix + "-guests"
         addr = "100.100.20.2"
@@ -111,6 +181,7 @@ class DesktopStaging(unittest.TestCase):
             "login_expired": False,
             "ephemeral": False,
             "ssh_enabled": False,
+            "local_flags": dict(enroll.GUEST_FLAGS),
             "groups": [{"name": "DOD guests", "id": "guests"}],
         }
         with (

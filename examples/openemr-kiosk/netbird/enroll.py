@@ -17,6 +17,15 @@ else:
 
 KEYS = "/api/setup-keys"
 PEERS = "/api/peers"
+GUEST_FLAGS = {
+    "disable_client_routes": True,
+    "disable_server_routes": True,
+    "disable_dns": True,
+    "disable_firewall": False,
+    "server_ssh_allowed": False,
+    "server_vnc_allowed": False,
+    "remote_jobs_allowed": False,
+}
 
 
 def require(valid):
@@ -52,6 +61,11 @@ def validate_peer(peer, name, group, *, online=True):
         and peer["login_expired"] is False
         and peer["ephemeral"] is False
         and peer.get("ssh_enabled") is False
+    )
+    flags = peer.get("local_flags")
+    require(
+        isinstance(flags, dict)
+        and all(flags.get(key) is value for key, value in GUEST_FLAGS.items())
     )
     members = [g["id"] for g in peer["groups"] if g["name"] != "All"]
     require(members == [group])

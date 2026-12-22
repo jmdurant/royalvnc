@@ -377,9 +377,8 @@ def publish(data):
     return target.name
 
 
-# Expose a temporary localhost controller for a one-off NetBird enrollment.
-# The listener is transient and unprivileged. A reboot removes it.
-PROBE = r"""
+# Check the same guest and private bridge before and after the VPN comes up.
+UNASSIGNED = r"""
 set -euo pipefail
 [[ $(hostname) == "$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
 [[ -f /etc/dod-kiosk-ready && $(cloud-init status) == "status: done" ]]
@@ -401,6 +400,13 @@ for port in (int(clinic),8006,8445):
         continue
     raise RuntimeError("Unexpected listener")
 CHECK
+"""
+
+# Expose a temporary localhost controller for a one-off NetBird enrollment.
+# The listener is transient and unprivileged. A reboot removes it.
+PROBE = (
+    UNASSIGNED
+    + r"""
 cert=$(mktemp)
 trap 'rm -f "$cert"' EXIT
 cat >"$cert"
@@ -418,6 +424,48 @@ for i in {1..15}; do
 done
 exit 1
 """
+)
+
+
+APPLICATION_ONLINE = (
+    UNASSIGNED
+    + r"""
+systemctl is-active --quiet dod-enroll-controller
+systemctl is-active --quiet dod-enroll-peer
+[[ ! -e /run/dod-enroll/once && ! -L /run/dod-enroll/once ]]
+[[ ! -e /etc/systemd/system/dod-guest-clinic.service && ! -L /etc/systemd/system/dod-guest-clinic.service ]]
+[[ $(systemctl show dod-guest-clinic -p LoadState --value) == not-found ]]
+[[ -d /srv/dod-web && ! -L /srv/dod-web ]]
+handoff=$(find /srv/dod-web -name .dod-handoff -print -quit)
+[[ -z $handoff ]]
+listeners=$(ss -Hlt "sport = :$6 or sport = :8443 or sport = :8765 or sport = :8766")
+[[ -z $listeners ]]
+peer=$(ip -4 -o addr show dev wt0 | awk '{split($4,addr,"/");print addr[1]}')
+[[ $peer == "$8" ]]
+echo isolated
+"""
+)
+
+
+def verify_application(member, identity, address):
+    from pilot import enroll_guest
+
+    check(
+        member.application and IPv4Address(address) in VPN, "Expected application peer"
+    )
+    result = enroll_guest.guest(
+        member,
+        identity,
+        APPLICATION_ONLINE,
+        member.guest_ip,
+        member.gateway,
+        str(member.controller_port),
+        str(member.clinic_port),
+        str(member.subnet),
+        address,
+        reconnect=True,
+    )
+    check(result == "isolated", "Check online application isolation")
 
 
 def probe(member, identity, *, certificate=None):
@@ -577,6 +625,11 @@ def enroll(current, proposed, reviewed, networks, stream):
         check(receive() == {"verified": m.vmid}, "Unconfirmed guest")
     respond(verify=True)
     check(receive() == {"confirmed": len(pairs)}, "Unexpected inventory")
+    for net, pin in pairs:
+        member = net.member
+        if member.application:
+            controller_only(net, running=True)
+            verify_application(member, pin["uuid"], addresses[member.desktop])
     return addresses
 
 
