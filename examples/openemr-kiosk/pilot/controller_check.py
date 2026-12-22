@@ -127,35 +127,54 @@ def manager_pins(profile, guest_code):
 
     cfg = deployment.load(deployment.MANAGER, owner=0)
     require(cfg.assignment == "https" and cfg.fingerprint() == profile)
-    provider, desk = manager.target(cfg)
+    if cfg.additional_desktops:
+        primary, desk, more = manager.clinic_and_apps(cfg)
+        assignments = [
+            (member, *manager.checked_provider(member, row))
+            for member, row in [(primary, desk), *more]
+        ]
+    else:
+        assignments = [(cfg, *manager.target(cfg))]
+    require([m for m, _, _ in assignments] == list(cfg.profiles()))
     pin = peer_pin(["broker", "frontend"])
-    status = provider.api.request("GET", desk.path + "/status/current")["status"]
-    require(status in ("running", "stopped"))
-    if status == "running":
-        expected = {"profile": profile, "uuid": desk.uuid, "asset": asset(desk)}
-        result = json.loads(
-            command(
-                "qm",
-                "guest",
-                "exec",
-                str(desk.vmid),
-                "--timeout",
-                "10",
-                "--",
-                "/usr/bin/python3",
-                "-B",
-                "-c",
-                guest_code + "\nguest_pin(" + repr(expected) + ")",
+    guests = {}
+    for member, provider, desk in assignments:
+        status = provider.api.request("GET", desk.path + "/status/current")["status"]
+        require(status in ("running", "stopped"))
+        if status == "running":
+            expected = {
+                "profile": member.fingerprint(),
+                "uuid": desk.uuid,
+                "asset": asset(desk),
+            }
+            result = json.loads(
+                command(
+                    "qm",
+                    "guest",
+                    "exec",
+                    str(desk.vmid),
+                    "--timeout",
+                    "10",
+                    "--",
+                    "/usr/bin/python3",
+                    "-B",
+                    "-c",
+                    guest_code + "\nguest_pin(" + repr(expected) + ")",
+                )
             )
-        )
-        require(
-            result.get("exited") == 1
-            and result.get("exitcode") == 0
-            and result.get("out-truncated") == 0
-            and not result.get("err-data")
-            and result["out-data"].strip() == pin
-        )
-    print(json.dumps({"pin": pin, "guest": status}))
+            require(
+                result.get("exited") == 1
+                and result.get("exitcode") == 0
+                and result.get("out-truncated") == 0
+                and not result.get("err-data")
+                and result["out-data"].strip() == pin
+            )
+        guests[str(member.vmid)] = status
+    require(
+        deployment.load(deployment.MANAGER, owner=0) == cfg
+        and peer_pin(["broker", "frontend"]) == pin
+    )
+    print(json.dumps({"pin": pin, "guests": guests}))
 
 
 def code(*functions):
@@ -213,17 +232,29 @@ require(digest(pin) == report["pin"] == digest(edge/"private/controller.crt"))
                     ]
                 ),
             ],
-            timeout=30,
+            timeout=30 + 20 * len(app.cfg.additional_desktops),
         )
     )
     summary = workspace.certificate_report(controller, peers["pin"], time.time())
-    require(peers["guest"] in ("running", "stopped"))
-    complete = peers["guest"] == "running"
+    guests = peers["guests"]
+    require(
+        type(guests) is dict
+        and set(guests) == {str(m.vmid) for m in app.cfg.profiles()}
+        and all(value in ("running", "stopped") for value in guests.values())
+    )
+    verified = sum(value == "running" for value in guests.values())
+    complete = verified == len(guests)
     return {
         "controller": summary["controller"],
         "mounted_copies_verified": 4,
-        "peer_process_paths_verified": 3 if complete else 2,
-        "assigned_guest": "verified" if complete else "asleep_unchecked",
+        "peer_process_paths_verified": 2 + verified,
+        "assigned_guest": "verified"
+        if complete
+        else "partial"
+        if verified
+        else "asleep_unchecked",
+        "assigned_guests_verified": verified,
+        "assigned_guests_asleep": len(guests) - verified,
     }, 0 if complete else 3
 
 

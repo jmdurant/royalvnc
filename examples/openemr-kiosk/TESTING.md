@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 assigned guest trust coverage
+
+The [read-only trust check](pilot/SETUP.md#check-the-controller-trust-copies) reported four verified mounts and two manager paths while the enrolled guest slept. It returned exit 3 with one unchecked guest. The assigned guest tunnel became ready in 18.5 seconds. A second check verified its individual profile, asset, UUID and certificate pin, for a total of three running peer paths. The trust preflight confirmed an idle kiosk, cleared browser profile and capture state, peer certificates and signed-out Google entry. No keys changed in this check.
+
+The expanded inventory tests use distinct guest profiles, a sleeping guest between two running guests, a changed clone and incomplete or misidentified reports. A multi-guest live trust inventory and rotation remain unverified.
+
 ## December 22 private mobile entry
 
 The [Mac VPN self-check](pilot/CONTROLLER-MOVE.md#check-a-phone-over-the-existing-private-vpn) reached the enrolled gateway through its separate browser address. All configured names passed normal TLS verification. Discovery, S256 redirects and private clinic denials passed. The temporary port was reclaimed and the usual signed-out Google check still passed. The Mac agents reported healthy and the desktop stayed asleep.

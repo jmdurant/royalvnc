@@ -15,6 +15,9 @@ class ControllerCheck(unittest.TestCase):
     def setUp(self):
         self.app = Mock()
         self.app.cfg.assignment = "https"
+        self.app.cfg.vmid = 123
+        self.app.cfg.additional_desktops = ()
+        self.app.cfg.profiles.return_value = (self.app.cfg,)
         self.app.cfg.node = "test-manager"
         self.app.cfg.fingerprint.return_value = "b" * 64
         self.app.controller_ssh.return_value = (["ssh"], "controller")
@@ -31,7 +34,12 @@ class ControllerCheck(unittest.TestCase):
             "output",
             side_effect=[
                 json.dumps(self.report),
-                json.dumps({"pin": pin, "guest": guest}),
+                json.dumps(
+                    {
+                        "pin": pin,
+                        "guests": guest if isinstance(guest, dict) else {"123": guest},
+                    }
+                ),
             ],
         ) as run:
             report, rc = check.check(self.app)
@@ -56,6 +64,90 @@ class ControllerCheck(unittest.TestCase):
         for status, pin in [("running", "f" * 64), ("paused", self.report["pin"])]:
             with self.assertRaises(ValueError):
                 self.probe(status, pin)
+
+    def test_mixed_running_and_stopped_assignments_never_report_all_verified(self):
+        cfg = self.app.cfg
+        cfg.additional_desktops = (Mock(vmid=456),)
+        cfg.profiles.return_value = (cfg, *cfg.additional_desktops)
+        result, rc = self.probe({"456": "stopped", "123": "running"})
+        self.assertEqual(
+            (rc, result["peer_process_paths_verified"], result["assigned_guest"]),
+            (3, 3, "partial"),
+        )
+        self.assertEqual(result["assigned_guests_asleep"], 1)
+        result, rc = self.probe({"123": "running", "456": "running"})
+        self.assertEqual(
+            (
+                rc,
+                result["peer_process_paths_verified"],
+                result["assigned_guests_verified"],
+            ),
+            (0, 4, 2),
+        )
+        for missing in (
+            {"123": "running"},
+            {"123": "running", "999": "running"},
+            {"456": "paused", "123": "running"},
+        ):
+            with self.assertRaises(ValueError):
+                self.probe(missing)
+
+    def test_guest_agents_receive_only_their_own_profile_and_stopped_guests_are_skipped(
+        self,
+    ):
+        from pilot import deployment, manager
+
+        site = Mock(assignment="https", additional_desktops=(1, 2))
+        rows = []
+        for i in range(3):
+            member = Mock(vmid=101 + i)
+            member.fingerprint.return_value = f"profile-{i}"
+            rows.append(
+                (
+                    member,
+                    Mock(
+                        vmid=member.vmid, path=f"/vm/{member.vmid}", uuid=f"guest-{i}"
+                    ),
+                )
+            )
+        site.fingerprint.return_value = "site"
+        site.profiles.return_value = tuple(m for m, d in rows)
+
+        def checked(member, desk):
+            api = Mock()
+            api.api.request.return_value = {
+                "status": "stopped" if member.vmid == 102 else "running"
+            }
+            return api, desk
+
+        reply = json.dumps(
+            {"exited": 1, "exitcode": 0, "out-truncated": 0, "out-data": "valid"}
+        )
+        with (
+            patch.object(deployment, "load", return_value=site),
+            patch.object(manager, "clinic_and_apps", return_value=(*rows[0], rows[1:])),
+            patch.object(manager, "checked_provider", side_effect=checked) as validate,
+            patch.object(check, "peer_pin", return_value="valid"),
+            patch("maintenance.identity.asset", side_effect=lambda d: d.uuid),
+            patch.object(check, "command", return_value=reply) as command,
+            patch("builtins.print") as output,
+        ):
+            check.manager_pins("site", "check")
+            self.assertEqual(validate.call_count, 3)
+            self.assertEqual(
+                [call.args[3] for call in command.call_args_list], ["101", "103"]
+            )
+            for index, call in zip((0, 2), command.call_args_list):
+                self.assertIn(f"profile-{index}", call.args[-1])
+                self.assertIn(f"guest-{index}", call.args[-1])
+            self.assertEqual(
+                json.loads(output.call_args.args[0])["guests"],
+                {"101": "running", "102": "stopped", "103": "running"},
+            )
+            validate.side_effect = ValueError("changed clone")
+            with self.assertRaises(ValueError):
+                check.manager_pins("site", "check")
+            self.assertEqual(command.call_count, 2)
 
     def test_mount_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -107,7 +199,8 @@ class ControllerCheck(unittest.TestCase):
         from pilot import deployment, manager
 
         profile = "b" * 64
-        cfg = Mock(assignment="https")
+        cfg = Mock(assignment="https", additional_desktops=(), vmid=123)
+        cfg.profiles.return_value = (cfg,)
         cfg.fingerprint.return_value = profile
         provider, desk = Mock(), Mock(path="/assigned", uuid="test", vmid=123)
         provider.api.request.return_value = {"status": "running"}

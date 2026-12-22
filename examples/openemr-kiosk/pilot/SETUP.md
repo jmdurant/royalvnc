@@ -508,8 +508,9 @@ Before maintenance and after a cutover or rollback, run the [read-only check](co
 python3 -B pilot/controller_check.py
 ```
 
-- Exit 0 confirms the served controller pin, the four read-only Docker mounts and the three running peer paths. Read the expiry warning even when all copies agree.
-- Exit 3 means the manager and controller checks passed with the assigned VM asleep. To complete the inventory during a maintenance window, run `python3 -B pilot/workspace.py start`, repeat the check and run `python3 -B pilot/renew-peers check`. If the guest began asleep, return it to idle shutdown or use `python3 -B pilot/workspace.py stop` after confirming no active session.
+- Exit 0 confirms the served controller pin, the four read-only Docker mounts and both manager peer paths plus one peer path per assigned guest. Read the expiry warning even when all copies agree.
+- Exit 3 means at least one guest was asleep. The report counts verified guests and sleeping guests separately. A mixed roster shows `partial`. Every awake guest must match its assigned profile, VM UUID, asset and peer pin. A mismatch fails the check even if another guest is asleep.
+- On the retained single desktop, use `python3 -B pilot/workspace.py start` during a maintenance window, repeat the check and run `python3 -B pilot/renew-peers check`. If the guest began asleep, return it to idle shutdown or use `python3 -B pilot/workspace.py stop` after confirming no active session. For a larger roster use the individual assignment controls. This inventory does not extend the single-desktop rotation command to additional guests.
 - Exit 1 means verification failed. Reconcile the profile, services, Docker mounts, guest agent and certificate chain before proceeding. Never copy a private key to troubleshoot a public pin.
 
 The NetBird controller uses a self-signed localhost server certificate. A new certificate changes the exact pin. Include all of the following in a maintenance and recovery plan.
