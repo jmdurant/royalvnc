@@ -395,7 +395,8 @@ def check_backup(raw):
             require(
                 item.isfile()
                 and item.name not in names
-                and item.size > 0
+                and 0 < item.size <= len(raw)
+                and not item.issparse()
                 and re.fullmatch(
                     r"\./(?:(?:access_logs|events|idp|store|geonames_[0-9]+)\.db|GeoLite2-City_[0-9]+\.mmdb)",
                     item.name,
@@ -410,6 +411,97 @@ def check_backup(raw):
             for entry in tar
             if entry.isfile()
         }
+
+
+def check_databases(raw):
+    """Check real database pages before accepting a cold transfer."""
+    import sqlite3
+    import tempfile
+    from contextlib import closing
+
+    hashes = check_backup(raw)
+    try:
+        with (
+            tempfile.TemporaryDirectory(dir=BASE) as scratch,
+            tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive,
+        ):
+            for name in hashes:
+                if not name.endswith(".db"):
+                    continue
+                path = Path(scratch) / name
+                with path.open("xb") as out:
+                    out.write(archive.extractfile("./" + name).read())
+                uri = path.as_uri() + "?mode=ro&immutable=1"
+                with closing(sqlite3.connect(uri, uri=True)) as db:
+                    db.execute("PRAGMA query_only=ON")
+                    db.execute("PRAGMA trusted_schema=OFF")
+                    db.execute("PRAGMA temp_store=MEMORY")
+                    require(
+                        db.execute("PRAGMA integrity_check(1)").fetchone() == ("ok",)
+                    )
+                    require(
+                        db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1"
+                        ).fetchone()
+                        == (1,)
+                    )
+                path.unlink()
+    except sqlite3.Error:
+        raise ValueError("Cannot verify archived database") from None
+    return hashes
+
+
+def check_baseline(site, target):
+    """Verify the original transfer artifacts without stopping or restoring services."""
+    app = workspace.Workspace(site)
+    require(app.local == target)
+    dest = app.controller_ssh()
+    for name in ("credentials.tar", "code.tar", "database.tar"):
+        path = BASE / name
+        meta = path.lstat()
+        require(
+            stat.S_ISREG(meta.st_mode)
+            and meta.st_uid == os.getuid()
+            and not meta.st_mode & 0o077
+            and meta.st_nlink == 1
+            and 0 < meta.st_size < (256 if name == "database.tar" else 4) * 1024**2
+        )
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        remote(
+            dest,
+            f"""echo step=baseline >&2
+cd "$HOME"
+test -O .dod-move && test ! -L .dod-move && test "$(stat -c %a .dod-move)" = 700
+cd .dod-move
+test -O {name} && test -f {name} && test ! -L {name}
+test "$(stat -c %h:%a {name})" = 1:600
+sha256sum --check --status -""",
+            data=f"{digest}  {name}\n".encode(),
+        )
+        if name == "database.tar":
+            files = check_databases(raw)
+        elif name == "credentials.tar":
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+                validate(archive, site)
+        else:
+            # Check the expected transfer layout, independent of later source edits.
+            with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+                expected = {
+                    *(CONTROL + "/" + x for x in (*CODE, "deployment.py")),
+                    *(EDGE + "/" + x for x in SITE),
+                }
+                for entry in archive:
+                    require(
+                        entry.isfile()
+                        and entry.name in expected
+                        and 0 < entry.size <= len(raw)
+                    )
+                    expected.remove(entry.name)
+                require(not expected)
+    count = sum(name.endswith(".db") for name in files)
+    print(f"PASS three matching transfer archives and {count} SQLite integrity checks.")
+    print("Pre-login baseline only. Current assignments and revocations may differ.")
 
 
 def copy_image():
@@ -470,7 +562,7 @@ SUMS
 def volume(source, dest, site):
     require(status(source, site) == [["exited", "no"]] * 6)
     raw = export_database(source, DATA)
-    hashes = check_backup(raw)
+    hashes = check_databases(raw)
     transfer(raw, "database.tar", dest)
     restore_database(dest, DATA, hashes)
     require(status(source, site) == [["exited", "no"]] * 6)
@@ -1047,6 +1139,7 @@ def main():
             "google",
             "recovery",
             "restart-check",
+            "baseline-check",
             "restore-hosts",
         ),
     )
@@ -1071,6 +1164,9 @@ def main():
 
 
 def run(action, site, target):
+    if action == "baseline-check":
+        check_baseline(site, target)
+        return
     if action == "restore-hosts":
         require(not os.path.lexists(BINDING))
         hosts(site, False)
@@ -1110,6 +1206,7 @@ if __name__ == "__main__":
         ValueError,
         KeyError,
         TypeError,
+        tarfile.TarError,
     ) as exc:
         print(
             "Controller move stopped ("

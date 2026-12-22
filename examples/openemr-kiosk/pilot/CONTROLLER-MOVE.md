@@ -28,6 +28,12 @@ For an employee test, open the saved bookmark and select the assigned Workspace 
 
 Keep the original six containers stopped with restart disabled. Preserve the original volume, the archives, the private binding, the host key and the active controller's current data. The old copy is a recovery reference. It becomes stale as soon as state changes on the Mac. See [interrupted transfer](#interrupted-transfer) before considering any rollback.
 
+### Verify the original transfer files
+
+Run `python3 -B -m pilot.controller_move baseline-check` on the Mac with the dedicated Linux VM running. It compares the code, configuration and cold database archives with the copies in the VM over pinned SSH. It checks the deployment and proxy identity, code layout and SQLite integrity in a temporary private directory. It never opens the active database or changes service state.
+
+The two copies share a physical Mac. They establish the pre-login baseline and cannot protect against loss of that machine. A passing check cannot establish current approvals or revocations. Keep the latest controller data with its matching private configuration before changing trust or planning recovery. Never use the transfer files alone to roll back an active site.
+
 ### Check automatic controller recovery
 
 Reserve an idle maintenance window. Ask testers to stay out of the bookmark until the drill finishes. With the same shell and client path, first run the preflight. It requires a current, healthy supervisor report for this deployment, a running login agent, the correct pinned local controller, six services set to resume, the Linux recovery unit, an idle clinic, a stopped desktop and no pending sign-in.
@@ -110,7 +116,7 @@ python3 -B -m pilot.controller_move move
 
 The move runs preflight again under a single operator lock. The Mac displays an administrator prompt to map **only** the four configured browser names to Mac loopback. Check the names using `python3 -B pilot/deployment.py plan`. Approve locally while the prompt is open. If it times out, follow the interrupted transfer checks below. The original hosts file is preserved under the private directory. The tool refuses changed or conflicting entries. No public DNS, Google project, browser, certificate authority or MFA settings change.
 
-After confirmation, the tool rechecks the file hashes and confirms that the clinic and desktop are idle with no pending sign-in. It stops the six named pilot containers on the original machine and disables their automatic restart. The old data volume stays intact. It transfers a cold archive into an empty destination volume, validates each file by SHA-256 and checks the source is still stopped before starting management. The proxy uses its existing registration. A new read-only route reader checks the transferred database. The migration uses the agent updater to close the clinic cleanly and reconnect through the pinned VM. The supervisor must report fresh, healthy results for the same site. The browser port reaches only the VM's browser listener. The private clinic endpoint stays on its own connection. Leave the six old pilot services stopped. Other workloads on the old host are independent.
+After confirmation, the tool rechecks the file hashes and confirms that the clinic and desktop are idle with no pending sign-in. It stops the six named pilot containers on the original machine and disables their automatic restart. The old data volume stays intact. It checks all SQLite databases in the cold archive before transfer to an empty destination volume, validates each restored file by SHA-256 and checks the source is still stopped before starting management. The proxy uses its existing registration. A new read-only route reader checks the transferred database. The migration uses the agent updater to close the clinic cleanly and reconnect through the pinned VM. The supervisor must report fresh, healthy results for the same site. The browser port reaches only the VM's browser listener. The private clinic endpoint stays on its own connection. Leave the six old pilot services stopped. Other workloads on the old host are independent.
 
 ## Verify after the agents reconnect
 

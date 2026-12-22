@@ -414,3 +414,80 @@ class ControllerMoveTests(unittest.TestCase):
         self.stop.assert_called_once()
         self.app.ensure_controller.assert_not_called()
         self.verify.assert_called_once()
+
+    def database_fixture(self, *, broken=False):
+        import sqlite3
+        from contextlib import closing
+
+        path = self.base / "source.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            for role in ("store", "idp", "events", "access_logs"):
+                if broken and role == "events":
+                    # The transfer magic bytes still match, but the pages are truncated.
+                    path.write_bytes(path.read_bytes()[:256])
+                archive.add(path, "./" + role + ".db")
+        path.unlink()
+        return data.getvalue()
+
+    def test_archived_pages_must_be_readable_before_restoring(self):
+        with patch.object(move, "BASE", self.base):
+            valid = self.database_fixture()
+            self.assertEqual(len(move.check_databases(valid)), 4)
+            self.assertFalse(list(self.base.iterdir()))
+            bad = self.database_fixture(broken=True)
+            self.assertEqual(len(move.check_backup(bad)), 4)
+            with (
+                patch.object(move, "status", return_value=[["exited", "no"]] * 6),
+                patch.object(move, "export_database", return_value=bad),
+                patch.object(move, "transfer") as transfer,
+                patch.object(move, "restore_database") as restore,
+                self.assertRaises(ValueError),
+            ):
+                move.volume(None, None, self.site)
+            transfer.assert_not_called()
+            restore.assert_not_called()
+            self.assertFalse(list(self.base.iterdir()))
+
+    def test_baseline_never_restarts_a_vm_or_opens_the_live_volume(self):
+        import hashlib
+
+        files = {
+            "credentials.tar": move.code_tar(),
+            "code.tar": move.code_tar(),
+            "database.tar": self.database_fixture(),
+        }
+        for name, raw in files.items():
+            path = self.base / name
+            path.write_bytes(raw)
+            path.chmod(0o600)
+        with (
+            patch.object(move, "BASE", self.base),
+            patch.object(workspace, "Workspace") as app,
+            patch.object(move, "remote") as ssh,
+            patch.object(move, "validate") as validate,
+        ):
+            app.return_value.local = self.target
+            move.run("baseline-check", self.site, self.target)
+            validate.assert_called_once()
+            app.return_value.ensure_controller.assert_not_called()
+            self.assertEqual(ssh.call_count, 3)
+            for call, (name, raw) in zip(ssh.call_args_list, files.items()):
+                self.assertNotIn("docker", call.args[1])
+                self.assertIn("sha256sum --check --status", call.args[1])
+                self.assertEqual(
+                    call.kwargs["data"],
+                    f"{hashlib.sha256(raw).hexdigest()}  {name}\n".encode(),
+                )
+            ssh.reset_mock()
+            (self.base / "credentials.tar").chmod(0o644)
+            with self.assertRaises(ValueError):
+                move.run("baseline-check", self.site, self.target)
+            ssh.assert_not_called()
+            (self.base / "credentials.tar").chmod(0o600)
+            app.return_value.local = None
+            with self.assertRaises(ValueError):
+                move.run("baseline-check", self.site, self.target)
+            ssh.assert_not_called()
