@@ -85,15 +85,21 @@ function render() {
     const values = Object.values(data.groups).flatMap(group => Object.values(group));
     const passing = values.filter(Boolean).length;
     const pending = data.employees?.roster_pending === true;
-    const ok = current && !pending && passing === values.length && data.vm !== 'unknown';
-    id('title').textContent = !current ? 'Status out of date' : pending ? 'Sign-ins paused' : !ok ? 'Check the workspace' :
+    const known = current && data.employees && fresh(data.employees.checked,180);
+    const holds = known && data.employees.maintenance;
+    const paused = holds > 0 && holds === data.employees.assigned;
+    const ok = current && !pending && !paused && passing === values.length && data.vm !== 'unknown';
+    id('title').textContent = !current ? 'Status out of date' : pending || paused ? 'Sign-ins paused' : !ok ? 'Check the workspace' :
         data.vm === 'stopped' ? 'Desktop asleep' : 'Desktop running';
     id('state').className = 'tag ' + (ok ? 'good' : 'bad');
-    id('state').textContent = !current ? 'Refresh required' : pending ? 'Roster review' : passing + ' of ' + values.length + ' checks passed';
+    id('state').textContent = !current ? 'Refresh required' : pending ? 'Roster review' : paused ? 'Maintenance' : passing + ' of ' + values.length + ' checks passed';
     id('detail').textContent = !current ? 'Refresh this page. If the time stays the same, check the Mac supervisor.' :
         pending ? 'Verify the loaded assignments and routes before reopening the workspace.' :
+        paused ? 'All assigned desktops are under maintenance. Wait for the operator to reopen access.' :
         !ok ? 'Resolve the failed checks below before a sign-in test.' :
-        data.vm === 'stopped' ? 'The assigned desktop can start on demand.' :
+        holds > 0 ? 'Some desktops are under maintenance. Check the assignment counts below.' :
+        !known || holds === undefined ? 'Check desktop availability before signing in.' :
+        data.vm === 'stopped' ? 'The desktop is powered off. Sign-in still requires current approval.' :
         'Workspace services passed their latest checks.';
     id('when').textContent = 'Service checks · ' + date(data.checked);
     id('checks').replaceChildren();
@@ -114,6 +120,7 @@ function render() {
     if (current && roster && fresh(roster.checked,180)) {
         row(users,'Desktop assignments',roster.assigned);
         row(users,'Directory approved',roster.approved);
+        if (holds !== undefined) row(users,'Under maintenance',holds,holds ? 'warn' : '');
         row(users,'Locally suspended',roster.suspended,roster.suspended ? 'warn' : '');
         row(users,'Approval unavailable',roster.unavailable,roster.unavailable ? 'bad' : '');
         item(users,'p','Last assignment check · ' + date(roster.checked),'note');

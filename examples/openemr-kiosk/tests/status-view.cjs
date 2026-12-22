@@ -35,6 +35,14 @@ async function check() {
         assert.equal(await text('#state'), 'Roster review');
         assert.match(await text('#detail'), /assignments and routes/);
         await page.evaluate(() => { delete data.employees.roster_pending; render(); });
+        await page.evaluate(() => {
+            data.employees.maintenance = data.employees.assigned;
+            render();
+        });
+        assert.equal(await text('#title'), 'Sign-ins paused');
+        assert.equal(await text('#state'), 'Maintenance');
+        assert.match(await text('#detail'), /All assigned desktops/);
+        await page.evaluate(() => { data.employees.maintenance = 0; render(); });
         assert.match(await text('#cert'), /Controller/);
         if (await page.evaluate(() => data.local_controller)) {
             assert.match(await text('#startup'), /ControllerOn this Mac/);
@@ -110,10 +118,12 @@ async function check() {
         }
         await page.evaluate(() => {
             data.employees = {checked:now(), assigned:3,approved:1,suspended:1,unavailable:1,
-                running:2,selected:2,eligible:1,warm:1};
+                running:2,selected:2,eligible:1,warm:1,maintenance:1};
             render();
         });
         assert.match(await text('#employees'), /Locally suspended1/);
+        assert.match(await text('#employees'), /Under maintenance1/);
+        assert.match(await text('#detail'), /Some desktops/);
         assert.match(await text('#employees .bad'), /^1$/);
         assert.match(await text('#warm .warn'), /^1$/);
         assert.match(await text('#warm'), /capacity unavailable/);
@@ -132,6 +142,8 @@ async function check() {
             render();
         });
         assert.match(await text('#employees'), /Awaiting/);
+        assert.doesNotMatch(await text('#employees'), /Under maintenance/);
+        assert.doesNotMatch(await text('#detail'), /Some desktops|can start on demand/);
         assert.doesNotMatch(await text('#warm'), /Eligible now/);
         assert.doesNotMatch(await text('#warm'), /Can start now|2120/);
         // Modify only this in-memory page to check fallback displays.

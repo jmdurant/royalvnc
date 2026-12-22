@@ -304,6 +304,12 @@ The socket-only MariaDB child sets `UMASK=0600` and `UMASK_DIR=0700` so an unexp
 
 The `clinic_service` check follows the private TLS connection through Caddy to the Mac service and compares deployment fingerprints. The employee route admits only the module's authorization, callback, confirmation and stock consent paths. The token, synthetic read and service probes require a connection from and to the controller's loopback address. The broker must enable `DOD_CLINIC_RECEIPTS=1` under its private systemd runtime directory. It writes a one-use hash of each sign-in request. The clinic checks the exact request against the broker over SSH and rechecks the live Directory decision for this assignment. During migration, a loopback assignment or missing clinical binding still denies sign-in. Only a full browser exercise proves the account, PKCE, consent, desktop and application work together.
 
+### Refresh the Mac dashboard and agents
+
+From the kiosk checkout run `python3 -B pilot/install-employees --check` and `python3 -B pilot/update-agents` first. Review changes. With the assigned guests asleep, no current sign-ins and the prewarm timer paused, install matching manager tools using `python3 -B pilot/install-employees`. Verify the manager report and allow any unrelated maintenance or roster change to finish. Run `python3 -B pilot/update-agents --apply` only after the holds are gone. Keep the printed backups private.
+
+The updater checks for active holds using the pinned manager session, including on an older installation without an aggregate hold count. A single-desktop clinic checks its assigned identity at startup. A hold prevents that check, including when rolling back a code change. Never overlap these operations or remove an unrelated hold. If an earlier updater already restarted the clinic during maintenance, first verify the original operation has finished and release only its own hold through that operation. Allow launchd to retry. Confirm which files are installed, check both agents, the 19 service checks, the five signed-out routes and the [operator dashboard](README.md#operator-dashboard). Confirm the assignment is eligible again before testing the bookmark.
+
 ### Update the launcher
 
 With the private [peer timer](#renew-private-peer-certificates) installed, start the retained VM and allow 310 seconds after the last sign-in or broker restart. Confirm no employee is connected. From the kiosk checkout run the following.

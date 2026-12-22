@@ -494,6 +494,14 @@ class RosterTests(unittest.TestCase):
             },
         )
         pve.ready.assert_called_once_with(desks[self.employee[1]["email"]], False)
+        with patch.object(employees, "CONFIG", self.root):
+            holds = self.root / "maintenance"
+            holds.mkdir()
+            for other in ("roster.pending", "0" * 64):
+                (holds / other).touch()
+            self.assertEqual(employees.active_holds(desks), 0)
+            (holds / asset(next(iter(desks.values())))).symlink_to("missing")
+            self.assertEqual(employees.active_holds(desks), 1)
         self.assertTrue(
             all(call.args[0] == "GET" for call in pve.api.request.call_args_list)
         )

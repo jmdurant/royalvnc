@@ -111,6 +111,12 @@ def inventory(desks, access, clinic, profile, entry, proxy, rows, pve):
     return totals
 
 
+def active_holds(desks):
+    # A retired asset may intentionally remain blocked after replacement.
+    active = {asset(d) for d in desks.values()}
+    return sum(p.name in active for p in (CONFIG / "maintenance").iterdir())
+
+
 def audit(fingerprint):
     cfg = deployment.load(deployment.MANAGER, owner=0)
     entry, proxy = settings()
@@ -142,6 +148,7 @@ def audit(fingerprint):
         else []
     )
     result = inventory(desks, access, clinic, profile, entry, proxy, rows, provider())
+    result["maintenance"] = active_holds(desks)
     if changing(CONFIG / "maintenance"):
         result["roster_pending"] = True
     require(

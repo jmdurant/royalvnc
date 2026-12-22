@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 maintenance visibility and Mac restart guard
+
+During an isolated template build the health checks were green but the assigned desktop was held. The previous dashboard still described it as available on demand. The manager now counts only holds on current assignments and exports no ticket or identity. The [operator dashboard](pilot/README.md#operator-dashboard) shows **Sign-ins paused** for a full hold, distinguishes partial maintenance and omits stale counts.
+
+The first dashboard refresh restarted the clinic during the hold. The manager refused the single-desktop startup identity lookup. The updater restored the prior code and launchd brought the clinic back after the build window closed. The new [agent preflight](pilot/SETUP.md#refresh-the-mac-dashboard-and-agents) refused the same live hold and succeeded once it was gone. The identity check was unchanged. The manager installer reported one held assignment during its own update and zero afterward. The sole approved assignment was eligible again. The subsequent Mac refresh verified both agents and trusted routes. The installed status page passed isolated Chrome checks at five widths including full and partial maintenance, stale counts and no external requests. The suite passed 616 tests.
+
 ## December 22 interrupted assignment recovery
 
 [The optional replacement controller](maintenance/README.md#recover-an-interrupted-assignment-switch) now keeps the saved original in the scan inventory during an interrupted broker reload. Local tests exercised the real assignment files, holds, scan receipts and job transitions with simulated SSH and broker restart responses. An interrupted switch restored only the original, preserved an unrelated assignment and left the candidate blocked. A second timeout required an explicit retry. A changed original, missing report coverage, mismatched approval, changed backup, busy desktop, another administrator's hold or a concurrent roster change prevented release. An application owner change was rejected even with the same application name. The local suite passed 611 tests.

@@ -127,6 +127,41 @@ def validate(app):
     )
 
 
+def check_maintenance(app):
+    # Older manager reports don't include the per-desktop hold count. Query
+    # active assignments directly before interrupting a working clinic.
+    import shlex
+
+    code = """from pilot import deployment, manager
+from broker.assignment import changing, directory
+from maintenance.identity import asset
+import sys
+cfg = deployment.load(deployment.MANAGER, owner=0)
+if cfg.fingerprint() != sys.argv[1]:
+    sys.exit(1)
+desks = directory(manager.CONFIG / "assignments", cfg.assigned("workspace"))
+cfg.require_assignments(desks)
+holds = manager.CONFIG / "maintenance"
+keys = {asset(d) for d in desks.values()}
+if changing(holds) or any(item.name in keys for item in holds.iterdir()):
+    sys.exit(1)
+print("clear")
+"""
+    cmd = "cd /opt/dod-workspace && " + shlex.join(
+        ["sudo", "-n", "/usr/bin/python3", "-B", "-c", code, app.cfg.fingerprint()]
+    )
+    result = subprocess.run(
+        [*app.manager_ssh(), app.cfg.node, cmd],
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    if result.returncode or result.stdout != b"clear\n":
+        raise SystemExit(
+            "Verify the manager and finish desktop maintenance before updating the agents."
+        )
+
+
 def idle(app):
     """Do not interrupt an employee who began launching since the previous check."""
     clinic.require(deployment.load() == app.cfg and app.employees()["running"] == 0)
@@ -204,6 +239,7 @@ def main():
     print("Changed files", ", ".join(changed) or "none", flush=True)
     if not args.apply or not changed:
         return
+    check_maintenance(app)
     backup = Path(tempfile.mkdtemp(prefix="before-agents-", dir=ROOT))
     write(backup, old)
     clinic.require(

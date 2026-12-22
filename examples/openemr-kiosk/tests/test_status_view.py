@@ -66,7 +66,14 @@ class StatusViewTests(unittest.TestCase):
         self.assertEqual(status_view.payload(self.report)["employees"], row)
         self.report["employees"]["roster_pending"] = True
         self.assertTrue(status_view.payload(self.report)["employees"]["roster_pending"])
+        self.report["employees"]["maintenance"] = 1
+        self.assertEqual(
+            status_view.payload(self.report)["employees"]["maintenance"], 1
+        )
         for update in (
+            {"maintenance": True},
+            {"maintenance": 4},
+            {"maintenance": -1},
             {"roster_pending": "private"},
             {"warm": True},
             {"warm": 2},

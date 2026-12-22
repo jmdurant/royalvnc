@@ -43,6 +43,29 @@ class LoginAgentTests(unittest.TestCase):
             script = Path(__file__).resolve().parents[1] / "pilot" / "update-agents"
             return runpy.run_path(str(script))["main"].__globals__
 
+    def test_refresh_stops_before_agent_changes_on_maintenance_or_unknown_state(self):
+        agent = self.updater()
+        app = Mock()
+        app.cfg.fingerprint.return_value = "a" * 64
+        app.cfg.node = "manager"
+        app.manager_ssh.return_value = ["ssh"]
+        for rc, response in [(0, b""), (1, b"clear\n"), (0, b"busy\n")]:
+            with (
+                patch.object(
+                    subprocess,
+                    "run",
+                    return_value=SimpleNamespace(returncode=rc, stdout=response),
+                ),
+                self.assertRaisesRegex(SystemExit, "finish desktop maintenance"),
+            ):
+                agent["check_maintenance"](app)
+        with patch.object(
+            subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0, stdout=b"clear\n"),
+        ):
+            agent["check_maintenance"](app)
+
     def test_agent_upgrade_restores_code_on_failed_verification(self):
         agent = self.updater()
         root = self.base.resolve()
@@ -63,6 +86,7 @@ class LoginAgentTests(unittest.TestCase):
                 ROOT=root,
                 HERE=incoming,
                 validate=verify,
+                check_maintenance=Mock(),
                 idle=Mock(),
                 stop_clinic=Mock(),
                 start=lambda: versions.append(agent["bundle"](root)),
