@@ -57,10 +57,14 @@ class PackageCheckTests(unittest.TestCase):
             "asset": asset(self.desk),
             "release": "unlabelled",
             "architecture": "arm64",
-            "kernel": "linux",
+            "kernel": "6.12.10+deb13-cloud-arm64",
             "kernel_source": "6.12",
             "reboot": False,
-            "packages": {"chromium": "159"},
+            "packages": {
+                "chromium": "159",
+                "linux-image-6.12.10+deb13-cloud-arm64": "6.12.10-1",
+                "linux-image-cloud-arm64": "6.12.10-1",
+            },
             "sources": [["chromium", "159"], ["linux", "6.12"]],
         }
         self.envelope = {
@@ -322,6 +326,20 @@ class PackageCheckTests(unittest.TestCase):
             },
         )
 
+    def test_advisory_status_identifies_a_fallback_even_with_no_alerts_or_pending_reboot(
+        self,
+    ):
+        self.snapshot["packages"]["linux-image-cloud-arm64"] = "6.12.11-1"
+        self.save()
+        receipt = self.directory / "refresh.json"
+        fleet.save(receipt, fleet.load(receipt) | {"alerts": 0})
+        view = audit.status(self.profile)
+        self.assertTrue(view["live"])
+        self.assertFalse(view["reboot_pending"])
+        self.assertEqual(view["kernels_tracked"], 1)
+        self.assertEqual(view["kernel_selections_matched"], 0)
+        self.assertTrue(view["review"])
+
     def test_cached_inventory_distinct_from_scan_and_timer_failure(self):
         self.save(inventory_age=28 * 3600)
         view = audit.status(self.profile)
@@ -405,12 +423,21 @@ class PackageCheckTests(unittest.TestCase):
             self.assertEqual(current["kev_matches"], 0)
             payload = {**view, "checked": int(time.time()), "private": app.email}
             safe = status_view.advisories(payload)
+            self.assertEqual(safe["kernel_selections_matched"], 2)
+            previous = payload.copy()
+            del previous["kernel_selections_matched"]
+            self.assertIsNone(
+                status_view.advisories(previous)["kernel_selections_matched"]
+            )
+
             for private in (app.email, member.desktop, asset(app), app.uuid):
                 self.assertNotIn(private, json.dumps(safe))
             for change in (
                 {"desktops": 0},
                 {"desktops": True},
                 {"live_inventories": 3},
+                {"kernel_selections_matched": True},
+                {"kernel_selections_matched": 3},
                 {"live": True},
             ):
                 with self.assertRaises(ValueError):

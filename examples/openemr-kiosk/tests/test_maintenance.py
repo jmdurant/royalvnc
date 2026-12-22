@@ -102,6 +102,12 @@ class LifecycleTests(unittest.TestCase):
             "asset": asset(self.new),
             "release": "test2",
             "reboot": False,
+            "architecture": "arm64",
+            "kernel": "6.12.10+deb13-cloud-arm64",
+            "packages": {
+                "linux-image-6.12.10+deb13-cloud-arm64": "6.12.10-1",
+                "linux-image-cloud-arm64": "6.12.10-1",
+            },
             "kernel_source": "6.12",
             "sources": [["linux", "6.12"], ["chromium", "156"]],
         }
@@ -297,6 +303,57 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(fleet.needs_review(clean))
         for source in ("chromium", "linux"):
             self.assertTrue(fleet.needs_review(clean | {"unmatched_sources": [source]}))
+
+    def test_kernel_selection_accounts_for_architecture_and_flavour(self):
+        for arch in ("arm64", "amd64"):
+            for flavour in (arch, "cloud-" + arch):
+                abi = "6.12.10+deb13-" + flavour
+                packages = {
+                    "linux-image-" + abi: "6.12.10-1",
+                    "linux-image-" + flavour: "6.12.10-1",
+                }
+                snapshot = {"architecture": arch, "kernel": abi, "packages": packages}
+                with self.subTest(abi=abi):
+                    self.assertTrue(fleet.boot_matches_packages(snapshot))
+                    for change in (
+                        {"architecture": "unknown"},
+                        {"kernel": None},
+                        {"kernel": "6.12-unknown-" + arch},
+                        {"packages": {}},
+                        {"packages": {"linux-image-" + abi: "6.12.10-1"}},
+                        {"packages": {"linux-image-" + flavour: "6.12.10-1"}},
+                        {"packages": packages | {"linux-image-" + abi: "6.12.9-1"}},
+                    ):
+                        self.assertFalse(fleet.boot_matches_packages(snapshot | change))
+
+    def test_unflagged_fallback_denied_even_with_live_scan_and_review(self):
+        packages = self.snapshot["packages"] | {
+            "linux-image-6.12.9+deb13-cloud-arm64": "6.12.9-1"
+        }
+        old = self.snapshot | {
+            "kernel": "6.12.9+deb13-cloud-arm64",
+            "kernel_source": "6.12.9-1",
+            "packages": packages,
+            "sources": self.snapshot["sources"] + [["linux", "6.12.9-1"]],
+        }
+        report = self.report | {"snapshot": old, "fixable": 0}
+        self.assertTrue(fleet.covers_kernel_and_browser(report))
+        self.assertFalse(old["reboot"])
+        self.assertTrue(fleet.needs_review(report))
+        self.assertFalse(
+            fleet.needs_review(
+                report | {"snapshot": self.snapshot | {"packages": packages}}
+            )
+        )
+        expected = fleet.fingerprint(report)
+        fleet.save(self.path, report | {"fingerprint": expected})
+        fleet.save(
+            self.root / "refresh.json",
+            self.receipt | {"scanned": {asset(self.new): expected}},
+        )
+        with self.assertRaisesRegex(fleet.Refusal, "Booted kernel"):
+            fleet.eligible(self.new, "test2", expected)
+        self.remote.assert_not_called()
 
     def test_review_cannot_override_incomplete_coverage_or_kev(self):
         for delta in (

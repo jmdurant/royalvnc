@@ -39,6 +39,23 @@ async function check() {
         assert.match(await text('#audit'), /Upstream notices/);
         assert.match(await text('#audit'), /Desktops checked[1-8]/);
         await page.evaluate(() => {
+            Object.assign(data.advisories, {desktops:2,live_inventories:2,live:true,kernels_tracked:2,
+                scheduled:true,overdue:false,inventory_overdue:false,release_labelled:true,
+                packages_checked:now(),upstream_checked:now(),inventory_collected:now(),
+                kev_matches:0,fixable_matches:0,running_kernel_fixable:0,running_kernel_kev:0,
+                review:false,kernel_selections_matched:2});
+            render();
+        });
+        assert.match(await text('#audit'), /Booted expected kernel2 of 2/);
+        assert.match(await text('#audit'), /Checks current/);
+        await page.evaluate(() => { delete data.advisories.kernel_selections_matched; render(); });
+        assert.match(await text('#audit'), /Booted expected kernelCheck unavailable/);
+        assert.match(await text('#audit'), /Review required/);
+        await page.evaluate(() => { data.advisories.kernel_selections_matched = 1; render(); });
+        assert.match(await text('#audit'), /Booted expected kernel1 of 2/);
+        assert.match(await text('#audit'), /Check the booted version/);
+        assert.match(await text('#audit'), /Review required/);
+        await page.evaluate(() => {
             Object.assign(data.advisories, {desktops:2,live_inventories:1,live:false,kernels_tracked:1});
             render();
         });

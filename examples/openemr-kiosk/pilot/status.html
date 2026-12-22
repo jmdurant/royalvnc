@@ -197,7 +197,9 @@ function render() {
     const issue = !a.scheduled || a.overdue || !fresh(a.packages_checked,26*3600) || !fresh(a.upstream_checked,7*3600);
     const oldInventory = a.inventory_overdue || !fresh(a.inventory_collected,26*3600);
     const kernelsComplete = a.kernels_tracked === a.desktops;
-    const review = a.review || oldInventory || !a.live || !a.release_labelled || !kernelsComplete;
+    const matched = a.kernel_selections_matched;
+    const bootVerified = matched === a.desktops;
+    const review = a.review || oldInventory || !a.live || !a.release_labelled || !kernelsComplete || !bootVerified;
     item(audit,'span',issue?'Check schedule and feeds':review?'Review required':'Checks current',
         'tag '+(issue?'bad':review?'warn':'good'));
     row(audit,'Desktops checked',a.desktops);
@@ -211,6 +213,11 @@ function render() {
         row(audit,'Booted kernel catalog matches',a.running_kernel_kev.toLocaleString(),a.running_kernel_kev?'warn':'');
     } else {
         row(audit,'Booted kernels identified',a.kernels_tracked+' of '+a.desktops,'warn');
+    }
+    row(audit,'Booted expected kernel',matched == null ? 'Check unavailable' : matched+' of '+a.desktops,
+        bootVerified?'':'warn');
+    if (matched != null && !bootVerified) {
+        item(audit,'p','Check the booted version against the installed kernel packages before replacing a desktop.','note');
     }
     row(audit,'Upstream check',date(a.upstream_checked));
     row(audit,'Upstream notices',a.upstream_changed+' changed · '+a.upstream_tracked+' tracked');

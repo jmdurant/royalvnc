@@ -105,10 +105,14 @@ def certificates(data):
 
 
 def advisories(data):
+    if not isinstance(data, dict):
+        raise TypeError("Missing advisory report")
+    matched = data.get("kernel_selections_matched")
     if not (
         1 <= count(data["desktops"]) <= 8
         and count(data["live_inventories"]) <= data["desktops"]
         and count(data["kernels_tracked"]) <= data["desktops"]
+        and (matched is None or count(matched) <= data["desktops"])
         and count(data["running_kernel_kev"]) <= count(data["kev_matches"])
         and count(data["running_kernel_fixable"]) <= count(data["fixable_matches"])
         and (data["live_inventories"] == data["desktops"]) == flag(data["live"])
@@ -144,6 +148,7 @@ def advisories(data):
                 "inventory_overdue",
             )
         },
+        "kernel_selections_matched": matched,
         "scheduled": all(flag(data["timers"][key]) for key in ("watch", "refresh")),
     }
 

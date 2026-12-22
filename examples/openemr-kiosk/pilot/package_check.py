@@ -186,6 +186,9 @@ def status(profile, label=None):
     return {
         "timers": timers,
         **kernels,
+        "kernel_selections_matched": sum(
+            fleet.boot_matches_packages(r["snapshot"]) for r in reports
+        ),
         "overdue": overdue,
         "desktops": len(reports),
         "live_inventories": live,

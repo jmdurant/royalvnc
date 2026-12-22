@@ -156,6 +156,34 @@ def covers_kernel_and_browser(report):
     )
 
 
+def boot_matches_packages(snapshot):
+    """A fallback boot can have a complete advisory scan and no reboot flag."""
+    arch = snapshot.get("architecture")
+    kernel = snapshot.get("kernel")
+    packages = snapshot.get("packages")
+    if (
+        arch not in ("arm64", "amd64")
+        or not isinstance(kernel, str)
+        or not isinstance(packages, dict)
+    ):
+        return False
+    # Only the Debian cloud and generic flavours used by the image workflow.
+    match = re.fullmatch(
+        r"[0-9][0-9a-zA-Z.+~]*(?:-[0-9][0-9a-zA-Z.+~]*)?-(?P<family>(?:cloud-)?"
+        + arch
+        + ")",
+        kernel,
+    )
+    if not match:
+        return False
+    version = packages.get("linux-image-" + kernel)
+    return bool(
+        isinstance(version, str)
+        and version
+        and version == packages.get("linux-image-" + match["family"])
+    )
+
+
 def needs_review(report):
     snap = report["snapshot"]
     return bool(
@@ -164,6 +192,7 @@ def needs_review(report):
         or snap["reboot"]
         or not report["live"]
         or not covers_kernel_and_browser(report)
+        or not boot_matches_packages(snap)
     )
 
 
@@ -223,6 +252,8 @@ def refresh(collect=None, *, assets=None):
             len(matches["findings"]),
             "reboot",
             snapshot["reboot"],
+            "kernel selection matches",
+            boot_matches_packages(snapshot),
             flush=True,
         )
     save(
@@ -257,6 +288,10 @@ def eligible(desk, release, expected):
     require(
         covers_kernel_and_browser(report),
         "Missing running kernel or browser coverage",
+    )
+    require(
+        boot_matches_packages(snap),
+        "Booted kernel differs from the installed kernel selection",
     )
     require(snap["release"] != "unlabelled", "No commissioned release label")
     require(
@@ -552,6 +587,8 @@ def main():
                     data["known_exploited"],
                     "fixable",
                     data["fixable"],
+                    "kernel selection matches",
+                    boot_matches_packages(data["snapshot"]),
                     "fingerprint",
                     data["fingerprint"],
                 )
