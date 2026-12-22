@@ -1,5 +1,30 @@
 # OpenEMR workspace test record
 
+## December 22 uninterrupted Debian build
+
+Repeated the [independent template procedure](proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) from unassigned source 110 with a fresh runner, candidate 121 and disconnected helper 122. The preview verified the signed indexes, 39 approved packages, prior three-boot report, plan, provider, read-only ISO and source at the same pins as the [earlier attempt](#december-22-independent-debian-template). The signature checker warned about additional keys while accepting the required Debian keys. The manager had 25,994 MiB available before copying and kept its 8,192 MiB reserve. The new root disk passed logical comparison.
+
+The read-only check and one normal installation passed. The updated boot menu contained both kernels. No menu recovery command ran. Prepared and started receipts both hashed to `0e769c558ab4ea8fa5d9b49b7e1cf3614f7d915dab33f7e6f231099ae4712a08`. The source retained its original hash. The new unassigned disk SHA-256 was `2d7a179d4f67191ab29bd94aa6948dfcf012fed161a8813a286887263dfd3c6f`, with candidate receipt `93055f019bb71a88832b8c667a1dcebdc024a7da97f52232d18e52e992cbbcb5`.
+
+Networkless clone 123 booted the new version, consumed the previous-kernel selection once and returned automatically. Every boot matched both signed EFI copies, the installed GRUB module and the expected 531 packages. The same Build Customizer archive ran on all boots. Separate Flutter sessions cleared profiles, grants, listeners and runtime files. The first boot copied the web archive. Subsequent boots used the verified cache. Browser times start at navigation, service times include browser startup and all exclude Google authentication and VM startup.
+
+| Boot | Linux source | Flutter frame | Test staff saved | Service to probe | Kiosk |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Updated | 6.12.122-1 | 12.145 s | 13.020 s | 18.591 s | 572 MiB |
+| Fallback once | 6.12.111-1 | 2.944 s | 3.207 s | 5.899 s | 572 MiB |
+| Automatic return | 6.12.122-1 | 3.087 s | 3.420 s | 7.231 s | 571 MiB |
+
+The [eight-record proof](proxmox/IMAGE-UPDATE.md#trace-advisory-matches-to-the-installed-binaries) had digest `0f6bbfaf0d1804092129ee96c268ae3fe9a117cf7e2bd0e3b217a426a2e1b71c`. The [Mac copy](proxmox/IMAGE-UPDATE.md#retain-a-verified-copy-of-the-test-records) passed a separate readback of 16 private files with manifest digest `888787c93a6fbcc1154fb75a1057609d419469af7de1291b05eb1aeb6033aa0e`. Keep the originals and sealed template for comparison.
+
+### Source review for the new image
+
+The Debian feed from December 22 at 19:55 UTC and CISA catalog 2026.12.22 yielded 6,127 source matches. Of the 3,693 with a listed fix, 3,689 applied to the older Linux source and four to a Rust build input. The new kernel source had 839 matches without a listed fix and zero known-exploited matches. There were 139 source names without tracker coverage. These are inventory counts. The older kernel is still bootable.
+
+- The signed package lists matched 530 installed package versions. Selkies 2.3.1-1 needs separate vendor review. The only binary recording the affected Rust revision was `sqv 1.3.0-3+b2` through `Built-Using`. The signed indexes had no newer version of this binary. Debian associates two findings with the tar library ([33055](https://security-tracker.debian.org/tracker/CVE-2026-33055), [33056](https://security-tracker.debian.org/tracker/CVE-2026-33056)) and two with Cargo ([5222](https://security-tracker.debian.org/tracker/CVE-2026-5222), [5223](https://security-tracker.debian.org/tracker/CVE-2026-5223)). The package list contained neither Cargo nor rustc. Build metadata alone cannot establish whether affected code shipped in sqv. Keep the findings for binary review.
+- One catalog match remained on OpenSSH. The installed packages matched the Debian builds. [Debian's applicability note](https://security-tracker.debian.org/tracker/CVE-2026-123158) excludes its binaries. This guest contains glibc and PAM. No scanner exception was added.
+
+All 26 VMs stopped before releasing the test hold. The retained employee guest then woke on demand with its tunnel ready after 23.9 seconds. Its controller pin, four mounted copies, three peer trust paths, live certificates and empty kiosk state passed. We shut it down cleanly. The Mac stayed up. No employee login, image enrollment, live assignment change or automatic release was part of this run.
+
 ## December 22 maintenance visibility and Mac restart guard
 
 During an isolated template build the health checks were green but the assigned desktop was held. The previous dashboard still described it as available on demand. The manager now counts only holds on current assignments and exports no ticket or identity. The [operator dashboard](pilot/README.md#operator-dashboard) shows **Sign-ins paused** for a full hold, distinguishes partial maintenance and omits stale counts.
@@ -255,7 +280,7 @@ The [first-start procedure](pilot/EMPLOYEES.md#prepare-unassigned-desktops) lets
 
 **New build.** Followed the [independent template procedure](proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) with the same reviewed 39 packages. The signed indexes verified with the Debian release keys, with warnings about additional signatures. The prior seven-file review had digest `8d4e49f94e5be362bc1c9af9b13fb58997005ca4108bef7dfbc1d766fba168be`. The read-only ISO had digest `183a5e203c4eb3634c5f5bd4124ed51c9423be9020488aa174fc5440bbf93418`. The manager reported 12,513 MiB free against an 8,192 MiB reserve and 4,251 MiB build allowance. The independent compressed root disk used 1,251 MiB before updates and about 1,564 MiB after. A logical disk comparison passed before attachment to helper 119.
 
-The first installation stopped after the package and EFI steps. The Debian kernel hook skipped menu regeneration inside the chroot. The new kernel and initramfs existed but the original menu still listed only the previous kernel. The recovery checked the full installed set, the two installed EFI copies, the old menu and the proposed menu. It regenerated the menu on the same disk without replaying APT. Normal installs now regenerate the menu explicitly. The uninterrupted path has local test coverage and still needs a separate complete build.
+The first installation stopped after the package and EFI steps. The Debian kernel hook skipped menu regeneration inside the chroot. The new kernel and initramfs existed but the original menu still listed only the previous kernel. The recovery checked the full installed set, the two installed EFI copies, the old menu and the proposed menu. It regenerated the menu on the same disk without replaying APT. Normal installs now regenerate the menu explicitly. The [later uninterrupted build](#december-22-uninterrupted-debian-build) verified this change on a separate disk.
 
 The original disk SHA-256 remained `a29c688ce1c60e4eed6030b3f2b6c511a2d275844e761bbed2e10861e5e7461a`. Unassigned template 118 had disk digest `600399bffef094ba8a9699243190613e8488e655af59fade98a12053b751cfe5` and candidate receipt `d362409c6b21bfc5033d5b0ae7d8d24caca3175d420a96edad9b1e51f93b5ac7`. The new disk contained two copies of the GRUB program from the separately checked signed archive, SHA-256 `17d0c5c79f3f941eabee2d577171021b5ec37dc44b68e3a0a8dd148e43d1146f`. The lab uses firmware without pre-enrolled keys. This test does not demonstrate Secure Boot enforcement.
 

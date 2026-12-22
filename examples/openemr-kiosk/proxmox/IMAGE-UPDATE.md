@@ -297,7 +297,7 @@ tail -20 "$step.log"
 
 **Interrupted build.** Preserve the directory, disks and helper. Check the journal, guest attachments, package audit, boot files and menu before doing anything else. Never replay APT after `started.json`. The only automated recovery is for a completed package and EFI install with the original one-kernel menu still present. With the original running helper and both receipt pins unchanged, run `run_template_step finish --finish-menu "$PREPARED"`. It verifies the exact post-update inventory, both installed loaders, the old menu and the proposed two-kernel menu before writing only the menu and resuming final checks and sealing. For any other failure keep the disks isolated. An interrupted proof may have a [pending single-use boot](#verify-a-one-boot-fallback-with-the-flutter-provider). Check before powering the clone on again.
 
-The [first run](../TESTING.md#december-22-independent-debian-template) used menu recovery. Rehearse the uninterrupted path before relying on it. Matching EFI bytes do not establish firmware Secure Boot enforcement. A successful offline test still requires advisory review, separate enrollment, route checks, employee sign-in and a full replacement and rollback exercise.
+The [first run](../TESTING.md#december-22-independent-debian-template) used menu recovery. A [fresh independent run](../TESTING.md#december-22-uninterrupted-debian-build) completed installation and three boots without intervention. Matching EFI bytes do not establish firmware Secure Boot enforcement. A successful offline test still requires advisory review, separate enrollment, route checks, employee sign-in and a full replacement and rollback exercise.
 
 ### Trace advisory matches to the installed binaries
 
