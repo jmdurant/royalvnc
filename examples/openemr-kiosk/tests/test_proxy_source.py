@@ -73,6 +73,54 @@ class ProxySourceTests(unittest.TestCase):
         self.db.execute("UPDATE peers SET ip=? WHERE id=1", (json.dumps("100.78.2.5"),))
         self.assertEqual(proxy_source.resolve(self.db, self.settings), "100.78.2.5")
 
+    def test_guest_route_readback_uses_actual_tunnel_ip(self):
+        name = self.settings[4] + "-guests"
+        for address in ("100.72.1.3", "10.10.0.3", "127.0.0.1"):
+            self.db.execute("UPDATE peers SET ip=? WHERE id=3", (json.dumps(address),))
+            with self.assertRaises(ValueError):
+                proxy_source.resolve(self.db, self.settings, with_peers=True)
+        self.db.execute("UPDATE peers SET ip=? WHERE id=3", (json.dumps("100.72.1.5"),))
+        self.assertEqual(
+            proxy_source.resolve(self.db, self.settings, with_peers=True),
+            {"ip": "100.72.1.3", "peers": {name: "100.72.1.5"}},
+        )
+
+    def test_two_desktop_services_must_use_their_own_peer_and_group(self):
+        host, group, peer = (
+            "second.practice.example.invalid",
+            "Staff B",
+            "practice-123-guests",
+        )
+        args = [*self.settings, host, group, peer]
+        self.db.execute("INSERT INTO peers VALUES(4,1,?,NULL,0,0,NULL)", (peer,))
+        self.db.execute("INSERT INTO groups VALUES(3,1,?)", (group,))
+        auth = {"bearer_auth": {"enabled": True, "distribution_groups": [3]}}
+        self.db.execute(
+            "INSERT INTO services VALUES(3,1,?,?,?,1,0,1,'active','http')",
+            (host, json.dumps(auth), self.settings[0]),
+        )
+        self.db.executemany(
+            "INSERT INTO targets VALUES(1,3,?,'peer',?,?,1,'https','inherit',0,0,NULL,'',NULL)",
+            [(2, "/workspace", 8445), (4, "/open", 8444), (4, "/", 8443)],
+        )
+        self.db.commit()
+        self.assertEqual(proxy_source.resolve(self.db, args), "100.72.1.3")
+        for bad in (self.settings, args[:-1], args + args[-3:]):
+            with self.assertRaises(ValueError):
+                proxy_source.resolve(self.db, bad)
+        for change in (
+            "UPDATE targets SET target_id=3 WHERE service_id=3 AND port=8444",
+            "UPDATE targets SET target_id=4 WHERE service_id=2 AND port=8443",
+            "UPDATE targets SET target_id=4 WHERE service_id=3 AND path='/workspace'",
+            "UPDATE services SET auth=(SELECT auth FROM services WHERE id=2) WHERE id=3",
+            "INSERT INTO peers SELECT 5,1,name,NULL,0,0,NULL FROM peers WHERE id=4",
+            "DELETE FROM services WHERE id=3",
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.db.execute(change)
+                proxy_source.resolve(self.db, args)
+            self.db.rollback()
+
     def test_timing_requires_one_unblocked_member_and_verified_route(self):
         # No email, identifier, credential or session columns are needed.
         self.db.executescript("""
@@ -83,7 +131,9 @@ class ProxySourceTests(unittest.TestCase):
             INSERT INTO users VALUES(2,'user',0,0,0,'[1,2]','2026-01-02 00:00:00+00:00');
             INSERT INTO users VALUES(1,'user',1,0,0,'[]','2026-01-02 00:00:00+00:00');
         """)
-        self.assertEqual(proxy_source.logins(self.db, self.settings), [1767225660, 1767225600])
+        self.assertEqual(
+            proxy_source.logins(self.db, self.settings), [1767225660, 1767225600]
+        )
         for change in (
             "UPDATE users SET blocked=1",
             "UPDATE users SET pending_approval=1",

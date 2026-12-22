@@ -90,10 +90,11 @@ def check(pin,copy,port,names):
                 expires=int(ssl.cert_time_to_seconds(conn.getpeercert()["notAfter"]))
     return expires
 pin=pilot.PRIVATE/"tls.crt"
+members=cfg.profiles() if getattr(cfg,"additional_desktops",()) else (cfg,)
 report={
     "controller":check(pin,edge/"private/controller.crt",cfg.controller_port,["localhost"]),
     "proxy":check(retained_proxy.ROOT/"tls/tls.crt",edge/"private/routes/proxy.crt",
-        record["port"],[cfg.host("workspace"),cfg.host("desktop")]),
+        record["port"],[cfg.host("workspace"),*(m.host("desktop") for m in members)]),
     "pin":hashlib.sha256(pin.read_bytes()).hexdigest(),
 }
 print(json.dumps(report))
@@ -535,10 +536,15 @@ pwd -P""",
             raise ValueError("Requires commissioned HTTPS deployment")
         results = {}
         for route, (label, _) in EMPLOYEE_ROUTES.items():
-            try:
-                results[route] = self.probe(label, bookmark=True, route=route)
-            except (OSError, ValueError, subprocess.SubprocessError):
-                results[route] = False
+            members = self.cfg.profiles() if label == "desktop" else (self.cfg,)
+            for i, member in enumerate(members, 1):
+                key = route if i == 1 else f"{route}_{i}"
+                try:
+                    results[key] = Workspace(member).probe(
+                        label, bookmark=True, route=route
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    results[key] = False
         return results
 
     def probe(self, label, *, discovery=False, bookmark=False, route=None):
@@ -651,14 +657,22 @@ pwd -P""",
         plan = self.cfg.plan()
         info = {"callback_matches_assignment": plan["callback_matches_assignment"]}
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
+
+            def probe(label, **options):
+                if label == "desktop" and self.cfg.additional_desktops:
+                    return all(
+                        Workspace(m).probe(label, **options)
+                        for m in self.cfg.profiles()
+                    )
+                return self.probe(label, **options)
+
             jobs = {
-                "tls_" + label: pool.submit(self.probe, label)
-                for label in deployment.ROLES
+                "tls_" + label: pool.submit(probe, label) for label in deployment.ROLES
             }
             jobs["login_issuer"] = pool.submit(self.probe, "login", discovery=True)
             jobs["clinic_service"] = pool.submit(self.clinic_check)
             for role in ("workspace", "desktop"):
-                jobs[role + "_signin"] = pool.submit(self.probe, role, bookmark=True)
+                jobs[role + "_signin"] = pool.submit(probe, role, bookmark=True)
             jobs["manager"] = pool.submit(self.manager, "check")
             for name, future in jobs.items():
                 try:

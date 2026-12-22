@@ -30,7 +30,9 @@ PROVIDERS = "/api/identity-providers"
 
 def profile():
     cfg = deployment.load(ROOT / "deployment.json")
-    if {cfg.tester_group, cfg.provider_group} & (BASE_GROUPS | {"All"}):
+    if {cfg.provider_group, *(m.tester_group for m in cfg.profiles())} & (
+        BASE_GROUPS | {"All"}
+    ):
         raise ValueError("Desktop group must be separate")
     return cfg
 
@@ -92,7 +94,7 @@ def check_private(file):
         or info.st_uid != os.getuid()
     ):
         raise ValueError("Expected an owner-only regular file")
-    return json.loads(file.read_bytes())
+    return json.loads(file.read_bytes(), object_pairs_hook=deployment.unique)
 
 
 def initialize():
@@ -467,7 +469,8 @@ def inspect_pilot():
         len(inventory) != len(groups)
         or len(set(groups.values())) != len(groups)
         or any(not isinstance(i, str) or not i for i in groups.values())
-        or set(groups) - {profile().tester_group} != required_groups() | {"All"}
+        or set(groups) - {m.tester_group for m in profile().profiles()}
+        != required_groups() | {"All"}
     ):
         raise ValueError("Missing or ambiguous pilot group")
     policies = api("/api/policies")
@@ -506,26 +509,36 @@ def verify():
 
 def check_assignment(*, pending_tester=False):
     """Check NetBird memberships without approving users or starting desktops."""
+    cfg = profile()
     allowed = os.environ.get("DOD_PILOT_PROVIDER", "")
     denied = os.environ.get("DOD_PILOT_PENDING", "")
     tester = os.environ.get("DOD_PILOT_TESTER")
-    expected = [(allowed, profile().provider_group), (denied, None)]
+    expected = [(allowed, cfg.provider_group), (denied, None)]
     if tester is not None or pending_tester:
-        expected.append(
-            (tester or "", None if pending_tester else profile().tester_group)
-        )
+        expected.append((tester or "", None if pending_tester else cfg.tester_group))
+    members = cfg.profiles()[1:]
+    if members:
+        if pending_tester or not tester:
+            raise ValueError("A multi-desktop audit requires the commissioned primary")
+        staff = check_private(PRIVATE / "desktop-users.json")
+        if not isinstance(staff, dict) or staff.keys() != {m.desktop for m in members}:
+            raise ValueError("Expected one private identity per additional desktop")
+        expected.extend((staff[m.desktop], m.tester_group) for m in members)
     addresses = [email for email, _ in expected]
     if (
-        not all(re.fullmatch(r"[^@\s]+@[^@\s]+", e) for e in addresses)
+        not all(
+            isinstance(e, str) and re.fullmatch(r"[^@\s]+@[^@\s]+", e)
+            for e in addresses
+        )
         or len({e.casefold() for e in [*addresses, OWNER]}) != len(expected) + 1
     ):
         raise ValueError("Set distinct Google addresses for the pilot identities")
     providers, groups, users = inspect_pilot()
     if len(providers) != 1 or not providers[0].get("id"):
         raise ValueError("Expected a Google connector")
-    if (profile().tester_group in groups) != (
-        tester is not None and not pending_tester
-    ):
+    if any(m.tester_group not in groups for m in members) or (
+        cfg.tester_group in groups
+    ) != (tester is not None and not pending_tester):
         raise ValueError("Tester group does not match the expected pilot stage")
     if tester is not None:
         owners = [u for u in users if u.get("email") == OWNER]

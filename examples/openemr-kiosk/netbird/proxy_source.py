@@ -9,9 +9,9 @@ from contextlib import closing
 from pathlib import Path
 
 
-def resolve(db, settings):
+def resolve(db, settings, *, with_peers=False):
     # Ordinary /api/peers omits embedded clients. Do not read login or session keys.
-    domain, workspace, desktop, group, prefix, token_id = settings
+    domain, workspace, desktop, group, prefix, token_id, *extra = settings
     (peer,) = db.execute(
         """
         SELECT p.ip, p.account_id
@@ -32,17 +32,40 @@ def resolve(db, settings):
     source = ipaddress.IPv4Address(json.loads(ip))
     if source not in ipaddress.ip_network("100.64.0.0/10"):
         raise ValueError("Unexpected embedded source")
-    expected = {
-        workspace: ("DOD users", {("/", "broker", 8445)}),
-        desktop: (
-            group,
-            {
-                ("/workspace", "broker", 8445),
-                ("/open", "guests", 8444),
-                ("/", "guests", 8443),
-            },
-        ),
-    }
+    broker = prefix + "-broker"
+    expected = {workspace: ("DOD users", {("/", broker, 8445)})}
+    if len(extra) % 3:
+        raise ValueError("Incomplete desktop route")
+    seen_groups, seen_peers = {"dod users"}, {broker}
+    for host, name, guest in [
+        (desktop, group, prefix + "-guests"),
+        *zip(extra[::3], extra[1::3], extra[2::3], strict=True),
+    ]:
+        if host in expected or name.casefold() in seen_groups or guest in seen_peers:
+            raise ValueError("Duplicate desktop route")
+        seen_groups.add(name.casefold())
+        seen_peers.add(guest)
+        expected[host] = (
+            name,
+            {("/workspace", broker, 8445), ("/open", guest, 8444), ("/", guest, 8443)},
+        )
+    addresses = {}
+    for name in seen_peers:
+        records = db.execute(
+            "SELECT ip FROM peers WHERE account_id=? AND name=? AND ephemeral=0",
+            (account, name),
+        ).fetchall()
+        if len(records) != 1:
+            raise ValueError("Ambiguous peer")
+        if with_peers and name != broker:
+            address = ipaddress.IPv4Address(json.loads(records[0][0]))
+            if (
+                address not in ipaddress.ip_network("100.64.0.0/10")
+                or address == source
+                or str(address) in addresses.values()
+            ):
+                raise ValueError("Unexpected desktop tunnel address")
+            addresses[name] = str(address)
     rows = db.execute(
         """SELECT id,domain,auth FROM services WHERE account_id=?
         AND proxy_cluster=? AND enabled=1 AND terminated=0 AND pass_host_header=1
@@ -50,9 +73,9 @@ def resolve(db, settings):
         (account, domain),
     ).fetchall()
     if (
-        len(rows) != 2
+        len(rows) != len(expected)
         or {row[1] for row in rows} != expected.keys()
-        or db.execute("SELECT COUNT(*) FROM services").fetchone() != (2,)
+        or db.execute("SELECT COUNT(*) FROM services").fetchone() != (len(expected),)
     ):
         raise ValueError("Unexpected active services")
     for service, host, auth in rows:
@@ -74,8 +97,7 @@ def resolve(db, settings):
             (account, service),
         ).fetchall()
         if (
-            set(targets)
-            != {(path, prefix + "-" + role, port) for path, role, port in routes}
+            set(targets) != routes
             or len(targets) != len(routes)
             or db.execute(
                 "SELECT COUNT(*) FROM targets WHERE service_id=?", (service,)
@@ -83,13 +105,15 @@ def resolve(db, settings):
             != (len(routes),)
         ):
             raise ValueError("Unexpected backend")
+    if with_peers:
+        return {"ip": str(source), "peers": addresses}
     return str(source)
 
 
 def logins(db, settings):
     """Timing only. Never read encrypted emails, keys or browser sessions."""
     resolve(db, settings)
-    domain, _, desktop, group, _, _ = settings
+    domain, _, desktop, group, *_ = settings
     ((account, desk, common),) = db.execute(
         """SELECT s.account_id,d.id,c.id FROM services s
         JOIN groups d ON d.account_id=s.account_id AND d.name=?
@@ -120,14 +144,7 @@ def logins(db, settings):
     return [value, max(other, default=0)]
 
 
-def lookup(timing=False):
-    import demo
-    import retained_proxy
-
-    import pilot
-
-    cfg = pilot.profile()
-    token = pilot.check_private(retained_proxy.TOKEN)
+def source_args(cfg, token):
     if token["profile"] != cfg.fingerprint():
         raise ValueError("Different controller")
     args = [
@@ -138,6 +155,25 @@ def lookup(timing=False):
         cfg.peer_prefix,
         token["id"],
     ]
+    for member in cfg.profiles()[1:]:
+        args.extend(
+            (
+                member.host("desktop"),
+                member.tester_group,
+                member.peer_prefix + "-guests",
+            )
+        )
+    return args
+
+
+def lookup(timing=False):
+    import demo
+    import retained_proxy
+
+    import pilot
+
+    cfg = pilot.profile()
+    args = source_args(cfg, pilot.check_private(retained_proxy.TOKEN))
     source = subprocess.check_output(
         [
             "docker",
@@ -158,7 +194,7 @@ def lookup(timing=False):
             "python",
             "-B",
             "/reader.py",
-            "times" if timing else "read",
+            "times" if timing else "routes",
             *args,
         ],
         timeout=10,
@@ -167,11 +203,12 @@ def lookup(timing=False):
     if timing:
         print(json.dumps(json.loads(source)))
         return
-    print(
-        json.dumps(
-            {"profile": cfg.fingerprint(), "ip": str(ipaddress.IPv4Address(source))}
-        )
-    )
+    report = json.loads(source)
+    if report.keys() != {"ip", "peers"} or set(report["peers"]) != {
+        m.peer_prefix + "-guests" for m in cfg.profiles()
+    }:
+        raise ValueError("Incomplete controller report")
+    print(json.dumps({"profile": cfg.fingerprint(), **report}))
 
 
 if __name__ == "__main__":
@@ -179,12 +216,14 @@ if __name__ == "__main__":
         lookup()
     elif sys.argv[1:] == ["logins"]:
         lookup(timing=True)
-    elif sys.argv[1] in ("read", "times"):
+    elif sys.argv[1] in ("read", "times", "routes"):
         with closing(sqlite3.connect("file:/data/store.db?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
             if sys.argv[1] == "times":
                 print(json.dumps(logins(conn, sys.argv[2:])))
+            elif sys.argv[1] == "routes":
+                print(json.dumps(resolve(conn, sys.argv[2:], with_peers=True)))
             else:
                 print(resolve(conn, sys.argv[2:]))
     else:

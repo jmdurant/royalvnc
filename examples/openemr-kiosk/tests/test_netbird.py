@@ -8,10 +8,11 @@ import subprocess
 import tempfile
 import unittest
 import urllib.parse
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from netbird import check_peers, pilot
+from netbird import check_peers, pilot, proxy_source, retained_proxy
 from pilot import deployment
 
 
@@ -127,6 +128,96 @@ class PilotTests(unittest.TestCase):
         users.append(dict(provider))
         with self.assertRaises(ValueError):
             pilot.check_assignment()
+        self.assertNotIn("@example.invalid", self.output.getvalue())
+        self.assertFalse(self.writes)
+
+    def test_private_user_map_and_distinct_peers_drive_multi_desktop_routes(self):
+        users, provider, _ = self.pilot_accounts()
+        users[0].update(role="owner", auto_groups=[])
+        cfg = pilot.profile()
+        extra = deployment.Desktop(
+            "next-room",
+            cfg.vmid + 1,
+            str(list(cfg.subnet.hosts())[-1]),
+            "next-client",
+            "Next room staff",
+        )
+        cfg = replace(cfg, assignment="https", additional_desktops=(extra,))
+        pilot.profile.return_value = cfg
+        primary, second = cfg.profiles()
+        os.environ["DOD_PILOT_TESTER"] = "first@example.invalid"
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(pilot, "PRIVATE", folder))
+        self.enterContext(
+            patch.object(pilot, "configured_origin", return_value=cfg.origin("login"))
+        )
+        staff = folder / "desktop-users.json"
+        staff.write_text(json.dumps({extra.desktop: "second@example.invalid"}))
+        staff.chmod(0o600)
+        for i, m in enumerate((primary, second), 1):
+            self.data["/api/groups"].append({"name": m.tester_group, "id": f"desk{i}"})
+            users.append(
+                dict(
+                    provider,
+                    email=("first" if i == 1 else "second") + "@example.invalid",
+                    auto_groups=[self.groups["DOD users"], f"desk{i}"],
+                )
+            )
+        for i, user in enumerate(users):
+            user["id"] = str(i)
+        peers = []
+        self.data["/api/peers"] = peers
+        for i, (member, role) in enumerate(
+            (
+                (cfg, "broker"),
+                (cfg, "frontend"),
+                (primary, "guests"),
+                (second, "guests"),
+            )
+        ):
+            peers.append(
+                {
+                    "name": member.peer_prefix + "-" + role,
+                    "id": f"peer{i}",
+                    "ephemeral": False,
+                    "login_expired": False,
+                    "groups": [{"name": "All"}, {"name": "DOD " + role}],
+                    "connected": role != "guests",
+                }
+            )
+        entry, first, last = retained_proxy.selected(cfg)
+        self.assertEqual(entry["domain"], cfg.host("workspace"))
+        for i, (m, spec) in enumerate(((primary, first), (second, last)), 1):
+            self.assertEqual(spec["domain"], m.host("desktop"))
+            self.assertEqual(
+                spec["auth"]["bearer_auth"]["distribution_groups"], [f"desk{i}"]
+            )
+            self.assertEqual(
+                [t["target_id"] for t in spec["targets"]],
+                ["peer0", f"peer{i + 1}", f"peer{i + 1}"],
+            )
+        args = proxy_source.source_args(
+            cfg, {"profile": cfg.fingerprint(), "id": "token"}
+        )
+        self.assertEqual(
+            args[-3:], [last["domain"], second.tester_group, peers[-1]["name"]]
+        )
+        for item, change in (
+            (users[-1], {"auto_groups": users[-2]["auto_groups"]}),
+            (users[-1], {"pending_approval": True}),
+            (peers[-1], {"id": peers[-2]["id"]}),
+            (peers[-1], {"name": peers[-2]["name"]}),
+        ):
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                retained_proxy.selected(cfg)
+        for bad in (
+            "{}",
+            '{"next-room":"a@example.invalid","next-room":"second@example.invalid"}',
+            json.dumps({extra.desktop: users[-2]["email"]}),
+        ):
+            staff.write_text(bad)
+            with self.assertRaises(ValueError):
+                retained_proxy.selected(cfg)
         self.assertNotIn("@example.invalid", self.output.getvalue())
         self.assertFalse(self.writes)
 

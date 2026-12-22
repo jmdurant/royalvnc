@@ -25,6 +25,22 @@ CONFIG = Path("/etc/dod-workspace")
 RUNTIME = Path("/run/dod-workspace")
 
 
+def proxy_peers(cfg, desks, report):
+    members = cfg.require_assignments(desks)
+    if report.get("profile") != cfg.fingerprint():
+        raise ValueError("Different controller")
+    expected = {
+        members[email].peer_prefix + "-guests": desk.peer
+        for email, desk in desks.items()
+    }
+    # A single existing deployment may still have the original controller.
+    # Never accept its address-only report for a multi-desktop roster.
+    if (cfg.additional_desktops or "peers" in report) and report.get(
+        "peers"
+    ) != expected:
+        raise ValueError("Controller and assigned desktop addresses differ")
+
+
 def publish_proxy(cfg, report):
     from access import policy
 
@@ -38,11 +54,9 @@ def publish_proxy(cfg, report):
         raise ValueError("Untrusted proxy state")
     try:
         desks = directory(CONFIG / "assignments", None)
-        cfg.require_assignments(desks)
+        proxy_peers(cfg, desks, report)
         if cfg.assignment != "https" or cfg.node != os.uname().nodename:
             raise ValueError("Wrong manager")
-        if report.get("profile") != cfg.fingerprint():
-            raise ValueError("Different controller")
         address = str(ipaddress.IPv4Address(report["ip"]))
         if any(
             address in (desk.peer, desk.proxy) for desk in desks.values()
@@ -381,16 +395,32 @@ def inspect(provider, desk, cfg):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["check", "start", "stop", "clinic", "proxy"])
+    parser.add_argument(
+        "action", choices=["check", "start", "stop", "clinic", "proxy", "check-peers"]
+    )
     parser.add_argument("--profile-id")
     args = parser.parse_args()
     cfg = deployment.load(deployment.MANAGER, owner=0)
     if args.profile_id is not None and args.profile_id != cfg.fingerprint():
         raise ValueError("Manager and supervisor profiles differ")
+    if args.action == "check-peers":
+        if (
+            not args.profile_id
+            or cfg.assignment != "https"
+            or cfg.node != os.uname().nodename
+        ):
+            raise ValueError("Unexpected retained profile")
+        report = json.loads(sys.stdin.buffer.read(2048))
+        if "peers" not in report:
+            raise ValueError("No desktop addresses")
+        proxy_peers(
+            cfg, directory(CONFIG / "assignments", cfg.assigned("workspace")), report
+        )
+        return
     if args.action == "proxy":
         if not args.profile_id:
             raise ValueError("Missing profile")
-        publish_proxy(cfg, json.loads(sys.stdin.buffer.read(1024)))
+        publish_proxy(cfg, json.loads(sys.stdin.buffer.read(2048)))
         return
     if args.action == "clinic":
         if not args.profile_id:

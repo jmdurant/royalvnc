@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 NetBird route rehearsal
+
+Ran the [read-only route rehearsal](pilot/EMPLOYEES.md#check-netbird-routes-before-a-cutover) against the retained pilot. The candidate service and target checks used the controller's existing NetBird database in a read-only, networkless reader container. The active guest's NetBird address matched the manager assignment. The generated employee routes and proxy pin matched the deployed files byte for byte. The five signed-out checks passed. The controller, DNS, live proxy and edge configuration were unchanged. The manager gained a read-only peer comparison command.
+
+The installed Caddy image also validated a separate configuration for two synthetic desktops, using one temporary certificate and no network, DNS credential or published port. The first rehearsal exposed a source-file permission mismatch in the temporary reader, then a missing Caddy executable capability and a DNS plugin check for the placeholder length. The harness now exposes only the reader source file to that container, uses the same bind capability as the current edge and passes a dummy value for offline validation. An older controller profile reader also lacked the multi-desktop method. The certificate check works with that original single profile and reported 28 days remaining on the controller certificate, expiring January 19, 2027 UTC.
+
+The 327 local tests included two distinct NetBird peers and user groups, nine signed-out probe destinations, missing routes, swapped targets and tunnel addresses, duplicate peers and blocked accounts. The two-desktop authorization and route tests used fixtures. The deployed controller still has one employee desktop. A live two-user test, DNS issuance for additional hosts and certificate rotation remain open.
+
 ## December 21 commissioned profile checks
 
 Rehearsed the [manager update](pilot/EMPLOYEES.md#install-or-update) from a temporary directory against the one live assignment and fresh Google Directory data. Profile identity, broker receipt, assigned VM, clinic credentials, policy and reviewed list matched. The installed manager had an older single-entry clinician lookup. Installed the updated tools with the employee VM stopped. Matched all six installed module digests to the checkout and repeated the live roster rehearsal. No running service was restarted. A proxy observation was missing before installation and recovered before the update. The five signed-out routes continued to redirect during that interval. The cause is unresolved.

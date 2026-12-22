@@ -59,6 +59,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] [Limit scheduled starts by CPU and RAM](TESTING.md#december-21-warm-up-capacity), show capacity on the operator page and verify deferral under load and recovery on the retained manager.
 - [x] [Share one warm slot across two isolated Proxmox guests](TESTING.md#december-21-two-assignments-and-one-warm-slot). Verify assignment priority, process reuse and suspension with synthetic employee records. Each employee retains a dedicated VM.
 - [x] [Validate a two-desktop deployment profile](TESTING.md#december-21-commissioned-profile-checks), generate individual guest settings and verify manager selection by assigned hostname, VM and OpenEMR client. Rehearse the installed single assignment against live Directory data.
+- [x] [Rehearse controller and guest route checks](TESTING.md#december-21-netbird-route-rehearsal) on the current assignment. Verify distinct NetBird destinations in fixtures and validate the two-desktop edge with the installed Caddy image offline.
+- [ ] Commission independent network paths and clinic API sockets for the additional guests. Verify both live route maps, group membership, addresses and assignment isolation before enabling two employee sign-ins.
 - [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
 - [ ] Extend the dashboard to manage employees and assignments with audited actions.
 - [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.

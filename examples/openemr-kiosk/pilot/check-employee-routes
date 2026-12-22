@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Rehearse the candidate NetBird reader and edge against the active pilot."""
+
+import io
+import shlex
+import subprocess
+import tarfile
+from pathlib import Path
+
+import deployment
+from workspace import Workspace
+
+ROOT = Path(__file__).resolve().parents[1]
+# Only unprivileged, temporary output. Never run the installer, expose the PAT
+# to the reader container, or write in the live controller or edge directories.
+VERIFY = r"""
+set -euo pipefail
+umask 077
+phase=profile
+trap 'echo "check-failed=$phase" >&2' ERR
+source_dir="$HOME/dod-netbird-pilot"
+edge="$HOME/dod-private-edge"
+cmp -s "$source_dir/deployment.json" "$edge/deployment.json"
+stage=$(mktemp -d "$HOME/.dod-route-check.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+tar --no-same-owner -xf - -C "$stage"
+cd "$stage"
+# The unprivileged container binds just this source file. The temporary
+# directory remains 0700, and the configuration and credentials remain private.
+chmod 0644 controller/proxy_source.py
+cp "$source_dir/deployment.json" deployment.json
+ln -s "$source_dir/private" controller/private
+cp deployment.json deployment.py controller/
+python3 -B - "$1" <<'PY'
+from pathlib import Path
+import deployment,sys
+cfg=deployment.load(Path("deployment.json"))
+if cfg.assignment!="https" or cfg.fingerprint()!=sys.argv[1]:
+    sys.exit("Profile differs")
+PY
+mkdir -m700 private
+phase=route-readback
+DOD_EMPLOYEE_ROUTES=enabled python3 -B render-routes "$stage/controller" >/dev/null
+phase=installed-files
+cmp -s private/routes/employees.caddy "$edge/private/routes/employees.caddy"
+cmp -s private/routes/proxy.crt "$edge/private/routes/proxy.crt"
+cmp -s deployment.json "$source_dir/deployment.json"
+cmp -s deployment.json "$edge/deployment.json"
+phase=isolated-caddy
+python3 -B check_employee_edge.py >/dev/null
+phase=peer-readback
+cd controller
+python3 -B proxy_source.py source
+"""
+
+
+def main():
+    cfg = deployment.load()
+    if cfg.assignment != "https":
+        raise SystemExit("Requires the commissioned HTTPS deployment")
+    app = Workspace(cfg)
+    ssh, host = app.controller_ssh()
+    payload = io.BytesIO()
+    with tarfile.open(mode="w", fileobj=payload) as archive:
+        for name in (
+            "pilot/deployment.py",
+            "pilot/render-routes",
+            "pilot/Caddyfile",
+            "tests/check_employee_edge.py",
+            "netbird/pilot.py",
+            "netbird/proxy_check.py",
+            "netbird/proxy_source.py",
+            "netbird/retained_proxy.py",
+            "netbird/demo.py",
+            "netbird/connector_redirect.py",
+        ):
+            path = ROOT / name
+            if not path.is_file() or path.resolve() != path:
+                raise SystemExit("Expected plain source files")
+            prefix = "controller/" if name.startswith("netbird/") else ""
+            archive.add(path, arcname=prefix + path.name, recursive=False)
+    command = shlex.join(["bash", "-c", VERIFY, "--", cfg.fingerprint()])
+    result = subprocess.run(
+        [*ssh, host, command],
+        input=payload.getvalue(),
+        capture_output=True,
+        check=False,
+        timeout=55,
+    )
+    if result.returncode:
+        for phase in (
+            "profile",
+            "route-readback",
+            "installed-files",
+            "isolated-caddy",
+            "peer-readback",
+        ):
+            if ("check-failed=" + phase).encode() in result.stderr.splitlines():
+                raise SystemExit("Employee route check failed during " + phase)
+        raise SystemExit("Could not complete the employee route check")
+    compare = (
+        "cd /opt/dod-workspace && sudo -n python3 -B -m pilot.manager check-peers --profile-id "
+        + cfg.fingerprint()
+    )
+    verified = subprocess.run(
+        [*app.manager_ssh(), cfg.node, compare],
+        input=result.stdout,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    if verified.returncode:
+        raise SystemExit("Could not match controller peers to the manager assignments")
+    routes = app.routes()
+    if len(routes) != 1 + 4 * len(cfg.profiles()) or not all(routes.values()):
+        raise SystemExit("Signed-out route acceptance failed")
+    print(
+        f"PASS controller peers, active routes, TLS pin, {len(routes)} signed-out checks and isolated two-desktop Caddy validation"
+    )
+
+
+if __name__ == "__main__":
+    main()

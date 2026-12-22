@@ -429,7 +429,9 @@ def main():
     elif args.action == "controller":
         print(cfg.controller_port)
     elif args.action == "edge":
-        print("DOD_SITES=" + ", ".join(cfg.origin(role) for role in ROLES))
+        origins = [cfg.origin(role) for role in ROLES]
+        origins.extend(m.origin("desktop") for m in cfg.profiles()[1:])
+        print("DOD_SITES=" + ", ".join(origins))
         print("DOD_LOGIN_HOST=" + cfg.host("login"))
         print("DOD_CLINIC_HOST=" + cfg.host("clinic"))
         print("DOD_CLINIC_AUTHORITY=" + cfg.authority("clinic"))

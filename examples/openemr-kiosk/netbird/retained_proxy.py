@@ -43,8 +43,14 @@ def selected(cfg):
     groups = {g["name"]: g["id"] for g in pilot.api("/api/groups")}
     peers = pilot.api("/api/peers")
     ids = {}
-    for role in ("frontend", "broker", "guests"):
-        (peer,) = [p for p in peers if p["name"] == cfg.peer_prefix + "-" + role]
+    expected = [
+        (cfg, "frontend"),
+        (cfg, "broker"),
+        *((m, "guests") for m in cfg.profiles()),
+    ]
+    for member, role in expected:
+        name = member.peer_prefix + "-" + role
+        (peer,) = [p for p in peers if p["name"] == name]
         require(
             not peer["ephemeral"]
             and not peer["login_expired"]
@@ -52,7 +58,10 @@ def selected(cfg):
             and (role == "guests" or peer["connected"]),
             "Unexpected tunnel identity",
         )
-        ids[role] = peer["id"]
+        require(
+            peer["id"] and peer["id"] not in ids.values(), "Duplicate tunnel identity"
+        )
+        ids[name if role == "guests" else role] = peer["id"]
     return proxy_check.service_specs(ids, groups, deployment=cfg)
 
 
@@ -134,7 +143,10 @@ def init(cfg, port):
         "-subj",
         "/CN=" + cfg.domain,
         "-addext",
-        "subjectAltName=DNS:" + cfg.host("workspace") + ",DNS:" + cfg.host("desktop"),
+        "subjectAltName=DNS:"
+        + ",DNS:".join(
+            [cfg.host("workspace"), *(m.host("desktop") for m in cfg.profiles())]
+        ),
         "-addext",
         "basicConstraints=critical,CA:FALSE",
         "-addext",
@@ -332,22 +344,27 @@ def main():
         (row,) = found
         validate_service(spec, pilot.api(proxy_check.SERVICES + "/" + row["id"]))
         print("Verified", spec["domain"], "routes and SSO group.")
-    for role, path, method in (
-        ("workspace", "/", "GET"),
-        ("desktop", "/workspace", "GET"),
-        ("desktop", "/open", "GET"),
-        ("desktop", "/", "GET"),
-        ("desktop", "/workspace/wake", "POST"),
-    ):
+    checks = [(cfg, "workspace", "/", "GET")]
+    for member in cfg.profiles():
+        checks.extend(
+            (member, "desktop", path, method)
+            for path, method in (
+                ("/workspace", "GET"),
+                ("/open", "GET"),
+                ("/", "GET"),
+                ("/workspace/wake", "POST"),
+            )
+        )
+    for member, role, path, method in checks:
         for _ in range(12):
             try:
-                probe(cfg, record["port"], role, path, method)
+                probe(member, record["port"], role, path, method)
                 break
             except (ValueError, OSError, http.client.HTTPException):
                 if _ == 11:
                     raise
                 time.sleep(1)
-    print("PASS all five signed-out routes require NetBird OIDC with PKCE.")
+    print(f"PASS all {len(checks)} signed-out routes require NetBird OIDC with PKCE.")
 
 
 if __name__ == "__main__":

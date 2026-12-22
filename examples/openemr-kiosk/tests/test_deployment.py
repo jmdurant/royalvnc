@@ -85,6 +85,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotEqual(cfg.fingerprint(), primary.fingerprint())
         plan = json.loads(self.cli("plan"))
         self.assertEqual(plan["dns"][-1], secondary.host("desktop"))
+        self.assertIn(secondary.origin("desktop"), self.cli("edge"))
         self.assertEqual(
             plan["desktops"][1]["netbird_peer"], secondary.peer_prefix + "-guests"
         )
@@ -162,6 +163,22 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.load(self.path)
 
+    def test_signed_out_checks_reach_every_desktop_and_keep_failures_separate(self):
+        cfg = self.pair()
+        calls = []
+
+        def probe(app, label, *, bookmark, route):
+            calls.append((app.cfg.desktop, label, route))
+            return not (app.cfg.desktop == "east-wing" and route == "wake")
+
+        with patch.object(workspace.Workspace, "probe", probe):
+            results = workspace.Workspace(cfg).routes()
+        self.assertEqual(len(calls), 9)
+        self.assertEqual(len(set(calls)), 9)
+        self.assertEqual(len(results), 9)
+        self.assertEqual([k for k, v in results.items() if not v], ["wake_2"])
+        self.assertIn(("east-wing", "desktop", "viewer"), calls)
+
     def test_directory_and_clinician_bind_host_vm_and_lease_to_same_member(self):
         from uuid import uuid4
 
@@ -194,6 +211,23 @@ class DeploymentTests(unittest.TestCase):
             (folder / f"{i}.json").write_text(json.dumps(asdict(desk)))
         desks = assignment.directory(folder, cfg.assigned("workspace"))
         self.assertEqual(cfg.require_assignments(desks)[desk.email], member)
+        report = {"profile": cfg.fingerprint()}
+        with self.assertRaises(ValueError):
+            manager.proxy_peers(cfg, desks, report)
+        peers = {
+            p.peer_prefix + "-guests": f"100.81.0.{i}"
+            for i, p in enumerate(cfg.profiles(), 1)
+        }
+        manager.proxy_peers(cfg, desks, {**report, "peers": peers})
+        with self.assertRaises(ValueError):
+            manager.proxy_peers(
+                cfg,
+                desks,
+                {
+                    **report,
+                    "peers": dict(zip(peers, reversed(peers.values()), strict=True)),
+                },
+            )
         with self.assertRaises(ValueError):
             cfg.require_assignments({desk.email: desk})
         row = {

@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from deployment import ROLES, load
+from deployment import load
 
 cfg = load(Path(__file__).with_name("deployment.json"))
 ip = subprocess.check_output(["tailscale", "ip", "-4"], text=True).strip()
@@ -41,7 +41,7 @@ def cf(path, payload=None):
 if zone["name"] != cfg.zone or zone["status"] != "active":
     raise SystemExit("Expected active zone")
 path = "zones/" + zone["id"] + "/dns_records"
-names = [cfg.host(role) for role in ROLES]
+names = cfg.plan()["dns"]
 
 
 def check(name):

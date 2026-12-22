@@ -50,22 +50,38 @@ def service_specs(peers, groups, *, deployment=None):
             },
         }
 
-    return [
+    desktops = (
+        [(m.desktop, m.tester_group, m.peer_prefix + "-guests") for m in cfg.profiles()]
+        if deployment
+        else [("desk", cfg.provider_group, "guests")]
+    )
+    allowed = [groups["DOD users"], *(groups[group] for _, group, _ in desktops)]
+    destinations = [peers["broker"], *(peers[key] for _, _, key in desktops)]
+    if any(
+        len(set(values)) != len(values) or not all(values)
+        for values in (allowed, destinations)
+    ):
+        raise ValueError("Expected a separate peer and group for each desktop")
+    services = [
         service(
             cfg.workspace if deployment else "workspace",
             "DOD users",
             [target("broker", 8445, "/")],
         ),
-        service(
-            cfg.desktop if deployment else "desk",
-            cfg.tester_group if deployment else cfg.provider_group,
-            [
-                target("broker", 8445, "/workspace"),
-                target("guests", 8444, "/open"),
-                target("guests", 8443, "/"),
-            ],
-        ),
     ]
+    for label, group, key in desktops:
+        services.append(
+            service(
+                label,
+                group,
+                [
+                    target("broker", 8445, "/workspace"),
+                    target(key, 8444, "/open"),
+                    target(key, 8443, "/"),
+                ],
+            )
+        )
+    return services
 
 
 # Run on the mobile peer with the test CA. Never follow a redirect or print state.

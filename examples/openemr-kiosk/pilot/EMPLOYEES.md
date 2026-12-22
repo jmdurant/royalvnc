@@ -50,6 +50,24 @@ Review the `desktops` list, including every callback, peer name, VM permission p
 
 The limit is eight profiles including the primary, matching the scheduled start list. It does not represent measured capacity. **Keep the live pilot on its current profile.** The [two-profile drill](../TESTING.md#december-21-commissioned-profile-checks) uses isolated VMs. The single-guest DHCP bridge and shared clinic relay cannot be used for this cutover. Separate guest networks, individual clinic sockets, controller policies and verified browser sessions are still required.
 
+### Check NetBird routes before a cutover
+
+The shared bookmark uses the broker. For each desktop the controller must send `/workspace` to that broker, `/open` to the assigned guest launcher and `/` to the same guest's viewer. Each desktop needs a separate NetBird group and peer. Compare each generated group, peer and DNS name with the approved inventory. Verify the VM-scoped wake grant and exact OpenEMR callback independently.
+
+Use the [controller assignment procedure](SETUP.md#install-the-private-netbird-reverse-proxy) for the primary, provider and blocked test user. For a multi-desktop controller, also create `private/desktop-users.json` in its private pilot directory as an owner-only regular file, mode 0600. It maps **additional** desktop labels to exact primary Google addresses. Do not include the primary desktop, credentials or secrets. The full check requires one active employee per assigned group, a distinct recovery owner, the expected blocked identity and no extra users. Verify those addresses match the manager roster. The separate NetBird and manager checks do not independently prove that the same person owns both records.
+
+From the kiosk checkout on the Mac, run the following with the commissioned profile still active and the [manager update](#install-or-update) in place.
+
+```sh
+python3 -B pilot/check-employee-routes
+python3 -B pilot/workspace.py check
+python3 -B pilot/workspace.py certificates
+```
+
+The [route rehearsal](check-employee-routes) uses the pinned SSH connections. It stages the candidate reader and route generator in a temporary controller directory, queries the existing NetBird database read-only and compares the resulting Caddy routes and proxy certificate with the edge files. The manager checks the controller's peer addresses against the assigned VMs without publishing a new access decision. The Mac checks the bookmark and four signed-out endpoints per commissioned desktop. A second test validates [two synthetic desktop hosts](../tests/check_employee_edge.py) using the installed Caddy image with networking disabled. No images are pulled, no DNS records change and the deployed services keep running. The single-desktop timing observer still tracks the primary user.
+
+The rehearsal does not activate any new routes. Use a separate deployment for commissioning. For multiple desktops the manager requires a complete controller peer map. The original address-only report is accepted only for a single desktop. Deploy the profile reader together with the matching NetBird and edge scripts. Update the proxy certificate SAN list and both trust copies before enabling new hosts. Avoid rerunning proxy initialization on an occupied controller.
+
 ## Prepare a private revision
 
 The [manager tool](employees.py) stages an **inactive** revision. Use this only on a dedicated administrator-controlled Proxmox manager. Keep the input outside the checkout in an owner-only directory, as a root-owned regular file with mode 0600. Never put client secrets into arguments or logs. The top-level JSON object must have these fields.
