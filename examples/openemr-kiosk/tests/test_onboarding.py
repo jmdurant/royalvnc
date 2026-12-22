@@ -1,7 +1,10 @@
 """Exercise additions through the review UI's transport and the installed-profile checks."""
 
+import hashlib
+import io
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from dataclasses import replace
@@ -13,7 +16,7 @@ from uuid import uuid4
 from access import policy, renewable
 from broker import assignment
 from maintenance.identity import asset
-from pilot import admin, admin_inventory, deployment, employees, roster
+from pilot import activation, admin, admin_inventory, deployment, employees, roster
 from proxmox import prewarm
 
 
@@ -420,3 +423,268 @@ class OnboardingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.review.show()
         self.assertFalse(list(self.output.glob("*")))
+
+    def transition(self, revision=None):
+        if revision is None:
+            revision = self.save()
+        self.review.stage(revision)
+        config = self.root / "manager"
+        reader = self.root / "directory"
+        for folder in (config, config / "assignments", config / "maintenance", reader):
+            folder.mkdir()
+            folder.chmod(0o700 if folder == reader else 0o750)
+        layout = activation.Layout(config, reader, os.getegid())
+        files = {
+            key: (self.first / key).read_bytes()
+            for key in layout.paths(self.site)
+            if key != "deployment.json"
+        }
+        files["deployment.json"] = self.installed.read_bytes()
+        layout.replace(self.site, files)
+        self.enterContext(
+            patch.object(assignment, "PROFILE", config / "deployment.json")
+        )
+        change = activation.Transition(
+            layout, self.output, revision["revision"], self.proxy, self.scopes
+        )
+        return change, change.prepare(self.site)
+
+    def test_named_application_operator_plan_load_and_release(self):
+        command = runpy.run_path(
+            str(Path(activation.__file__).with_name("activate-roster"))
+        )
+        self.candidate = replace(
+            self.site, additional_desktops=self.candidate.additional_desktops[1:]
+        )
+        self.proposed.write_text(json.dumps(self.candidate.settings()))
+        self.enrolled["profile"] = self.candidate.fingerprint()
+        del self.enrolled["desktops"]["next"]
+        self.enrollment.write_text(json.dumps(self.enrolled))
+        model = self.review.show()
+        proposal = self.review.save(
+            {
+                "version": model["version"],
+                "changes": [
+                    {
+                        "machine": model["machines"][1]["key"],
+                        "person": model["people"][0]["key"],
+                        "warm": False,
+                        "group": "Clinicians",
+                    }
+                ],
+            }
+        )
+        revision = proposal["revision"]
+        change, _ = self.transition({"revision": revision})
+        layout = change.layout
+        roster.save(layout.config / "oauth-client-profiles.json", self.scopes)
+        self.enterContext(
+            patch.object(deployment, "MANAGER", layout.config / "deployment.json")
+        )
+        self.enterContext(patch.object(activation.manager, "CONFIG", layout.config))
+        self.enterContext(patch.object(renewable, "CONFIG", layout.access))
+        self.enterContext(
+            patch.object(
+                activation.grp, "getgrnam", return_value=Mock(gr_gid=layout.group)
+            )
+        )
+        self.enterContext(
+            patch.object(
+                activation.os, "uname", return_value=Mock(nodename=self.site.node)
+            )
+        )
+        services = self.enterContext(patch.object(activation, "Services")).return_value
+        rows = command["changes"](self.review, revision, self.site)
+        with (
+            patch.dict(self.people[0], {"groups": ["Administrators"]}),
+            self.assertRaises(ValueError),
+        ):
+            command["changes"](self.review, revision, self.candidate)
+
+        def request(action, cfg, **body):
+            return activation.dispatch(
+                action,
+                cfg.fingerprint(),
+                revision,
+                io.BytesIO(json.dumps(body).encode()),
+            )
+
+        plan = {"candidate": self.candidate.fingerprint(), "changes": rows}
+        self.assertEqual(request("plan", self.site, **plan).site, self.candidate)
+        services.stop.assert_not_called()
+        with patch.dict(rows[0], {"warm": True}), self.assertRaises(ValueError):
+            request("load", self.site, **plan)
+        self.assertFalse(layout.hold.exists())
+        self.assertEqual(request("load", self.site, **plan).site, self.candidate)
+        self.assertTrue(layout.hold.exists())
+        report = {
+            "ip": "100.64.7.1",
+            "profile": self.candidate.fingerprint(),
+            "nonce": "a" * 32,
+            "owners": {},
+            "peers": {},
+        }
+        with self.assertRaises(ValueError):
+            request("release", self.candidate, outcome="original", report=report)
+        services.confirm.side_effect = ValueError("Network not ready")
+        with self.assertRaises(ValueError):
+            request("release", self.candidate, outcome="candidate", report=report)
+        self.assertTrue(layout.hold.exists())
+        services.confirm.side_effect = None
+        result = request("release", self.candidate, outcome="candidate", report=report)
+        self.assertEqual(len(result.desks), 2)
+        self.assertEqual(len(result.clinic["bindings"]), 1)
+        self.assertFalse(layout.hold.exists())
+
+    def test_release_requires_approval_again_and_never_replays(self):
+        change, prepared = self.transition()
+        before, _, after, files = prepared
+        services = Mock()
+        current = change.load(prepared, services)
+        self.assertEqual(current.fingerprint(), after.fingerprint())
+        self.assertEqual(change.layout.read(self.candidate), files)
+        self.assertTrue(change.layout.hold.exists())
+        self.assertEqual([d.vmid for d in current.selected], [340, 341, 342])
+        self.assertEqual(before.desks, self.base)
+        self.assertEqual(len(current.clinic["bindings"]), 2)
+        self.assertEqual(len(current.access["bindings"]), 3)
+
+        def verify(records):
+            records.eligible(self.users.get)
+
+        with (
+            patch.dict(self.users["211"], {"isEnforcedIn2Sv": False}),
+            self.assertRaises(ValueError),
+        ):
+            change.release(self.candidate, verify)
+        self.assertTrue(change.layout.hold.exists())
+        marker = policy.suspension("211")
+        marker.touch()
+        with self.assertRaises(ValueError):
+            change.release(self.candidate, verify)
+        self.assertTrue(change.layout.hold.exists())
+        marker.unlink()
+        change.release(self.candidate, verify)
+        self.assertFalse(change.layout.hold.exists())
+        with self.assertRaises(FileNotFoundError):
+            change.rollback(services)
+        self.assertEqual(services.stop.call_count, 1)
+
+    def test_failure_reloads_exact_original_and_keeps_hold(self):
+        change, prepared = self.transition()
+        services = Mock()
+        services.start.side_effect = [RuntimeError("load refused"), None]
+        with self.assertRaises(RuntimeError):
+            change.load(prepared, services)
+        self.assertEqual(change.layout.read(self.site), prepared[1])
+        self.assertEqual(
+            [c.args[0].site for c in services.start.call_args_list],
+            [self.candidate, self.site],
+        )
+        self.assertTrue(change.layout.hold.is_file())
+        with self.assertRaises(ValueError):
+            change.release(self.candidate, Mock())
+        change.release(self.site, lambda records: records.eligible(self.users.get))
+        with self.assertRaises(ValueError):
+            change.prepare(self.site)
+        self.assertEqual(
+            (change.backup / "rollback.json").stat().st_mode & 0o777, 0o600
+        )
+
+    def test_restore_interrupted_write_after_manager_restart(self):
+        change, prepared = self.transition()
+        old, files, new, proposed = prepared
+        change.hold(old, files, new)
+        for key in ("deployment.json", "assignments/341.json", "access.json"):
+            target = change.layout.paths(new.site)[key]
+            target.write_bytes(proposed[key])
+        again = activation.Transition(
+            change.layout, change.root, change.revision, self.proxy, self.scopes
+        )
+        with self.assertRaises(ValueError):
+            again.release(new.site, Mock())
+        again.rollback(Mock())
+        self.assertEqual(change.layout.read(self.site), files)
+        policy.suspension("210").touch()
+        with self.assertRaises(ValueError):
+            again.release(self.site, lambda records: records.eligible(self.users.get))
+        self.assertTrue(change.layout.hold.is_file())
+
+    def test_activation_rejects_changed_private_files(self):
+        change, prepared = self.transition()
+        folder = self.output / ("roster-" + change.revision)
+        for path in (
+            folder / "clinic.json",
+            folder / "prewarm.list",
+            folder / "assignments/342.json",
+            change.layout.config / "clinic.json",
+        ):
+            original = path.read_bytes()
+            if path.name == "prewarm.list":
+                path.write_bytes(b"".join(reversed(original.splitlines(keepends=True))))
+            elif path.name == "clinic.json":
+                data = activation.decode(original)
+                next(iter(data["bindings"].values()))["secret"] = "edited"
+                path.write_text(json.dumps(data))
+            else:
+                path.write_bytes(original.replace(b"Reporting", b"Different"))
+            with self.subTest(file=path.name), self.assertRaises(ValueError):
+                change.prepare(self.site)
+            path.write_bytes(original)
+        (folder / "assignments/extra.json").symlink_to(folder / "clinic.json")
+        with self.assertRaises(ValueError):
+            change.prepare(self.site)
+        self.assertFalse(change.layout.hold.exists())
+        self.assertEqual(change.layout.read(self.site), prepared[1])
+
+    def test_candidate_network_owners_must_match_all_three_routes(self):
+        _, (_, _, new, _) = self.transition()
+        nonce = "e" * 32
+        peers = {}
+        owners = {}
+        for d in new.desks.values():
+            peer = new.site.for_desk(d).peer_prefix + "-guests"
+            peers[peer] = d.peer
+            uid = new.access["bindings"][asset(d)]["google_id"]
+            owners[peer] = hashlib.sha256(f"{nonce}:{peer}:{uid}".encode()).hexdigest()
+        report = {
+            "profile": new.site.fingerprint(),
+            "ip": "100.100.1.1",
+            "nonce": nonce,
+            "peers": peers,
+            "owners": owners,
+        }
+        new.routes(report)
+        first, second, third = peers
+        for update in (
+            {"ip": peers[third]},
+            {"profile": self.site.fingerprint()},
+            {"owners": {**owners, second: owners[first]}},
+            {"peers": {**peers, third: peers[second]}},
+        ):
+            with self.assertRaises(ValueError):
+                new.routes(report | update)
+
+    def test_candidate_power_permission_clone_and_drain(self):
+        _, (_, _, new, _) = self.transition()
+        state = {"status": "stopped"}
+        permissions = {"VM.Audit": 1, "VM.GuestAgent.Audit": 1, "VM.PowerMgmt": 1}
+        api = Mock()
+
+        def read(method, path):
+            self.assertEqual(method, "GET")
+            if path.startswith("/access/permissions?path="):
+                return {path.split("=")[1]: permissions}
+            if path.endswith("/config"):
+                return employees.provider().api.request(method, path)
+            return state
+
+        api.request.side_effect = read
+        new.stopped(api)
+        for data, edit in (
+            (permissions, {"VM.PowerMgmt": 0}),
+            (state, {"status": "running"}),
+            (self.hardware[342], {"uuid": str(uuid4())}),
+        ):
+            with patch.dict(data, edit), self.assertRaises(ValueError):
+                new.stopped(api)

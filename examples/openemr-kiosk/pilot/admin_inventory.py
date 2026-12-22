@@ -308,6 +308,15 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
             profile=scopes,
             lookup=lookup,
             candidate=site,
+            review={
+                "revision": revision,
+                "base": cfg.fingerprint(),
+                "previous": roster.fingerprint(
+                    cfg, desks, {"bindings": access}, clinic, selected, scopes
+                ),
+                "pin": pin,
+                "choices": digest(changes),
+            },
             **data,
         )
         require(enrollment(cfg, site, command["name"]) == inputs)
@@ -329,15 +338,6 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
             )
         else:
             require(not warm.is_symlink() and not warm.exists())
-        roster.save(
-            version / "review.json",
-            {
-                "revision": revision,
-                "base": cfg.fingerprint(),
-                "candidate": site.settings(),
-                "pin": pin,
-            },
-        )
         # Never hold up a suspension during network or Directory requests.
         # Serialize just the final check and rename with local suspensions.
         folder = os.open(
@@ -463,6 +463,7 @@ def report(profile, label, requested=(), comparison=None, command=None):
         approved = policy.subject(key) == subject
         ready = (
             bool(policy.proxy_source(key))
+            and not before.get("roster_pending")
             and not (employees.CONFIG / "maintenance" / key).exists()
         )
         state = (

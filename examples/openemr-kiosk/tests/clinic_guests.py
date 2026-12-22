@@ -785,13 +785,276 @@ def catalog(vms, prefix):
     print("PASS account-wide suspension, both guests stopped and retained")
 
 
+PROBE = """
+import os,sys,json
+from pathlib import Path
+sys.path.insert(0,"/opt/dod-workspace")
+from broker.workspace import create
+from maintenance.identity import asset
+from pilot.deployment import load,MANAGER
+config=load(MANAGER,owner=0)
+assert config.domain=="clinic.example.invalid"
+app=create()
+assert app.protected and app.embedded and app.handoff
+assert set(app.handoff.bindings)=={asset(d) for d in app.desks.values() if not getattr(d,"application","")}
+assert Path(os.environ["RUNTIME_DIRECTORY"],"loaded").read_text().splitlines()==[
+    os.environ["INVOCATION_ID"],*sorted(asset(d) for d in app.desks.values())]
+employee=next(iter(app.desks.values())).email
+reply=[]
+body,=app({"REQUEST_METHOD":"GET","REMOTE_ADDR":"100.64.0.11","HTTP_HOST":app.entry,
+           "HTTP_X_NETBIRD_USER":employee,"PATH_INFO":"/"},lambda code,headers:reply.append(code))
+print(json.dumps([config.fingerprint(),len(app.desks),int(reply[0].split()[0]),body.count(b"<a href="),os.environ["INVOCATION_ID"]]))
+"""
+
+
+def activation_trial(vms, prefix):
+    """Use transient systemd credentials, mount and network namespaces. Never restart the retained service."""
+    import grp
+    import sys
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    sys.path.insert(0, "/opt/dod-workspace")
+    from access import policy, refresh
+    from broker import assignment
+    from maintenance.identity import asset
+    from pilot import activation, employees, roster
+    from proxmox import prewarm
+
+    idle_manager()
+    baseline = output(
+        "systemctl", "show", "-p", "InvocationID", "--value", "dod-workspace.service"
+    )
+    gid = grp.getgrnam("dod-workspace").gr_gid
+    scopes = {"provider": {"role": "user", "scopes": roster.SCOPES}}
+    proxy = "100.64.0.10"
+    seen = set()
+    with (
+        TemporaryDirectory(dir="/run", prefix="dod-roster-test-") as folder,
+        patch.multiple(
+            assignment,
+            PROFILE=Path(folder) / "profile",
+            GUEST_PROFILE=Path(folder) / "guest",
+        ),
+    ):
+        root = Path(folder)
+        full, users, site = clinic_roster(root, vms, prefix, applications=True)
+        base = site.profiles()[0]
+        entry = site.assigned("workspace")
+        desks = assignment.directory(full / "assignments", entry)
+        access = roster.private(full / "access.json")
+        handoff = roster.private(full / "clinic.json")
+        warm = prewarm.select(desks, (full / "prewarm.list").read_text().splitlines())
+        inputs = employees.current_inputs(
+            desks, site.require_assignments(desks), access, handoff, warm
+        )
+        first = roster.stage(
+            root,
+            entry=entry,
+            proxy=proxy,
+            server=site.origin("clinic"),
+            machines=inputs["machines"][:1],
+            employees=inputs["employees"][:1],
+            profile=scopes,
+            lookup=users.get,
+        )
+        cfg = root / "broker"
+        reader = root / "reader"
+        for path in (
+            cfg,
+            cfg / "assignments",
+            cfg / "maintenance",
+            cfg / "suspensions",
+            root / "proxy",
+            root / "directory",
+        ):
+            path.mkdir()
+            os.chown(path, 0, gid)
+            path.chmod(0o750)
+        reader.mkdir(mode=0o700)
+        layout = activation.Layout(cfg, reader, gid)
+        files = {
+            key: (first / key).read_bytes()
+            for key in layout.paths(base)
+            if key != "deployment.json"
+        }
+        files["deployment.json"] = json.dumps(base.settings()).encode()
+        layout.replace(base, files)
+        assignment.PROFILE = cfg / "deployment.json"
+        old, _ = layout.active(base, scopes, proxy)
+        roster.save(cfg / "oauth-client-profiles.json", scopes)
+        (cfg / "wake.token").write_text("test@example.invalid!synthetic=unusable")
+
+        def stage():
+            revision = os.urandom(12).hex()
+            version = roster.stage(
+                root,
+                entry=entry,
+                proxy=proxy,
+                profile=scopes,
+                lookup=users.get,
+                candidate=site,
+                review={
+                    "revision": revision,
+                    "base": base.fingerprint(),
+                    "previous": old.fingerprint(),
+                },
+                **inputs,
+            )
+            version.rename(root / ("roster-" + revision))
+            return activation.Transition(layout, root, revision, proxy, scopes)
+
+        def probe(records, status):
+            # A fresh broker process receives only synthetic credentials and isolated files.
+            for path, values in (
+                (
+                    root / "directory/allowed.json",
+                    refresh.decisions(
+                        records.desks, records.access["bindings"], users.get
+                    ),
+                ),
+                (
+                    root / "proxy/source.json",
+                    {asset(d): "100.64.0.11" for d in records.desks.values()},
+                ),
+            ):
+                refresh.publish(path, policy.now(), values)
+                os.chown(path, 0, gid)
+            unit = "dod-roster-trial-" + os.urandom(8).hex()
+            props = [
+                "User=dod-workspace",
+                "Group=dod-workspace",
+                "PrivateNetwork=yes",
+                "ProtectSystem=strict",
+                "NoNewPrivileges=yes",
+                "PrivateTmp=yes",
+                "ProtectHome=yes",
+                "InaccessiblePaths=/etc/dod-access",
+                "RuntimeDirectory=" + unit,
+                "RuntimeDirectoryMode=0700",
+                "UMask=0077",
+                f"BindReadOnlyPaths={cfg}:/etc/dod-workspace {root}/directory:/run/dod-access {root}/proxy:/run/dod-proxy",
+                f"LoadCredential=handoff.json:{cfg}/clinic.json",
+                f"LoadCredential=oauth-client-profiles.json:{cfg}/oauth-client-profiles.json",
+                f"LoadCredential=wake.token:{cfg}/wake.token",
+            ]
+            env = [
+                "DOD_ENTRY_HOST=" + entry,
+                "DOD_ENTRY_PROXY=" + proxy,
+                "DOD_ASSIGNMENTS=/etc/dod-workspace/assignments",
+                "DOD_PVE_HOST=localhost",
+                "DOD_PVE_CA=/etc/ssl/certs/ca-certificates.crt",
+                "DOD_ACCESS=directory",
+                "DOD_HANDOFF=1",
+                "DOD_EMBEDDED_PROXY=1",
+                "DOD_CLINIC_RECEIPTS=1",
+            ]
+            answer = output(
+                "systemd-run",
+                "--quiet",
+                "--pipe",
+                "--collect",
+                "--wait",
+                "--unit=" + unit,
+                *("--property=" + p for p in props),
+                *("--setenv=" + v for v in env),
+                "/usr/bin/python3",
+                "-IB",
+                "-c",
+                PROBE,
+            )
+            result = json.loads(answer)
+            check(
+                result[:4]
+                == [
+                    records.site.fingerprint(),
+                    len(records.desks),
+                    status,
+                    2 if status == 200 else 0,
+                ]
+                and re.fullmatch("[0-9a-f]{32}", result[4])
+                and result[4] not in seen,
+                "Wrong isolated broker response",
+            )
+            seen.add(result[4])
+
+        class Trial:
+            fail = True
+
+            def stop(self):
+                check(layout.hold.is_file(), "Missing hold")
+
+            def drained(self, records):
+                idle_manager()
+                for d in records.desks.values():
+                    check(clinic_uuid(str(d.vmid), prefix) == d.uuid, "Changed guest")
+
+            def start(self, records):
+                probe(records, 403)
+                if records.site == site and self.fail:
+                    self.fail = False
+                    raise RuntimeError("injected reload failure")
+
+        trial = Trial()
+        probe(old, 302)
+        with patch.object(policy, "SUSPENSIONS", cfg / "suspensions"):
+
+            def verify_records(records):
+                trial.drained(records)
+                records.eligible(users.get)
+                probe(records, 403)
+
+            change = stage()
+            try:
+                change.load(change.prepare(base), trial)
+            except RuntimeError as failure:
+                check(str(failure) == "injected reload failure", "Unexpected failure")
+            else:
+                raise RuntimeError("Expected a rollback")
+            check(layout.read(base) == files, "Rollback drift")
+            probe(change.release(base, verify_records), 302)
+            print(
+                "PASS failure after broker load, held rollback and original redirect",
+                flush=True,
+            )
+            change = stage()
+            change.load(change.prepare(base), trial)
+            probe(change.release(site, verify_records), 200)
+        check(len(seen) == 8, "Missing systemd invocation")
+    idle_manager()
+    check(
+        baseline
+        == output(
+            "systemctl",
+            "show",
+            "-p",
+            "InvocationID",
+            "--value",
+            "dod-workspace.service",
+        ),
+        "Live broker changed",
+    )
+    print(
+        "PASS eight private broker invocations, loaded receipts, two released tiles, retained service unchanged"
+    )
+
+
 def main():
     check(os.geteuid() == 0, "Run on the isolated lab manager")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="192.0.2.0/30")
     parser.add_argument(
         "action",
-        choices=("create", "start", "check", "stop", "pressure", "pool", "catalog"),
+        choices=(
+            "create",
+            "start",
+            "check",
+            "stop",
+            "pressure",
+            "pool",
+            "catalog",
+            "activation",
+        ),
     )
     parser.add_argument("ids", nargs="+")
     args = parser.parse_args()
@@ -806,7 +1069,11 @@ def main():
         verify(vm, prefix)
         if args.action in ("start", "pressure", "pool", "catalog"):
             stopped(vm)
-    if args.action in ("start", "pressure", "pool", "catalog"):
+    if args.action == "activation":
+        with open("/run/dod-install-employees.lock", "a") as install:
+            fcntl.flock(install, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            activation_trial(vms, prefix)
+    elif args.action in ("start", "pressure", "pool", "catalog"):
         available = int(
             Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
         )

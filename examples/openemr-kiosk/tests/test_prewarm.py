@@ -97,6 +97,11 @@ class PrewarmTests(unittest.TestCase):
         )
         self.provider.ready.return_value = True
 
+    def test_pending_roster_stops_the_entire_batch(self):
+        (self.holds / "roster.pending").touch()
+        self.assertEqual(self.warm()["blocked"], 2)
+        self.provider.ready.assert_not_called()
+
     def warm(self, apply=True, timeout=150):
         (self.files.parent / "prewarm.list").write_text("\n".join(self.rows) + "\n")
         return prewarm.warm(

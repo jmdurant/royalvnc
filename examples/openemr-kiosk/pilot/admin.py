@@ -508,13 +508,17 @@ class Review:
             row["subject"] = subject
         return selected
 
-    def verified_changes(self, revision, roster_name=None):
+    def proposal(self, revision):
         need(re.fullmatch("[a-f0-9]{24}", revision))
         path = self.folder / ("proposal-" + revision + ".json")
         clinic.owned(path)
         need(path.stat().st_size <= 65536 and path.stat().st_nlink == 1)
         data = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)
         need(data.pop("revision") == revision and digest(data)[:24] == revision)
+        return data
+
+    def verified_changes(self, revision, roster_name=None):
+        data = self.proposal(revision)
         request = {
             "version": data["version"],
             "changes": [

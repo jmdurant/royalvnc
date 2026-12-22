@@ -183,6 +183,8 @@ def employees(record):
         and data["warm"] <= data["running"] <= data["assigned"]
     ):
         raise ValueError("Inconsistent assignment counts")
+    if "roster_pending" in record:
+        data["roster_pending"] = flag(record["roster_pending"])
     if "capacity" in record:
         budget = {
             k: count(record["capacity"][k])

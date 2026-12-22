@@ -152,6 +152,15 @@ class CatalogTests(unittest.TestCase):
         status, headers = call.call_args.args
         return int(status.split()[0]), dict(headers)
 
+    def test_interrupted_roster_change_denies_all_grants(self):
+        flag = self.holds / "roster.pending"
+        flag.symlink_to(self.root / "missing")
+        self.assertEqual(self.entry()[0], 403)
+        self.assertEqual(self.guest(self.office, HTTP_X_DOD_APPLICATION="1")[0], 503)
+        self.assertEqual(self.app.refusal(LOCAL), "503 Service Unavailable")
+        flag.unlink()
+        self.assertEqual(self.entry()[0], 200)
+
     def test_choices_match_account_and_never_start_on_get(self):
         self.assertEqual(self.reader.call_count, 2)
         status, headers, body = self.entry(QUERY_STRING="vmid=999&host=untrusted")

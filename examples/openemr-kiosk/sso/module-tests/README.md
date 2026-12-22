@@ -31,6 +31,19 @@ Each time the second clinician must still be able to search. Disabling that Open
 
 The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. Google HTTP responses and guest state are fixtures. The basic pair runs locally over Unix sockets.
 
+The operator test uses the same [manager file transaction](../../pilot/activation.py) as the retained installer. It checks an absent Directory user and a mismatched route owner before releasing both synthetic grants. Its disposable manager layout runs on the Mac. The separate Linux drill below exercises systemd credentials and the installed broker.
+
+For all paired modes, use Python 3.13 with the broker and manager dependencies. On the pilot Mac the system Python can be 3.9. Use the cached environment below or its equivalent, keeping PHP, Composer and MariaDB on the path.
+
+```sh
+export PATH="/opt/homebrew/opt/mariadb@11.4/bin:$PATH"
+run_clinic_pair() {
+    uv run --offline --no-project --python 3.13 --with cryptography --with boto3 \
+        --with google-auth --with requests sso/module-tests/replay-pilot "$@" "$KIT"
+}
+run_clinic_pair --pair
+```
+
 ### Measure concurrent sign-in and searches
 
 Use Python 3.13 for the replay. For example, run six rounds with two synthetic clinicians on local sockets.
@@ -87,7 +100,7 @@ Only for a new pair, run `clinic_guests create "$TEMPLATE"` once. Record the two
     clinic_guests start "$A" "$B"
     trap 'clinic_guests stop "$A" "$B"' EXIT
     clinic_guests check "$A" "$B"
-    DOD_PAIR_VMS="$A,$B" sso/module-tests/replay-pilot --pair-vms "$KIT"
+    DOD_PAIR_VMS="$A,$B" run_clinic_pair --pair-vms
 )
 ```
 
@@ -100,6 +113,17 @@ Confirm both relays, temporary proxy and clinic close, and both VMs stop. After 
 To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
 
 Use a disposable, single-user Lima guest and an empty clinic. The result applies to the [lab topology and source revisions](../../TESTING.md#live-google-sign-in-to-flutter-over-netbird). The two-peer test has no Directory reader, permanent assignment, viewer or lease. For the full employee path use the [assigned VM variant](#assigned-vm-and-live-broker). Never route it to a real OpenEMR database or install the lab adapter as a service.
+
+### Rehearse a roster change on Linux
+
+Install matching [manager tools](../../pilot/EMPLOYEES.md#install-or-update) first. Use the `clinic_guests` function and two stopped lab machines from [the VM exercise](#search-from-two-isolated-proxmox-guests). Keep the manager idle and warm-ups paused.
+
+```sh
+clinic_guests activation "$A" "$B"
+clinic_guests activation "$B" "$A"
+```
+
+The helper reads both real clone identities and creates a temporary application assignment for the synthetic clinician. Each invocation starts eight short-lived services with private network namespaces, test directories mounted over the broker paths, synthetic credentials loaded by systemd, and no live Directory credential. Each process creates the installed WSGI application, checks its assignment receipt and makes an in-process bookmark request. Expect the initial single-app redirect, denial during the change, restoration of the original bytes after an injected failure, the original redirect after verification and two choices after a new review. The helper checks the retained broker's invocation ID at the end. It never starts a VM or opens a listener.
 
 ## Build and stage the app
 

@@ -30,6 +30,11 @@ async function check() {
         }
         assert.match(await text('#title'), /^Desktop (running|asleep)$/);
         assert.equal(await text('#state'), '19 of 19 checks passed');
+        await page.evaluate(() => { data.employees.roster_pending = true; render(); });
+        assert.equal(await text('#title'), 'Sign-ins paused');
+        assert.equal(await text('#state'), 'Roster review');
+        assert.match(await text('#detail'), /assignments and routes/);
+        await page.evaluate(() => { delete data.employees.roster_pending; render(); });
         assert.match(await text('#cert'), /Controller/);
         assert.match(await text('#audit'), /Upstream notices/);
         assert.match(await text('#audit'), /Desktops checked[1-8]/);

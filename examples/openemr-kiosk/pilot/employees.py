@@ -11,7 +11,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from access import policy, refresh, renewable
-from broker.assignment import directory
+from broker.assignment import changing, directory
 from maintenance.identity import asset
 from pilot import deployment, manager, peer_tls, roster
 from pilot.roster import require
@@ -142,6 +142,8 @@ def audit(fingerprint):
         else []
     )
     result = inventory(desks, access, clinic, profile, entry, proxy, rows, provider())
+    if changing(CONFIG / "maintenance"):
+        result["roster_pending"] = True
     require(
         prewarm.broker_receipt(desks) == invocation
         and directory(CONFIG / "assignments", entry) == desks

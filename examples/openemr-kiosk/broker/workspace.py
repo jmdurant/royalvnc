@@ -14,7 +14,7 @@ from ec2.desktop import EC2
 from maintenance.identity import asset
 from proxmox.desktop import ApplicationDesktop, Proxmox
 
-from .assignment import VPN, directory, hostname
+from .assignment import VPN, changing, directory, hostname
 from .catalog import chooser
 from .handoff import Handoff
 
@@ -99,6 +99,8 @@ class Workspace:
         ).read_bytes()
 
     def refusal(self, desk, *, preparing=False):
+        if changing(self.holds):
+            return "503 Service Unavailable"
         if self.assignments is not None:
             try:
                 current = directory(self.assignments, self.entry).get(desk.grant)
@@ -254,6 +256,7 @@ class Workspace:
                 uid = policy.subject(key)
                 status, body, extra = self.handoff.handle(desk, uid, env)
                 if (not uid or policy.subject(key) != uid
+                        or changing(self.holds)
                         or (self.embedded and not policy.proxy_source(key))
                         or directory(self.assignments, self.entry).get(desk.grant) != desk
                         or (self.holds is not None and (self.holds / key).exists())):

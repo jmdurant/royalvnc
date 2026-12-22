@@ -17,7 +17,7 @@ import time
 from inspect import getsource
 from pathlib import Path
 
-from broker.assignment import directory
+from broker.assignment import changing, directory
 from maintenance.identity import asset
 from pilot import deployment
 from proxmox.desktop import Proxmox, clone_uuid
@@ -67,6 +67,12 @@ def identity_records():
 
 def matched_assets(cfg, desks, report, *, audit=False):
     """Bind each route to its Google user without sending Directory IDs to the Mac."""
+    access, clinic = identity_records()
+    return match_records(cfg, desks, report, access, clinic, audit=audit)
+
+
+def match_records(cfg, desks, report, access, clinic, *, audit):
+    """Share identity checks with preflight. Live decisions always use loaded credentials."""
     from access import policy
 
     members = proxy_peers(cfg, desks, report)
@@ -79,7 +85,6 @@ def matched_assets(cfg, desks, report, *, audit=False):
         or not re.fullmatch("[a-f0-9]{32}", nonce)
     ):
         raise ValueError("Incomplete controller identity check")
-    access, clinic = identity_records()
     keys = {asset(d) for d in desks.values()}
     clinical = {asset(d) for d in desks.values() if not getattr(d, "application", "")}
     if (
@@ -318,6 +323,10 @@ def clinician(cfg, request):
         not subject
         or desk.node != os.uname().nodename
         or not re.fullmatch("[0-9]{1,40}", subject)
+        or (
+            request.get("action") not in ("preflight", "check")
+            and changing(CONFIG / "maintenance")
+        )
         or (CONFIG / "maintenance" / key).exists()
     ):
         raise ValueError("Clinic unavailable")
@@ -610,6 +619,8 @@ def main():
         shutdown(provider, desk)
         print(f"{cfg.desktop} stopped.")
         return
+    if changing(CONFIG / "maintenance"):
+        raise ValueError("Wait for roster verification")
     start = time.monotonic()
     while time.monotonic() - start < 150:
         if provider.ready(desk, True):

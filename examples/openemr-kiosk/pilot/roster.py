@@ -4,6 +4,7 @@ The employee roster and the VM inventory are independent inputs. The registered
 callback selects the VM. File order and browser parameters never select it.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -42,6 +43,33 @@ def check_file(path, *, folder=False):
 def private(path):
     check_file(path)
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def fingerprint(site, desks, access, clinic, selected, scopes):
+    """Bind all effective records, including warm order and the clinic secrets."""
+    data = [
+        site.fingerprint(),
+        sorted(asset(d) for d in desks.values()),
+        access,
+        clinic,
+        [[asset(d), pin] for d, pin in selected.items()],
+        scopes,
+    ]
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def candidate_types(candidate):
+    # Only an offline reader or builder can opt into a proposed profile.
+    # The broker still resolves all hosts from the installed profile.
+    class ProposedClinic(ProxmoxDesktop):
+        def check_host(self):
+            candidate.for_desk(self)
+
+    class ProposedApplication(ApplicationDesktop):
+        def check_host(self):
+            candidate.for_desk(self)
+
+    return ProposedClinic, ProposedApplication
 
 
 def validate(desks, access, clinic, profile, entry, proxy):
@@ -107,7 +135,17 @@ def save(path, value):
 
 
 def stage(
-    root, *, entry, proxy, server, machines, employees, profile, lookup, candidate=None
+    root,
+    *,
+    entry,
+    proxy,
+    server,
+    machines,
+    employees,
+    profile,
+    lookup,
+    candidate=None,
+    review=None,
 ):
     """Create a new, unpublished version. Never edit a deployed assignment."""
     check_file(root, folder=True)
@@ -120,17 +158,7 @@ def stage(
             and server == candidate.origin("clinic")
         )
 
-        # These types exist only during this private build. Neither broker.read
-        # nor a serialized assignment can opt into a different deployment.
-        class ProposedClinic(ProxmoxDesktop):
-            def check_host(self):
-                candidate.for_desk(self)
-
-        class ProposedApplication(ApplicationDesktop):
-            def check_host(self):
-                candidate.for_desk(self)
-
-        clinical, application = ProposedClinic, ProposedApplication
+        clinical, application = candidate_types(candidate)
     by_host = {}
     for machine in machines:
         require(machine.keys() == {"host", "peer", "proxy", "node", "vmid", "uuid"})
@@ -197,6 +225,7 @@ def stage(
         profile,
         lookup,
         candidate=candidate,
+        review=review,
     )
 
 
@@ -212,6 +241,7 @@ def write_version(
     lookup,
     *,
     candidate=None,
+    review=None,
 ):
     check_file(root, folder=True)
     with tempfile.TemporaryDirectory(dir=root) as staging:
@@ -239,6 +269,19 @@ def write_version(
             with (folder / "prewarm.list").open("x") as out:
                 os.fchmod(out.fileno(), 0o600)
                 out.write(rows)
+        if review is not None:
+            require(candidate is not None)
+            ordered = prewarm.select(desks, rows.splitlines()) if selected else {}
+            save(
+                folder / "review.json",
+                {
+                    **review,
+                    "candidate": candidate.settings(),
+                    "contents": fingerprint(
+                        candidate, desks, access, clinic, ordered, profile
+                    ),
+                },
+            )
         # No shared "current" pointer. A partial set can never become active.
         version = root / ("roster-" + os.urandom(12).hex())
         folder.rename(version)

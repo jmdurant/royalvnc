@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Coordinate a drained roster change with the retained controller and manager."""
+
+import argparse
+import json
+import os
+import re
+import runpy
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from pilot import admin, deployment, observe, workspace
+from pilot.admin import need
+
+
+def changes(review, revision, cfg):
+    choices = review.proposal(revision)["changes"]
+    people = {p["key"]: p for p in map(admin.person, admin.staff(cfg))}
+    for item in choices:
+        who = people[item["person"]]
+        need(item["email"] == who["email"] and item["group"] in who["groups"])
+        need(item["state"] == "Planned" and item["application"] != "OpenEMR")
+    return choices
+
+
+def acceptance(app):
+    checks = app.health()
+    need(workspace.status_view.healthy(checks) and checks["vm"] == "stopped")
+    routes = app.routes()
+    need(len(routes) == 1 + 4 * len(app.cfg.profiles()) and all(routes.values()))
+    reader = runpy.run_path(str(HERE / "check-employee-routes"))["controller_report"]
+    return reader(app.cfg, app, "current")
+
+
+def run(args):
+    action, revision = args.action, args.revision
+    need(
+        (action == "check" and revision == "-")
+        or (action != "check" and re.fullmatch("[a-f0-9]{24}", revision))
+    )
+    need(bool(args.candidate) == (action in ("plan", "load")))
+    need(bool(args.original) == (action == "rollback"))
+    cfg = deployment.load(args.original) if args.original else deployment.load()
+    need(cfg.assignment == "https")
+    primary = workspace.single_clinic(cfg)
+    app = workspace.Workspace(cfg)
+    expected = cfg
+    data = b""
+    if action != "rollback":
+        counts = observe.counts(primary)
+        need(
+            not any(
+                counts[key]
+                for key in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
+            )
+        )
+    if action in ("load", "plan"):
+        expected = deployment.load(args.candidate)
+        need(
+            workspace.single_clinic(expected) == primary
+            and expected.profiles()[: len(cfg.profiles())] == cfg.profiles()
+        )
+        review = admin.Review(candidate=args.candidate)
+        rows = changes(review, revision, cfg)
+        need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)
+        need(workspace.status_view.healthy(app.health()))
+        data = json.dumps(
+            {"changes": rows, "candidate": expected.fingerprint()}
+        ).encode()
+    if action in ("check", "release"):
+        data = acceptance(app)
+        if action == "release":
+            # Recheck role-dependent assignments only when releasing the new set.
+            need(args.outcome in ("original", "candidate"))
+            if args.outcome == "candidate":
+                rows = changes(admin.Review(), revision, cfg)
+                need(
+                    all(
+                        any(
+                            m.vmid == r["vmid"] and m.application == r["application"]
+                            for m in cfg.profiles()
+                        )
+                        for r in rows
+                    )
+                )
+            data = json.dumps(
+                {"report": json.loads(data), "outcome": args.outcome}
+            ).encode()
+    if action != "rollback":
+        need(cfg == deployment.load())
+    cmd = shlex.join(
+        [
+            "sudo",
+            "-n",
+            "/usr/bin/python3",
+            "-B",
+            "-m",
+            "pilot.activation",
+            action,
+            cfg.fingerprint(),
+            revision,
+        ]
+    )
+    result = subprocess.run(
+        [*app.manager_ssh(), cfg.node, "cd /opt/dod-workspace && " + cmd],
+        input=data,
+        check=True,
+        capture_output=True,
+        timeout=245,
+    )
+    need(
+        json.loads(result.stdout)
+        == {"profile": expected.fingerprint(), "count": len(expected.profiles())}
+    )
+    print(f"Verified {action} for {len(expected.profiles())} desktop(s).")
+    if action in ("load", "rollback"):
+        print("Sign-ins remain closed. Verify the matching deployment before release.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action", choices=("check", "plan", "load", "rollback", "release")
+    )
+    parser.add_argument("revision", nargs="?", default="-")
+    parser.add_argument("--candidate", type=Path)
+    parser.add_argument("--original", type=Path)
+    parser.add_argument("--outcome", choices=("original", "candidate"))
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        need((args.action == "release") == bool(args.outcome))
+        run(args)
+    except (Exception, SystemExit):  # noqa: BLE001 - keep SSH output and staff details private
+        sys.exit(
+            "Roster operation unconfirmed. Check the manager journal and maintenance state before retrying."
+        )
+
+
+if __name__ == "__main__":
+    main()

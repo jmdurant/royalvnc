@@ -11,6 +11,19 @@ GUEST_PROFILE = Path("/usr/local/lib/dod-kiosk/deployment.json")
 VPN = ipaddress.IPv4Network("100.64.0.0/10")
 
 
+def changing(holds):
+    """Keep all grants closed across a broker restart or interrupted roster change."""
+    if holds is None:
+        return False
+    try:
+        (holds / "roster.pending").lstat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
 def hostname(value, role=None):
     # Only an installed, administrator-owned profile can allow a custom port.
     # The regular broker still accepts ordinary DNS names without any profile.

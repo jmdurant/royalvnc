@@ -26,6 +26,7 @@ from broker.handoff import Handoff
 from broker.workspace import Workspace
 from maintenance.identity import asset
 from pilot import (
+    activation,
     admin,
     admin_inventory,
     clinic,
@@ -814,6 +815,108 @@ def stage_provider(a, b, site, current):
     return version
 
 
+def load_provider(a, b, site, first, version):
+    """Use separate manager and reader files like the installed systemd services."""
+    base = replace(site, additional_desktops=())
+    config = lab.lab.resolve() / "manager"
+    reader = lab.lab.resolve() / "reader"
+    for folder in (config, config / "assignments", config / "maintenance", reader):
+        folder.mkdir()
+        # macOS /private/tmp can inherit group wheel, unlike the Linux manager.
+        os.chown(folder, -1, os.getegid())
+        folder.chmod(0o700 if folder == reader else 0o750)
+    for file in version.rglob("*"):
+        if file.is_file():
+            os.chown(file, -1, os.getegid())
+    layout = activation.Layout(config, reader, os.getegid())
+    files = {
+        key: (first / key).read_bytes()
+        for key in layout.paths(base)
+        if key != "deployment.json"
+    }
+    files["deployment.json"] = json.dumps(base.settings()).encode()
+    layout.replace(base, files)
+    # Account for the fixture's /openemr mount on the disposable host.
+    parse = deployment.parse
+
+    def mounted(data):
+        return MountedClinic(**vars(parse(data)))
+
+    revision = version.name.removeprefix("roster-")
+    change = activation.Transition(
+        layout, lab.lab.resolve(), revision, PROXY, scope_manifest()
+    )
+    lookup = directory_lookup((a, b))
+
+    class Services:
+        def stop(self):
+            assert layout.hold.is_file()
+
+        def drained(self, records):
+            # The two lab guests have no broker, launch path or employee sessions.
+            assert records.site == site and set(records.access["bindings"]) == {
+                a.key,
+                b.key,
+            }
+
+        def start(self, records):
+            assert layout.hold.is_file()
+            desks = directory(config / "assignments", ENTRY)
+            app = Workspace(
+                ENTRY,
+                PROXY,
+                desks,
+                {},
+                assignments=config / "assignments",
+                holds=config / "maintenance",
+                protected=True,
+                handoff=Handoff(
+                    roster.private(config / "clinic.json"), scope_manifest()
+                ),
+            )
+            assert all(
+                app.refusal(d) == "503 Service Unavailable" for d in desks.values()
+            )
+
+    def verify(records):
+        records.eligible(lookup)
+        nonce = secrets.token_hex(16)
+        peers = {site.for_desk(e.desk).peer_prefix + "-guests": e for e in (a, b)}
+        report = {
+            "ip": "100.80.0.9",
+            "profile": site.fingerprint(),
+            "nonce": nonce,
+            "peers": {name: e.desk.peer for name, e in peers.items()},
+            "owners": {
+                name: hashlib.sha256(f"{nonce}:{name}:{e.subject}".encode()).hexdigest()
+                for name, e in peers.items()
+            },
+        }
+        wrong = {**report, "owners": dict.fromkeys(peers, None)}
+        refused(lambda: records.routes(wrong))
+        records.routes(report)
+
+    with patch.object(deployment, "parse", side_effect=mounted):
+        prepared = change.prepare(base)
+        change.load(prepared, Services())
+        refused(
+            lambda: change.release(site, lambda r: r.eligible(directory_lookup((a,))))
+        )
+        assert layout.hold.is_file()
+        change.release(site, verify)
+    assert not layout.hold.exists()
+    # Keep the stale-map removal exercise independent of the drained cutover.
+    # Use the installed records, including the reader's copy, for this session.
+    suspension.BINDINGS = reader / "access.json"
+    link = lab.lab / "onboard"
+    link.symlink_to(config.name, target_is_directory=True)
+    link.replace(CURRENT)
+    print(
+        "PASS manager files loaded under hold, missing Directory user and wrong route owner denied, both grants released",
+        flush=True,
+    )
+
+
 def onboard(a, b, site):
     # Read VM inventory in the opposite order from the clinic registrations.
     # Use precisely the inputs accepted by the manager's provisioning tool.
@@ -844,9 +947,7 @@ def onboard(a, b, site):
     )
     CURRENT.symlink_to(first.name, target_is_directory=True)
     version = stage_provider(a, b, site, first)
-    link = lab.lab / "onboard"
-    link.symlink_to(version.name, target_is_directory=True)
-    link.replace(CURRENT)
+    load_provider(a, b, site, first, version)
     desks = directory(DESKS, ENTRY)
     assert desks == {e.desk.email: e.desk for e in (a, b)}
     rows = (CURRENT / "prewarm.list").read_text().splitlines()
@@ -969,6 +1070,7 @@ def offboard(a, b, site):
     link.replace(CURRENT)
     desks = directory(DESKS, ENTRY)
     assert desks == {b.desk.email: b.desk}
+    suspension.BINDINGS = CURRENT / "access.json"
     for path in ("clinic.json", "access.json"):
         assert set(roster.private(CURRENT / path)["bindings"]) == {b.key}
     rows = (CURRENT / "prewarm.list").read_text().splitlines()

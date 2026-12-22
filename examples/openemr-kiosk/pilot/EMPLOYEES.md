@@ -55,6 +55,51 @@ Use this after commissioning the new VMs. Keep the existing profile installed. S
 
 **Staging grants no access.** Confirm the OpenEMR registration and scopes against the actual clinic, guest identity, power permissions, proxy source, NetBird memberships, routes and TLS before a coordinated cutover. The retained Mac supervisor currently supports one clinical registration alongside named applications. A second clinical assignment requires its own API connection. The [two-provider exercise](#verify-two-employees) changes only a disposable roster.
 
+### Load, verify and release an application assignment
+
+Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles the manager side for additional named applications alongside one clinical desktop. The operator still commissions the actual VM, network, controller, edge and Mac. A second clinical user needs separate API relays on the retained supervisor. A removal or changed existing grant needs its own reviewed transition.
+
+1. Install matching [manager tools](#install-or-update) and [Mac agents](#refresh-the-retained-mac-agents). Reinstall the admin launchers after updating the checkout. Set up PHP and MariaDB on the operator's PATH. Save a private copy of the original Mac deployment file as `ORIGINAL` and preserve the existing controller, edge, agent and VM network settings. Set `CANDIDATE` to the new profile. Use a fresh [operator review](#stage-additions-from-the-operator-screen) and keep its 24-character `REVISION` without the roster prefix. Older receipts lack the current file fingerprints.
+2. Complete staging with each new VM online for the tunnel check. Then sign out of the desktops, check that tokens and saved approvals are clear, pause scheduled warm-ups and shut down the assigned and proposed VMs. Verify the operator can restore the previous configuration. Check the current site and plan the change without loading it.
+
+   ```sh
+   python3 -B pilot/activate-roster check
+   python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE"
+   ```
+
+   The check compares the installed route reader, TLS, NetBird memberships, current Google decisions, broker receipt and clinic configuration. The plan checks the selected OpenEMR group again, both sets of files, the current provider permissions, each VM UUID and power state, local suspensions and both Google two-step fields. The candidate network is checked at release. Any changed enrollment, identity or guest setup requires a fresh review.
+3. After the manager's 310-second idle window, explicitly load the reviewed files.
+
+   ```sh
+   python3 -B pilot/activate-roster load "$REVISION" --candidate "$CANDIDATE"
+   ```
+
+   The manager saves the original files in its private `/root/dod-rosters/before-<revision>/rollback.json`. Protect it like the clinic credentials. It creates `/etc/dod-workspace/maintenance/roster.pending` before stopping the broker and reader. Sign-ins and scheduled starts stay paused across restarts. It reloads both services, checks the broker invocation, the credentials loaded by systemd and the exact files. Failure triggers a restore attempt with access still closed. A power loss can require an explicit rollback. An interrupted SSH request gives an uncertain result. Inspect `sudo journalctl -t dod-roster`, the hold and the installed profile before retrying. Never remove the marker by hand.
+4. With the hold in place, finish the [secondary network](#keep-a-secondary-network-across-boots), group and route commissioning, including any required network pin migration. Install the matching profile on the controller, edge and Mac and restart the corresponding services. Verify the intended hosts, group membership, proxy trust, TLS and [signed-out routes](#check-netbird-routes-before-a-cutover). Review the enrolled guest's application restrictions and the operator's original choices. Reopen only after those checks.
+
+   ```sh
+   python3 -B pilot/activate-roster release "$REVISION" --outcome candidate
+   python3 -B pilot/activate-roster check
+   ```
+
+   A failed check keeps the hold. The dashboard shows **Sign-ins paused** when a current employee report is available. Release checks the matching profile, the installed network for every secondary guest, the fresh Directory and proxy decisions, exact Google group owners, clinic, signed-out routes and the loaded assignment set. Verify both choices in an employee session before resuming scheduled starts.
+5. To recover **before release**, restore the previous manager files with the original Mac profile. The command can run while the candidate profile is incomplete or the clinic is down.
+
+   ```sh
+   python3 -B pilot/activate-roster rollback "$REVISION" --original "$ORIGINAL"
+   ```
+
+   Restore the original deployment on the Mac, controller and edge, including its network paths. Remove unneeded external routes and power grants. Verify that every previous check passes before reopening.
+
+   ```sh
+   python3 -B pilot/activate-roster release "$REVISION" --outcome original
+   python3 -B pilot/activate-roster check
+   ```
+
+   The revision is single-use. An old backup cannot be replayed after release. Recovery never clears an account suspension. If access was already released, use [suspension and removal](#suspend-access-and-stage-removal) and a separately reviewed migration.
+
+For the repeatable test, run the [isolated service drill](../sso/module-tests/README.md#rehearse-a-roster-change-on-linux). It uses the installed broker and separate, private systemd invocations.
+
 ### Compare a separately prepared roster
 
 If a [complete roster input](#prepare-a-private-revision) already exists on the manager, use the following read-only comparison instead. Supply its filename as `BASENAME`. Run the first command, review and save, then exit the server and set `REVISION` to the saved identifier.
@@ -249,7 +294,7 @@ Expect both lab VMs to finish stopped. The test removes temporary tunnels and li
 
 For multiple desktops the clinic uses the complete site profile for the manager SSH connection. It also sends the individual desktop fingerprint in the request. The manager resolves the employee independently and rejects a missing or different desktop fingerprint, including during preflight. Use matching versions of `deployment.py`, `clinic.py`, `workspace.py` and `manager.py` when staging this feature. A single desktop retains the existing request format.
 
-First [run the paired clinic checks](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated exercise creates one private API path per assignment and checks the destination from each VM. The installed single-desktop supervisor refuses a multiple-desktop profile on its shared relay. Keep the live deployment unchanged until the dedicated relays, broker, guest leases and NetBird routes have all been commissioned.
+First [run the paired clinic checks](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated exercise creates one private API path per clinical assignment and checks the destination from each VM. The installed supervisor refuses multiple clinical desktops on its shared relay. Named applications have no clinic connection. Keep the live deployment unchanged until the dedicated relays, broker, guest leases and NetBird routes have all been commissioned.
 
 The shared bookmark uses the broker. For each desktop the controller must send `/workspace` to that broker, `/open` to the assigned guest launcher and `/` to the same guest's viewer. Each desktop needs a separate NetBird group and peer. Compare each generated group, peer and DNS name with the approved inventory. Verify each VM-scoped wake grant and each clinical callback independently. Named applications have no clinical callback.
 

@@ -28,6 +28,7 @@ FILES = (
     "pilot/roster.py",
     "proxmox/prewarm.py",
     "pilot/employees.py",
+    "pilot/activation.py",
 )
 INSTALL = r"""
 set -euo pipefail
@@ -35,6 +36,8 @@ umask 077
 cd /opt/dod-workspace
 exec 9>/run/dod-install-employees.lock
 flock -n 9
+test ! -e /etc/dod-workspace/maintenance/roster.pending
+test ! -L /etc/dod-workspace/maintenance/roster.pending
 for unit in dod-prewarm@plan.service dod-prewarm@run.service dod-prewarm.timer; do
     if systemctl is-active --quiet "$unit"; then exit 1; fi
 done

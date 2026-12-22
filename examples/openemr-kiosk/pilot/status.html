@@ -84,12 +84,14 @@ function render() {
     const current = fresh(data.checked,120);
     const values = Object.values(data.groups).flatMap(group => Object.values(group));
     const passing = values.filter(Boolean).length;
-    const ok = current && passing === values.length && data.vm !== 'unknown';
-    id('title').textContent = !current ? 'Status out of date' : !ok ? 'Check the workspace' :
+    const pending = data.employees?.roster_pending === true;
+    const ok = current && !pending && passing === values.length && data.vm !== 'unknown';
+    id('title').textContent = !current ? 'Status out of date' : pending ? 'Sign-ins paused' : !ok ? 'Check the workspace' :
         data.vm === 'stopped' ? 'Desktop asleep' : 'Desktop running';
     id('state').className = 'tag ' + (ok ? 'good' : 'bad');
-    id('state').textContent = current ? passing + ' of ' + values.length + ' checks passed' : 'Refresh required';
+    id('state').textContent = !current ? 'Refresh required' : pending ? 'Roster review' : passing + ' of ' + values.length + ' checks passed';
     id('detail').textContent = !current ? 'Refresh this page. If the time stays the same, check the Mac supervisor.' :
+        pending ? 'Verify the loaded assignments and routes before reopening the workspace.' :
         !ok ? 'Resolve the failed checks below before a sign-in test.' :
         data.vm === 'stopped' ? 'The assigned desktop can start on demand.' :
         'Workspace services passed their latest checks.';

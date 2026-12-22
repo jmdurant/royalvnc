@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from access import policy
-from broker.assignment import directory
+from broker.assignment import changing, directory
 from maintenance.identity import asset
 from proxmox.desktop import Proxmox, clone_uuid
 
@@ -84,7 +84,8 @@ def broker_receipt(desks):
 def eligible(desk, expected, embedded):
     key = asset(desk)
     # Fail closed even on an inaccessible hold directory or a dangling marker.
-    if any(p.name == key for p in (CONFIG / "maintenance").iterdir()):
+    holds = CONFIG / "maintenance"
+    if changing(holds) or any(p.name == key for p in holds.iterdir()):
         return False
     if embedded and not policy.proxy_source(key):
         return False
