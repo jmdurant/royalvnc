@@ -101,6 +101,35 @@ class ControllerTests(unittest.TestCase):
         self.assertNotIn("lab_proxy.py", LOCAL["ACTIONS"]["verify"])
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
+    def test_gateway_rehearsal_brings_its_own_platform_profile_reader(self):
+        command = "rehearse-gateway-tls"
+        script = LOCAL["ACTIONS"][command]
+        with tarfile.open(
+            fileobj=io.BytesIO(LOCAL["archive"](self.lab, command))
+        ) as bundle:
+            names = bundle.getnames()
+            self.assertEqual(len(names), len(set(names)))
+            self.assertEqual(
+                bundle.extractfile("deployment.py").read(),
+                (ROOT / "pilot/deployment.py").read_bytes(),
+            )
+            self.assertNotIn("deployment.json", names)
+            self.assertNotIn("pilot.py", names)
+            self.assertTrue(
+                {
+                    "lab_gateway.py",
+                    "platform_caddy.py",
+                    "platform.Caddyfile",
+                    "Caddyfile",
+                    "render-routes",
+                    "check-platform-login",
+                }.issubset(names)
+            )
+            for file in names:
+                self.assertIn('"$tmp"/' + file, script)
+        self.assertTrue(script.startswith(LOCAL["CHECK"]))
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+
     def test_disk_transfer_refuses_reuse_and_preserves_data_on_failure(self):
         place = LOCAL["place_disk"]
         with tempfile.TemporaryDirectory() as directory:

@@ -6,6 +6,7 @@ import contextlib
 import html
 import http.client
 import io
+import ipaddress
 import json
 import os
 import re
@@ -127,7 +128,19 @@ OPTIONS = """{
 """
 
 
-def request(path, host, site, uri, *, method="GET"):
+@contextlib.contextmanager
+def connect(destination, port):
+    if isinstance(destination, ipaddress.IPv4Address):
+        with socket.create_connection((str(destination), port), timeout=8) as raw:
+            yield raw
+    else:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
+            raw.settimeout(8)
+            raw.connect(str(destination))
+            yield raw
+
+
+def request(destination, host, site, uri, *, method="GET"):
     """Verify browser TLS for the original hostname. Do not follow redirects or save cookies."""
     # Reject unencoded controls or spaces in links from upstream pages.
     require(
@@ -135,26 +148,26 @@ def request(path, host, site, uri, *, method="GET"):
         "unexpected request path",
     )
     trust = ssl.create_default_context()
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw:
-        raw.settimeout(8)
-        raw.connect(str(path))
-        with trust.wrap_socket(raw, server_hostname=host) as sock:
-            authority = host if site.https_port == 443 else f"{host}:{site.https_port}"
-            sock.sendall(
-                (
-                    f"{method} {uri} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/html\r\n"
-                    "Content-Length: 0\r\nConnection: close\r\n\r\n"
-                ).encode("ascii")
+    with (
+        connect(destination, site.https_port) as raw,
+        trust.wrap_socket(raw, server_hostname=host) as sock,
+    ):
+        authority = host if site.https_port == 443 else f"{host}:{site.https_port}"
+        sock.sendall(
+            (
+                f"{method} {uri} HTTP/1.1\r\nHost: {authority}\r\nAccept: text/html\r\n"
+                "Content-Length: 0\r\nConnection: close\r\n\r\n"
+            ).encode("ascii")
+        )
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            data = response.read(256 * 1024 + 1)
+            require(
+                len(data) <= 256 * 1024
+                and len(response.headers.get_all("Location", [])) <= 1,
+                "unexpected response",
             )
-            with http.client.HTTPResponse(sock) as response:
-                response.begin()
-                data = response.read(256 * 1024 + 1)
-                require(
-                    len(data) <= 256 * 1024
-                    and len(response.headers.get_all("Location", [])) <= 1,
-                    "unexpected response",
-                )
-                return response.status, response.getheader("Location", ""), data
+            return response.status, response.getheader("Location", ""), data
 
 
 @contextlib.contextmanager
@@ -263,41 +276,96 @@ def google_entry(target):
             )
 
 
+def entry(site, fetch, *, direct=False, issuer=None):
+    """Verify each browser-facing hop and the controller behind the login host."""
+    identity = site if issuer is None else issuer
+    for host in site.plan()["dns"]:
+        require(fetch(host, "/_pilot/tls")[0] == 204, "browser TLS")
+    login = site.host("login")
+    status, _, body = fetch(login, "/oauth2/.well-known/openid-configuration")
+    require(status == 200, "login discovery")
+    doc = json.loads(body, object_pairs_hook=deployment.unique)
+    base = identity.origin("login") + "/oauth2"
+    require(
+        isinstance(doc, dict)
+        and all(
+            doc.get(key) == base + suffix
+            for key, suffix in (
+                ("issuer", ""),
+                ("authorization_endpoint", "/auth"),
+                ("jwks_uri", "/keys"),
+                ("token_endpoint", "/token"),
+            )
+        ),
+        "NetBird issuer and endpoints",
+    )
+    for role, uri, method in (
+        ("login", "/oauth2/auth/local", "GET"),
+        ("login", "/oauth2/token", "POST"),
+        ("login", "/oauth2/userinfo", "GET"),
+        ("clinic", "/oauth2/default/token", "POST"),
+    ):
+        # Direct browser requests hit the gateway fallback. The platform
+        # explicitly blocks these requests before reaching that gateway.
+        expected = 503 if direct and role == "login" else 403
+        require(fetch(site.host(role), uri, method)[0] == expected, "private routes")
+    # Never wake a guest. Use only signed-out GETs on employee routes.
+    for member in site.profiles():
+        for endpoint in ("/workspace", "/open", "/"):
+            status, target, _ = fetch(member.host("desktop"), endpoint)
+            authorization(identity, status, target)
+    status, target, _ = fetch(site.host("workspace"), "/")
+    return authorization(identity, status, target)
+
+
+def candidate_checks(site, gateway):
+    require(site.assignment == "https" and not site.application, "HTTPS deployment")
+    targets = [
+        (
+            "workspace gateway",
+            deployment.gateway_address(gateway, site.platform_ip),
+            True,
+        )
+    ]
+    if site.platform_ip:
+        targets.append(
+            ("platform", deployment.private_address(site.platform_ip), False)
+        )
+    for name, destination, direct in targets:
+
+        def fetch(host, uri, method="GET", *, destination=destination):
+            return request(destination, host, site, uri, method=method)
+
+        try:
+            entry(site, fetch, direct=direct)
+        except Refusal as exc:
+            raise Refusal(name + " " + str(exc)) from None
+        except (
+            OSError,
+            KeyError,
+            TypeError,
+            ValueError,
+            http.client.HTTPException,
+        ) as exc:
+            raise Refusal(name + " (" + type(exc).__name__ + ")") from None
+        print(
+            "PASS", name, "TLS, discovery, private routes and signed-out S256 redirects"
+        )
+
+
 def trial(site, gateway, store, image, client_id, connector=None, *, google=False):
     with proxy(site, gateway, store, image, connector) as path:
 
-        def fetch(role, uri, method="GET", *, member=site):
-            return request(path, member.host(role), site, uri, method=method)
+        def fetch(host, uri, method="GET"):
+            return request(path, host, site, uri, method=method)
 
-        for host in site.plan()["dns"]:
-            status, _, _ = request(path, host, site, "/_pilot/tls")
-            require(status == 204, "trusted platform to gateway TLS")
-        login = site.origin("login")
-        status, _, body = fetch("login", "/oauth2/.well-known/openid-configuration")
-        require(
-            status == 200 and json.loads(body)["issuer"] == login + "/oauth2",
-            "NetBird issuer",
-        )
-        for role, uri, method in (
-            ("login", "/oauth2/auth/local", "GET"),
-            ("login", "/oauth2/token", "POST"),
-            ("login", "/oauth2/userinfo", "GET"),
-            ("clinic", "/oauth2/default/token", "POST"),
-        ):
-            require(fetch(role, uri, method)[0] == 403, "private routes")
-        # Never trigger a wake POST on the installed site. All routes here
-        # are the same signed-out GETs the Mac supervisor already checks.
-        for member in site.profiles():
-            for endpoint in ("/workspace", "/open", "/"):
-                status, target, _ = fetch("desktop", endpoint, member=member)
-                authorization(site, status, target)
-        status, target, _ = fetch("workspace", "/")
-        start = authorization(site, status, target)
-        status, target, body = fetch("login", start)
+        start = entry(site, fetch)
+        login = site.host("login")
+        status, target, body = fetch(login, start)
         if connector is None:
             require(status == 200, "NetBird method selection page")
             connector, button = choice(start, body)
-            status, target, _ = fetch("login", button)
+            status, target, _ = fetch(login, button)
         verify_google(site, status, target, client_id)
         if google:
             google_entry(target)
@@ -432,10 +500,29 @@ if __name__ == "__main__":
         action="store_true",
         help="Print the verified NetBird connector name alone for the platform renderer",
     )
+    parser.add_argument(
+        "--candidate",
+        type=Path,
+        help="Check a candidate deployment before switching DNS",
+    )
+    parser.add_argument(
+        "--gateway", help="Private workspace gateway IPv4 address for --candidate"
+    )
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        if args.worker:
+        if args.candidate is not None or args.gateway is not None:
+            if (
+                not (args.candidate and args.gateway)
+                or args.worker
+                or args.google
+                or args.connector_id
+            ):
+                parser.error(
+                    "Use --candidate and --gateway together without other options"
+                )
+            candidate_checks(deployment.load(args.candidate), args.gateway)
+        elif args.worker:
             worker(args.worker, args.google, args.connector_id)
         else:
             run(args.google, args.connector_id)

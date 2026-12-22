@@ -185,28 +185,15 @@ For an import-only rollback, reinstall the saved file, validate and signal the w
 
 ## Verify and roll back
 
-Test both IPs from an authorized operator network before changing employee DNS. Run from the kiosk checkout with the candidate profile. The following requests use the normal trust store, no credentials and no redirects. They do not modify DNS.
+Before switching DNS, run this from the kiosk checkout on an authorized operator machine that can reach the private listeners. Use the owner-controlled HTTPS profile and gateway address from [the rendering step](#generate-the-platform-import). The check connects directly to the selected IPs and preserves the configured HTTPS port, TLS server name and HTTP authority. It uses the normal trust store, sends no credentials, follows no redirects and writes no DNS records.
 
 ```sh
-python3 -B - "$CANDIDATE" "$GATEWAY_IP" <<'PY'
-import subprocess, sys
-from pathlib import Path
-from pilot import deployment
-site = deployment.load(Path(sys.argv[1]))
-gateway = deployment.gateway_address(sys.argv[2], site.platform_ip)
-for name in site.plan()["dns"]:
-    for ip in (gateway, site.platform_ip):
-        code = subprocess.check_output([
-            "curl", "-q", "--noproxy", "*", "--max-time", "8", "-sS",
-            "--resolve", f"{name}:{site.https_port}:{ip}",
-            "-o", "/dev/null", "-w", "%{http_code}",
-            f"https://{name}:{site.https_port}/_pilot/tls"
-        ], text=True)
-        print(name, ip, code)
-        if code != "204":
-            raise SystemExit(1)
-PY
+python3 -B pilot/check-platform-login --candidate "$CANDIDATE" --gateway "$GATEWAY_IP"
 ```
+
+Expect a pass for the workspace gateway and a second pass for the platform when `platform_ip` is set. The command checks every hostname, the issuer and its authorization, key and token URLs, blocked private routes and the signed-out workspace and desktop redirects. It skips the wake POST. A direct profile checks only the gateway. This command can run without access to the controller's SSH account.
+
+**Stop if discovery fails.** The TLS health endpoint and a valid login redirect can both succeed when the gateway trusts an old controller certificate. The login host then returns HTTP 502 on discovery. Check the [mounted trust copies](SETUP.md#check-the-controller-trust-copies) and the controller itself. Recheck both addresses before changing DNS. The [Mac lab](LOCAL-CONTROLLER.md#test-both-caddy-paths-through-a-trust-change) reproduces this failure without using employee hostnames.
 
 - Require private-only reachability and deny ordinary clients direct access to the inner gateway when platform policy requires it. Check the public network cannot reach either listener. A browser request to the platform login token or user information endpoint or clinic API must return 403. Do not send real credentials to denial probes.
 - After switching, repeat with normal DNS. Run `python3 -B pilot/workspace.py check`, `routes`, `employees` and [employee route acceptance](SETUP.md#employee-route-acceptance). Verify one assigned Google login with enforced MFA, one unassigned denial, the viewer connection, a synthetic search, revocation and logout. Test reconnect after a platform reload.

@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 direct and platform Caddy during controller rotation
+
+Ran [the combined rehearsal](pilot/LOCAL-CONTROLLER.md#test-both-caddy-paths-through-a-trust-change) in the retained Linux VM on the Mac. The first attempt found an older installed deployment reader without platform support. The test now stages the matching reader with the renderers. The controller's installed files stay in place.
+
+Both Caddy paths reproduced a partial outage during cutover and again during rollback. With the gateway still trusting the previous controller leaf, the TLS probe returned 204 and the workspace returned a valid S256 redirect. Login discovery returned 502 through **both** listeners. The [candidate check](pilot/CADDY.md#verify-and-roll-back) correctly refused to proceed at discovery. After remounting the current certificate, both paths passed all host checks, four discovery fields, local password and private endpoint denials and five signed-out redirects. The outer Caddy stayed up. The original lab certificate, empty inventory and normal peer verification passed afterward.
+
+The Mac also passed the new candidate check against the direct employee gateway using its VPN address and the public certificate names. The separate temporary platform check verified the chooser and Google-only authorization redirect. No employee DNS change, sign-in, consent or live certificate rotation occurred. Staged employee routes passed. The stricter installed comparison detected older controller modules. All 524 Python tests passed.
+
 ## December 22 proxy registration across controller rotation
 
 Ran [the proxy and peer rehearsal](pilot/LOCAL-CONTROLLER.md#check-registered-proxy-and-peer-recovery) on the Mac's isolated Linux controller. The first attempt stopped before changing trust because an empty controller has no assigned desktop group. The harness now creates a temporary, empty group from the lab profile and verifies its removal.

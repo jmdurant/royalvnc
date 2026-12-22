@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlencode
 
-from netbird import pilot
+from netbird import lab_gateway, pilot
 from pilot import deployment, platform_caddy, workspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -332,6 +332,125 @@ class LoginRehearsalTests(unittest.TestCase):
                 "state": "fixture",
             }
         )
+
+    def candidate_response(self, address, host, site, uri, *, method="GET"):
+        if uri == "/_pilot/tls":
+            return 204, "", b""
+        if uri.endswith("/openid-configuration"):
+            issuer = self.login + "/oauth2"
+            return (
+                200,
+                "",
+                json.dumps(
+                    {
+                        "issuer": issuer,
+                        "authorization_endpoint": issuer + "/auth",
+                        "token_endpoint": issuer + "/token",
+                        "jwks_uri": issuer + "/keys",
+                    }
+                ).encode(),
+            )
+        if host in (site.host("login"), site.host("clinic")):
+            return (
+                (
+                    503
+                    if host == site.host("login") and str(address) == GATEWAY
+                    else 403
+                ),
+                "",
+                b"",
+            )
+        return 302, self.auth + self.query, b""
+
+    def test_check_each_candidate_ip_without_dns_wake_or_google(self):
+        run = self.probe["candidate_checks"]
+        site = replace(self.site, platform_ip=LISTENER)
+        calls = []
+
+        def reply(*args, **kwargs):
+            calls.append((str(args[0]), args[1], args[3], kwargs["method"]))
+            return self.candidate_response(*args, **kwargs)
+
+        with patch.dict(run.__globals__, request=reply), redirect_stdout(io.StringIO()):
+            run(site, GATEWAY)
+            for dest in (GATEWAY, LISTENER):
+                observed = [
+                    (host, uri, method) for ip, host, uri, method in calls if ip == dest
+                ]
+                self.assertEqual(len(observed), 13)
+                self.assertEqual(
+                    {host for host, _, _ in observed}, set(site.plan()["dns"])
+                )
+                self.assertIn(
+                    (site.host("clinic"), "/oauth2/default/token", "POST"), observed
+                )
+                self.assertNotIn(
+                    (site.host("desktop"), "/workspace/wake", "POST"), observed
+                )
+                self.assertNotIn((site.host("login"), "/oauth2/auth", "GET"), observed)
+            calls.clear()
+            run(self.site, GATEWAY)
+            self.assertEqual({r[0] for r in calls}, {GATEWAY})
+            calls.clear()
+            for bad in ("", "127.0.0.1", "192.0.2.1", "10.0.0.4", "1.1.1.1"):
+                with self.assertRaises(ValueError):
+                    run(site, bad)
+            with self.assertRaises(ValueError):
+                run(replace(self.site, platform_ip=GATEWAY), GATEWAY)
+            self.assertFalse(calls)
+
+    def test_preflight_denies_partial_outage_wrong_authority_or_open_api(self):
+        run = self.probe["candidate_checks"]
+        site = replace(self.site, platform_ip=LISTENER)
+        for stop in (GATEWAY, LISTENER):
+            for path, failure in (
+                ("/oauth2/.well-known/openid-configuration", (502, "", b"")),
+                (
+                    "/oauth2/.well-known/openid-configuration",
+                    (200, "", b'{"issuer":"https://other.invalid/oauth2"}'),
+                ),
+                (
+                    "/oauth2/.well-known/openid-configuration",
+                    (200, "", b'{"private":"opaque", "private":"two"}'),
+                ),
+                ("/oauth2/default/token", (200, "", b"private")),
+                ("/oauth2/auth/local", (302, "https://other.invalid", "")),
+                ("/workspace", (302, "https://other.invalid/private", "")),
+            ):
+
+                def reply(*args, stop=stop, path=path, failure=failure, **kwargs):
+                    if str(args[0]) == stop and args[3] == path:
+                        return failure
+                    return self.candidate_response(*args, **kwargs)
+
+                with (
+                    patch.dict(run.__globals__, request=reply),
+                    redirect_stdout(io.StringIO()),
+                    self.assertRaises(self.probe["Refusal"]) as error,
+                ):
+                    run(site, GATEWAY)
+                self.assertNotIn("opaque", str(error.exception))
+                self.assertNotIn("other.invalid", str(error.exception))
+
+    def test_lab_caddy_only_binds_loopback_and_uses_the_configured_authorities(self):
+        for port in (443, 19876):
+            site = replace(self.site, https_port=port)
+            inner, outer = lab_gateway.configs(site)
+            self.assertEqual(outer.count("bind " + lab_gateway.OUTER + "\n"), 4)
+            self.assertIn("tls_trust_pool file /run/controller.crt", inner)
+            self.assertIn("bind {$DOD_PRIVATE_IP}\n", inner)
+            self.assertIn("tls_server_name " + site.host("desktop"), outer)
+            self.assertIn("header_up Host " + site.authority("desktop") + "\n", outer)
+            for text in (inner, outer):
+                for forbidden in (
+                    "tls_insecure_skip_verify",
+                    "acme",
+                    "cloudflare",
+                    "vr2fit",
+                    "desk02",
+                    "100.64.0.",
+                ):
+                    self.assertNotIn(forbidden, text)
 
     def test_google_connector_is_optional_and_bounded(self):
         site = replace(self.site, platform_ip=LISTENER)

@@ -222,6 +222,34 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn("Docker", str(failure.exception))
             self.assertNotIn("private", str(failure.exception))
 
+    def test_employee_acceptance_requires_discovery_even_with_all_redirects(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            verify = runpy.run_path(str(ROOT / "pilot/check-employee-routes"))[
+                "verify_entry"
+            ]
+        app = Mock()
+        app.cfg = self.pair()
+        app.routes.return_value = dict.fromkeys(range(9), True)
+        app.probe.side_effect = [
+            False,
+            TimeoutError("sensitive"),
+            ValueError("invalid"),
+            True,
+            True,
+        ]
+        for _ in range(3):
+            with self.assertRaisesRegex(SystemExit, "Login discovery failed"):
+                verify(app)
+            app.probe.assert_called_with("login", discovery=True)
+            app.routes.assert_not_called()
+        self.assertEqual(verify(app), 9)
+        app.routes.return_value[8] = False
+        with self.assertRaisesRegex(SystemExit, "Signed-out route"):
+            verify(app)
+
     def test_edge_verification_diagnostics_keep_commands_private(self):
         with (
             patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),

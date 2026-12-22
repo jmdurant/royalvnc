@@ -38,6 +38,17 @@ ROTATION = (
     "netbird/retained_proxy.py",
     "netbird/enroll.py",
 )
+GATEWAY = (
+    *ROTATION,
+    "netbird/lab_gateway.py",
+    "pilot/deployment.py",
+    "pilot/Caddyfile",
+    "pilot/platform.Caddyfile",
+    "pilot/platform_caddy.py",
+    "pilot/check-platform-login",
+    "pilot/render-routes",
+    "pilot/clinic_routes.py",
+)
 LAB = "dod-controller-lab"
 TEMPLATE = ROOT / "pilot/controller.yaml"
 
@@ -95,7 +106,12 @@ def pin_controller(machine, manager):
     print("PASS pinned controller SSH identity")
 
 
-PAYLOADS = {"init": FILES, "verify": PROBES, "rehearse-proxy-tls": ROTATION}
+PAYLOADS = {
+    "init": FILES,
+    "verify": PROBES,
+    "rehearse-proxy-tls": ROTATION,
+    "rehearse-gateway-tls": GATEWAY,
+}
 
 
 def archive(cfg, command="init"):
@@ -248,6 +264,9 @@ python3 -Bu "$tmp/check_peers.py" --proxy
     ),
     "rehearse-proxy-tls": probe_action(
         "rehearse-proxy-tls", 'python3 -Bu "$tmp/lab_proxy.py"'
+    ),
+    "rehearse-gateway-tls": probe_action(
+        "rehearse-gateway-tls", 'python3 -Bu "$tmp/lab_gateway.py"'
     ),
     "sleep": CHECK
     + """
@@ -502,7 +521,7 @@ def main():
         args.command = "health"
     if args.command in ("credentials", "renew-token", "rotate-token"):
         return lab_token(site, cfg, args.command)
-    if args.command in ("verify", "rehearse-proxy-tls"):
+    if args.command in PAYLOADS and args.command != "init":
         lab_token(site, cfg, "renew-token")
     if args.command == "wake" and state(cfg.controller) == "Stopped":
         disk = (instance(cfg.controller) / "disk").resolve(strict=True)

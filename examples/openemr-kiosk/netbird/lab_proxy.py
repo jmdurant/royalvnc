@@ -113,6 +113,29 @@ def check_mount(cid, path, expected):
     )
 
 
+def create_cert(stem, name, ext):
+    tls.command(
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=" + name,
+        "-addext",
+        ext,
+        "-keyout",
+        str(stem.with_suffix(".key")),
+        "-out",
+        str(stem.with_suffix(".crt")),
+    )
+
+
 def certificates(root, cfg):
     folder = root / "tls"
     folder.mkdir()
@@ -127,26 +150,7 @@ def certificates(root, cfg):
             + cfg.host("desktop"),
         ),
     ):
-        tls.command(
-            "openssl",
-            "req",
-            "-x509",
-            "-newkey",
-            "ec",
-            "-pkeyopt",
-            "ec_paramgen_curve:prime256v1",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=" + name,
-            "-addext",
-            ext,
-            "-keyout",
-            str(stem.with_suffix(".key")),
-            "-out",
-            str(stem.with_suffix(".crt")),
-        )
+        create_cert(stem, name, ext)
     return tls.restricted(root / "broker.crt")
 
 
@@ -233,14 +237,17 @@ def running(cfg, record, pin, broker):
         remove_proxy(record["name"], cfg)
 
 
+PROBES = (
+    ("workspace", "/", "GET"),
+    ("desktop", "/workspace", "GET"),
+    ("desktop", "/open", "GET"),
+    ("desktop", "/", "GET"),
+    ("desktop", "/workspace/wake", "POST"),
+)
+
+
 def redirects(cfg, record):
-    for role, path, method in (
-        ("workspace", "/", "GET"),
-        ("desktop", "/workspace", "GET"),
-        ("desktop", "/open", "GET"),
-        ("desktop", "/", "GET"),
-        ("desktop", "/workspace/wake", "POST"),
-    ):
+    for role, path, method in PROBES:
         retained_proxy.probe(LocalIssuer(cfg), record["port"], role, path, method)
         print("PASS", role, method, path, "requires sign-in")
 
@@ -250,7 +257,7 @@ def remove_cluster(domain):
         pilot.api(proxy.CLUSTERS + "/" + domain, "DELETE")
 
 
-def exercise(root, cfg, clients, original):
+def exercise(root, cfg, clients, original, gateway=None):
     broker = certificates(root, cfg)
     targets = {role: row[0] for role, row in clients.identity.items()}
     targets[cfg.peer_prefix + "-guests"] = targets.pop("guests")
@@ -272,6 +279,11 @@ def exercise(root, cfg, clients, original):
             "token": token["plain_token"],
         }
 
+        if gateway:
+            check_gateway = cleanup.enter_context(
+                gateway(root, cfg, record, original, clients.label)
+            )
+
         def phase(label, pin):
             print("Checking", label, "controller and proxy")
             clients.check(pin)
@@ -286,6 +298,8 @@ def exercise(root, cfg, clients, original):
                 require(len(routes) == len(specs))
                 readback(cfg, record, routes)
                 redirects(cfg, record)
+                if gateway:
+                    check_gateway(label, pin)
                 print(
                     "PASS",
                     label,
@@ -302,7 +316,7 @@ def exercise(root, cfg, clients, original):
         phase("restored", original)
 
 
-def main():
+def main(gateway=None):
     with tls.locked_lab():
         providers, groups, _ = pilot.inspect_pilot()
         require(
@@ -329,7 +343,7 @@ def main():
             clients = Clients(Path(tmp), groups)
             try:
                 clients.register(original)
-                exercise(Path(tmp), cfg, clients, original)
+                exercise(Path(tmp), cfg, clients, original, gateway)
             finally:
                 remove_test_peers(clients.label, clients.names)
         pilot.require_empty()

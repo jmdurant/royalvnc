@@ -196,6 +196,23 @@ def verify_manager(cfg, app, report):
         )
 
 
+def verify_entry(app):
+    # The proxy can issue every redirect even when Caddy no longer trusts the
+    # controller. Confirm the issuer through the actual employee DNS path too.
+    try:
+        ready = app.probe("login", discovery=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        ready = False
+    if not ready:
+        raise SystemExit(
+            "Login discovery failed. Check the private gateway and controller trust."
+        )
+    routes = app.routes()
+    if len(routes) != 1 + 4 * len(app.cfg.profiles()) or not all(routes.values()):
+        raise SystemExit("Signed-out route acceptance failed")
+    return len(routes)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -210,11 +227,9 @@ def main():
     app = Workspace(cfg)
     report = controller_report(cfg, app, "current" if args.installed else "stage")
     verify_manager(cfg, app, report)
-    routes = app.routes()
-    if len(routes) != 1 + 4 * len(cfg.profiles()) or not all(routes.values()):
-        raise SystemExit("Signed-out route acceptance failed")
+    count = verify_entry(app)
     print(
-        f"PASS controller peers, Google memberships, Directory approvals, clinic bindings, active routes, TLS pin, {len(routes)} signed-out checks and isolated two-desktop Caddy validation"
+        f"PASS controller peers, Google memberships, Directory approvals, clinic bindings, active routes, TLS pin, login discovery, {count} signed-out checks and isolated two-desktop Caddy validation"
     )
 
 

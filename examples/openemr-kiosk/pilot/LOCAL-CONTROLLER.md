@@ -109,6 +109,23 @@ Require these results on the original certificate, on its replacement and after 
 
 The [test record](../TESTING.md#december-22-proxy-registration-across-controller-rotation) covers normal rollback and an injected exception. After a hard stop, follow the [controller recovery procedure](#rehearse-controller-certificate-rotation-with-a-real-guest) first. Confirm the operator, profile fingerprint and original served certificate. Inspect the private lab for an interrupted run before retrying. Match any leftover proxy to the random `dod-rotation-` name, profile label and `private/proxy-test-*` mount. Match peer containers by the same run's `dod.netbird.test` label and their enrollment records. Remove only confirmed fixtures, including the two service records, temporary registration and cluster, peer records, remaining one-use keys and empty temporary group. Verify no mounts still reference the temporary files before retiring them. Stop and reconcile any ambiguity. Leave the controller volume and recovery owner intact.
 
+### Test both Caddy paths through a trust change
+
+This extends the [registered proxy rehearsal](#check-registered-proxy-and-peer-recovery) with two real Caddy processes. Use the same empty lab, with the profile's HTTPS port free on the two loopback addresses. Run this command in place of `rehearse-proxy-tls` for a complete proxy and gateway check.
+
+```sh
+set -eu
+python3 -B pilot/local-controller "$CONTROL" health
+python3 -B pilot/local-controller "$CONTROL" rehearse-gateway-tls
+python3 -B pilot/local-controller "$CONTROL" verify
+```
+
+The harness stages the current platform-aware profile reader, route generator and both Caddyfiles in the VM. It uses the pinned controller Caddy image and private test certificates. Certificate issuance and the clinical Unix socket import are omitted. Only loopback listeners are opened. Each TLS hop verifies its own peer. The outer Caddy stays running throughout both changes. The inner gateway keeps its old read-only controller pin until the test confirms the login failure from both addresses. It is then recreated with the current pin.
+
+On **each** switch expect a successful TLS probe and a valid workspace redirect alongside a 502 response from login discovery, followed by successful discovery, blocked private routes and five signed-out redirects per path. The same [pre-DNS check](CADDY.md#verify-and-roll-back) used on a candidate must reject the stale pin. For hard interruptions, include the two test Caddy containers in the [run-specific cleanup](#check-registered-proxy-and-peer-recovery). Confirm the loopback listeners are gone. Never remove the controller's own Caddy.
+
+See the [recorded result](../TESTING.md#december-22-direct-and-platform-caddy-during-controller-rotation). This exercise does not issue a public certificate, configure Google or start an employee desktop.
+
 ### Stop or restart the lab
 
 After verifying no test is active, use `limactl stop "$CONTROL"` for a graceful shutdown of just the lab VM. Run `wake` to start it again. To exercise Docker restart policies independently, use `limactl start --tty=false "$CONTROL"` followed by `health` and `check`. To stop only the empty lab containers, use `python3 -B pilot/local-controller "$CONTROL" sleep`. An explicit Compose stop persists until `wake`. Do not run `down -v`, clone a configured identity, or remove the retained disks.
