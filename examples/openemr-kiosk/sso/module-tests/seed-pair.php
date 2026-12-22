@@ -6,6 +6,7 @@ use OpenEMR\Common\Acl\AclExtended;
 use OpenEMR\Common\Auth\AuthUtils;
 use OpenEMR\Common\Auth\OpenIDConnect\Repositories\ClientRepository;
 use OpenEMR\Common\Uuid\UuidRegistry;
+use OpenEMR\Modules\WorkspaceSso\StaffDirectory;
 
 $base = getcwd();
 if (PHP_SAPI !== 'cli' || getenv('LAB') !== $base || !is_file('pair-lab')
@@ -67,6 +68,38 @@ function clinician(string $username, string $staffEmail): array
 }
 $primary = clinician('labfirst', 'first@alias.invalid');
 $secondary = clinician('labsecond', 'second@alias.invalid');
+// The retained clinical account is never touched. Only the disposable
+// installer's account is temporarily linked for the directory exercise.
+require_once "$root/interface/modules/custom_modules/oe-module-workspace-sso/src/StaffDirectory.php";
+$original = sqlQueryNoLog("SELECT google_signin_email,authorized FROM users WHERE id=1");
+// As in SimClinic's QA reviewer fixture, administrative and clinical privileges differ.
+sqlStatementNoLog("UPDATE users SET authorized=0,google_signin_email=? WHERE id=1", ['operator@example.invalid']);
+try {
+    $linked = array_column(StaffDirectory::linked(), null, 'email');
+    if (count($linked) !== 3 || $linked['operator@example.invalid']['groups'] !== ['Administrators']
+        || $linked[$primary['staffEmail']]['groups'] !== ['Clinicians']
+        || $linked[$secondary['staffEmail']]['groups'] !== ['Clinicians']
+        || $linked['operator@example.invalid']['authorized']
+        || !$linked[$primary['staffEmail']]['authorized']
+        || $linked[$primary['staffEmail']]['uuid'] !== $primary['uuid']) {
+        throw new RuntimeException('Unexpected OpenEMR groups');
+    }
+    file_put_contents("$base/staff-review.json", json_encode(array_values($linked), JSON_THROW_ON_ERROR));
+    sqlStatementNoLog("UPDATE users SET active=0 WHERE id=1");
+    if (count(StaffDirectory::linked()) !== 2) {
+        throw new RuntimeException('Inactive operator listed');
+    }
+    sqlStatementNoLog("UPDATE users SET active=1 WHERE id=1");
+    AclExtended::addUserAros('labclinician', ['Clinicians']);
+    if (array_column(StaffDirectory::linked(), 'groups', 'email')['operator@example.invalid'] !== ['Administrators', 'Clinicians']) {
+        throw new RuntimeException('Multiple group memberships missing');
+    }
+} finally {
+    AclExtended::setUserAro(['Administrators'], 'labclinician', 'Lab', '', 'Clinician');
+    sqlStatementNoLog("UPDATE users SET active=1, authorized=?,google_signin_email=? WHERE id=1",
+        [$original['authorized'], $original['google_signin_email']]);
+}
+echo "PASS administrator, clinician, multiple groups and inactive exclusion\n";
 $primary['callback'] = $first['callback'];
 $primary['client'] = $first['client'];
 $primary['secret'] = $first['secret'];

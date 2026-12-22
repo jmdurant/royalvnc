@@ -2,6 +2,8 @@
 
 ## Two clinicians on a disposable clinic
 
+The pair exercise also runs the [assignment review](../../pilot/EMPLOYEES.md#review-assignments-on-the-mac) against real OpenEMR ACL records in the disposable database. It covers two authorized clinicians, an administrator, mixed group membership, an inactive account and mismatches between a proposal and a roster. Google responses for these synthetic accounts are fixtures. No new Workspace account, phone or MFA exemption is needed. Keep these users out of the retained clinic.
+
 The [retained kit](../../PILOT-PLAN.md#keep-the-harness-between-runs) supplies a pinned OpenEMR archive and the provider modules. Set `KIT` to that directory and `DOD_SEARCH_CANDIDATE` to the absolute path of the [verified search build](../../pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only). Use the same PHP, MariaDB and Composer prerequisites as the single-user lab.
 
 ```sh

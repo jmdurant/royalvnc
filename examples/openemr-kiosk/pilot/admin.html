@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Workspace administration</title>
+<link rel="icon" href="data:,">
+<style>
+:root {color-scheme:light;--ink:#133341;--sub:#496574;--teal:#006863;--green:#087364;--line:#d5e2e4;--bg:#f3f7f7;--muted:#eff5f5}
+* {box-sizing:border-box}
+body {margin:0;background:var(--bg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink)}
+main {margin:auto;max-width:1140px;padding:24px 32px 46px}
+header,.row,.bar,.brand,.actions,.pill {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.bar,.row{justify-content:space-between}
+header {padding-bottom:18px;border-bottom:1px solid #cbdadb}
+.brand {font-size:18px;font-weight:650;letter-spacing:-.45px}
+.logo {display:grid;place-items:center;width:34px;height:34px;color:white;background:var(--teal);border-radius:10px}
+svg {flex:none;vertical-align:middle}
+h1,h2,h3,p {margin:0}
+h1 {font-size:clamp(28px,4vw,38px);line-height:1.18;letter-spacing:-1.3px;margin-bottom:8px}
+h2 {font-size:19px;letter-spacing:-.5px}
+h3 {font-size:17px;letter-spacing:-.25px}
+.bar {margin:32px 0 24px;align-items:flex-start}
+p,small,.details {color:var(--sub)}
+small {font-size:13px}
+button,select {font:inherit;font-size:14px;padding:9px 13px;border:1px solid #aec5ca;background:#fff;color:var(--ink);border-radius:8px;cursor:pointer}
+select {width:100%;margin-top:6px;min-height:41px;text-overflow:ellipsis}
+button {font-weight:600}
+button.primary {background:var(--teal);color:white;border-color:var(--teal)}
+button:not(:disabled):hover {filter:brightness(.94)}
+button:disabled,select:disabled {cursor:default;background:#ecf1f2;color:#607582;border-color:var(--line)}
+:focus-visible {outline:3px solid #1284c0;outline-offset:3px}
+.pill {font-size:12px;gap:7px;font-weight:620;background:#e2f4ed;color:var(--green);padding:5px 10px;border-radius:20px}
+.pill::before {content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.neutral {background:#e7eff3;color:#39596a}
+.warning {background:#fff2dc;color:#885017}
+.layout {display:grid;grid-template-columns:minmax(0,1.85fr) minmax(255px,1fr);gap:22px;align-items:start}
+.column {min-width:0;display:grid;gap:15px}
+.panel {background:white;border:1px solid var(--line);border-radius:15px;padding:21px;box-shadow:0 2px 3px #18394905;min-width:0;overflow-wrap:anywhere}
+.panel h2 {margin-bottom:13px}
+.meta {display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-top:4px}
+.vm {font:600 12px ui-monospace,monospace;background:var(--muted);color:#375363;border-radius:5px;padding:4px 7px}
+.person,.list {padding-top:14px;margin-top:14px;border-top:1px solid var(--line)}
+.person:first-child {border:0;padding:0;margin-top:0}
+.groups {display:flex;flex-wrap:wrap;gap:5px;margin-top:7px}
+.group {background:#e6f4f3;color:#115f5a;font-size:13px;padding:3px 9px;border-radius:6px}
+.form {display:grid;grid-template-columns:minmax(120px,2fr) minmax(145px,3fr);gap:16px;margin:17px 0 10px}
+label {font-size:13px;font-weight:600;min-width:0}
+.form select {font-weight:400}
+.check {display:flex;align-items:center;gap:8px;padding:6px 0;font-size:14px;font-weight:500}
+input {width:17px;height:17px;accent-color:var(--teal);margin:0}
+.hint {font-size:14px;line-height:1.55;margin-top:11px}
+.notice {padding:15px 18px;border:1px solid #bfd9d9;border-radius:11px;background:#e5f4f2;margin:0 0 20px;overflow-wrap:anywhere}
+#changes {display:grid;gap:10px;margin:10px 0 17px}
+#changes p {font-size:14px}
+#review button {width:100%}
+footer {padding:19px 0}
+[hidden] {display:none!important}
+@media(max-width:800px){.layout {grid-template-columns:minmax(0,1fr)}main{padding:18px}.bar{margin:23px 0 17px}}
+@media(max-width:520px){.form{grid-template-columns:minmax(0,1fr);gap:12px}.panel{padding:17px}.brand{font-size:16px}header{gap:8px}.bar{gap:16px}h3{font-size:16px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><span class="logo" aria-hidden="true"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="3" width="20" height="14" rx="2.5"/><path d="M12 17v4M7 21h10M9 10h6m-3-3v6"/></svg></span>Workspace administration</div>
+<span class="pill neutral">Local review</span>
+</header>
+<div class="bar"><div><h1>Desktop assignments</h1><p>Review OpenEMR staff groups and choose who should get each desktop.</p></div>
+<button id="refresh" disabled>Refresh records</button></div>
+<div id="notice" class="notice" role="status" aria-live="polite">Checking the clinic and Proxmox manager…</div>
+<div id="board" hidden class="layout">
+<section class="column" aria-labelledby="desktops"><div class="row"><h2 id="desktops">Applications</h2><small id="count"></small></div>
+<div class="column" id="cards"></div>
+</section>
+<aside class="column">
+<section class="panel"><h2>OpenEMR staff</h2><div id="staff"></div><p class="hint">Only active staff with a unique Google sign-in email and direct access groups appear here.</p></section>
+<section class="panel" id="review"><h2>Proposed changes</h2><div id="changes"></div>
+<button id="save" class="primary" disabled>Save for review</button>
+<p class="hint">Saving verifies Google two-step enforcement and OpenEMR groups, then creates a private plan on this Mac. An operator must still verify enrollment and activate access.</p></section>
+</aside>
+</div>
+<footer><small id="time"></small></footer>
+</main>
+<script>
+'use strict';
+let key=location.hash.slice(1);
+history.replaceState(null,'','/');
+const $=id=>document.getElementById(id);
+let model, picks=[];
+function el(tag,text,cls) {
+ const n=document.createElement(tag);
+ if (text!==undefined) n.textContent=text;
+ if (cls) n.className=cls;
+ return n;
+}
+function note(message) { $('notice').hidden=!message; $('notice').textContent=message; }
+async function call(path,payload) {
+ const res=await fetch(path,{method:'POST',credentials:'omit',cache:'no-store',redirect:'error',
+ headers:{'Content-Type':'application/json','X-Operator':key},body:JSON.stringify(payload)});
+ if(!res.ok) throw Error('Review unavailable');
+ return res.json();
+}
+function field(title,id,hint) {
+ const wrap=el('label',title), select=el('select');
+ select.id=id; select.add(new Option(hint,''));
+ wrap.append(select);
+ return [wrap,select];
+}
+function available(person,machine) {
+ return person.available && (!machine.clinical || person.clinical) && !model.machines.some(m=>m.assigned && m.email===person.email &&
+   ((machine.clinical && m.clinical) || m.title.toLowerCase()===machine.title.toLowerCase()));
+}
+function update(){
+ const list=$('changes'); list.replaceChildren();
+ const active=picks.filter(p=>p.user.value);
+ const seen=new Set();
+ let conflict=false;
+ for (const row of active) {
+   const employee=row.user.selectedOptions[0].textContent;
+   const name=employee+'|'+row.m.title.toLowerCase();
+   if(seen.has(name)) conflict=true;
+   seen.add(name);
+   const item=el('div');
+   item.append(el('strong',row.m.title+' · VM '+row.m.vmid),el('p',employee),
+   el('small',row.group.value+' · '+(row.warm.checked?'Warm start':'On demand')));
+   list.append(item);
+ }
+ if(!active.length) list.append(el('p','Choose a group and a staff member to propose an assignment.'));
+ if(conflict) list.append(el('p','Choose a different staff member for each copy of an application.'));
+ $('save').disabled=conflict || !active.length;
+}
+function card(m){
+ const box=el('article',undefined,'panel');
+ const head=el('div',undefined,'row'), title=el('div');
+ const meta=el('div',undefined,'meta');
+ meta.append(el('span','VM '+m.vmid,'vm'),el('small',m.label+' · '+m.group));
+ title.append(el('h3',m.title),meta);
+ head.append(title,el('span',m.state,'pill'+(m.state==='Assigned'?'':m.assigned?' warning':' neutral')));
+ box.append(head);
+ if(m.assigned){
+   const line=el('div',undefined,'list row');
+   line.append(el('strong',m.email),el('small',m.warm?'Warm start selected':'On demand'));
+   box.append(line);
+   if(m.state!=='Assigned') box.append(el('p','Review the current identity and access before adding assignments.','hint'));
+   return box;
+ }
+ const eligible=model.people.filter(p=>available(p,m));
+ const [role,group]=field('OpenEMR group','group-'+m.vmid,'Choose a group');
+ const [name,user]=field('Staff member','user-'+m.vmid,'Choose a person');
+ for (const g of [...new Set(eligible.flatMap(p=>p.groups))].sort()) group.add(new Option(g,g));
+ const form=el('div',undefined,'form'); form.append(role,name);
+ const label=el('label',undefined,'check'),warm=el('input');warm.type='checkbox';
+ label.append(warm,document.createTextNode('Include in scheduled warm-up'));
+ box.append(form,label);
+ user.disabled=warm.disabled=true;
+ group.disabled=!eligible.length;
+ group.onchange=()=>{
+   user.length=1;
+   for(const p of eligible.filter(p=>p.groups.includes(group.value)))user.add(new Option(p.email,p.key));
+   user.disabled=!group.value;
+   warm.checked=false;warm.disabled=true;update();
+ };
+ user.onchange=()=>{warm.disabled=!user.value;warm.checked=false;update();};
+ warm.onchange=update;
+ picks.push({m,user,group,warm});
+ if(!eligible.length) box.append(el('p','No additional linked staff are eligible for this desktop.','hint'));
+ if(m.state==='Lab only') box.append(el('p','This test VM is isolated. A live assignment requires a commissioned VM and its own NetBird route.','hint'));
+ if(m.clinical) box.append(el('p','This desktop also requires a matching OpenEMR client registration.','hint'));
+ return box;
+}
+function render(data) {
+ model=data; picks=[];
+ const current=model.machines.filter(m=>m.assigned).length;
+ $('count').textContent=current+' assigned · '+(model.machines.length-current)+' unassigned';
+ $('cards').replaceChildren(...model.machines.map(card));
+ $('staff').replaceChildren();
+ for(const p of model.people){
+   const item=el('div',undefined,'person'), groups=el('div',undefined,'groups');
+   for (const title of p.groups) groups.append(el('span',title,'group'));
+   item.append(el('strong',p.email),groups);
+   if(!p.available) item.append(el('p','Additional assignments unavailable.','hint'));
+   else if(!p.clinical) item.append(el('p','Eligible for nonclinical review only.','hint'));
+   $('staff').append(item);
+ }
+ if(!model.people.length)$('staff').append(el('p','No linked staff found.'));
+ update();
+ $('board').hidden=false;
+ $('time').textContent='Last checked '+new Date().toLocaleTimeString()+' · Refresh records to discard unsaved choices.';
+}
+function clear() {
+ $('board').hidden=true;
+ for(const id of ['staff','changes','cards','time']) $(id).replaceChildren();
+ model=null;picks=[];
+}
+async function load(){
+ clear();
+ if(!key){note('Reopen Workspace administration from the Mac to start a private review.');return;}
+ $('refresh').disabled=true;note('Checking the clinic and Proxmox manager…');
+ try { render(await call('/review',{}));note(''); }
+ catch {clear();note('Could not verify the clinic or assigned desktops. Check the pilot, then refresh records.');}
+ finally {$('refresh').disabled=false;}
+}
+$('save').onclick=async()=>{
+ if(!model)return;
+ const changes=picks.filter(r=>r.user.value).map(r=>({machine:r.m.key,person:r.user.value,group:r.group.value,warm:r.warm.checked}));
+ const version=model.version;
+ clear();$('refresh').disabled=true;note('Rechecking staff groups and assignments…');
+ try {
+   const result=await call('/save',{version,changes});
+   note('Plan saved for review · '+result.revision+'. No live access changed.');
+ } catch {note('Plan not saved. Check the OpenEMR groups, the Google primary email and two-step verification, then refresh records.');}
+ finally {$('refresh').disabled=false;}
+};
+$('refresh').onclick=load;
+window.onpagehide=()=>{key='';clear();note('Reopen Workspace administration to review assignments.');};
+load();
+</script>
+</body>
+</html>

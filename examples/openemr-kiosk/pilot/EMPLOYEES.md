@@ -2,6 +2,35 @@
 
 The retained HTTPS pilot has one assigned desktop. The employee tools compare its installed records, rehearse rebuilding them and prepare private configurations. The two-employee exercise uses a separate synthetic clinic. Keep the deployed bridge, DNS, routes, OAuth clients and access policies unchanged during that exercise.
 
+## Review assignments on the Mac
+
+Use **Workspace Administration.command** on the operator's Mac for onboarding review. The screen shows linked OpenEMR staff, their direct ACL groups and the retained desktop inventory. Existing assignments are locked. You can propose a person for each additional desktop, including another application for the same person, and request that the VM be kept warm. **Save for review** creates an inactive proposal. It grants no access and leaves the running deployment untouched.
+
+Run these commands from `examples/openemr-kiosk` on a commissioned pilot with the [employee tools](#install-or-update) and local clinic available. Update the employee tools first when the profile reader changes. Use the label from [the secondary VM exercise](#test-the-secondary-vm) for a lab review.
+
+```sh
+umask 077
+python3 -B -m pilot.admin --check
+python3 -B -m pilot.admin --lab "$LABEL" --install
+```
+
+Open the command beside **OpenEMR Pilot.command** under `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. The launcher uses a private, versioned copy of the review code. Reinstall it after updates. The server listens on a random loopback port. Launch it again to open a fresh browser session after reloading or closing the page. End it with Control-C in its Terminal window. Keep this launcher and the operator's SSH access on the administration Mac.
+
+1. Filter by OpenEMR group, then choose a person and a warm preference for each proposed assignment. The [SSO module](../sso/oe-module-workspace-sso/README.md#staff-directory-for-assignment-review) supplies linked accounts. The current OpenEMR handoff requires an authorized user with exactly the **Clinicians** group. **Physicians**, **Administrators** and mixed memberships do not satisfy that rule. Other linked staff can be reviewed for separate applications. No group automatically assigns a desktop.
+2. Save the proposal and keep its revision. The manager looks up only selected addresses in Google Directory. An exact primary address, consistent account ID, active account, two-step enrollment **and** enforcement are required. Local holds and invalid staff links also block selection. A sample provider can exercise the disposable tests without a Google account. Do not weaken the live checks to accommodate sample users.
+3. Protect the `administration` directory inside the pilot folder. Its private `proposal-*.json` files contain employee details. The local `audit.jsonl` records operations without email addresses. Recheck a lab revision with `python3 -B -m pilot.admin --lab "$LABEL" --verify "$REVISION"`. Lab proposals cannot be compared to a deployable roster.
+
+For onboarding, use a private [candidate profile](#plan-additional-desktops) that appends desktops and preserves the current entries in order. Run the first command below, review and save, then exit the server. Use the revision from that review. Prepare the [complete roster input](#prepare-a-private-revision) separately on the manager, owned by root in `/root/dod-roster-inputs/` (directory mode 0700, file mode 0600). Set `BASENAME` to its filename including `.json`, without a path.
+
+```sh
+python3 -B -m pilot.admin --candidate "$CANDIDATE"
+python3 -B -m pilot.admin --candidate "$CANDIDATE" --verify "$REVISION" --compare-roster "$BASENAME"
+```
+
+Verification refreshes the staff, desktop and Google checks and compares the proposed recipients and warm choices with the complete input. If the details changed, review them again. A match still requires VM commissioning, enrollment, client validation, staging and a separately approved cutover. The review never sends roster secrets to the browser.
+
+To repeat the Chrome check, set `CHROME_BIN` to the Chrome executable and make `puppeteer-core` available to Node. Run `python3 -B tests/check-admin "$LABEL"` with a single eligible clinician and the retained secondary lab VM. This checks the live read paths and saves to a temporary directory. See the [disposable pair](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) for multi-user testing.
+
 ## Verify the live assignment
 
 From the Mac application directory run these commands.

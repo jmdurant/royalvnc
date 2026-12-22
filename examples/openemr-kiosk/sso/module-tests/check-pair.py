@@ -11,7 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -24,7 +24,15 @@ from broker.assignment import directory
 from broker.handoff import Handoff
 from broker.workspace import Workspace
 from maintenance.identity import asset
-from pilot import clinic, clinic_routes, deployment, manager, roster
+from pilot import (
+    admin,
+    admin_inventory,
+    clinic,
+    clinic_routes,
+    deployment,
+    manager,
+    roster,
+)
 from proxmox import prewarm
 from proxmox.desktop import ProxmoxDesktop
 
@@ -541,7 +549,105 @@ def scope_manifest():
     return {"provider": {"role": "user", "scopes": Path("scopes").read_text().split()}}
 
 
-def onboard(a, b):
+def review_providers(a, b, site, machines, employees):
+    """Use the disposable clinic's staff records. Never send these to Google."""
+    from urllib.parse import quote
+
+    linked = json.loads(Path("staff-review.json").read_bytes())
+    current = replace(site, additional_desktops=())
+    existing = {
+        "vmid": a.desk.vmid,
+        "email": a.desk.email,
+        "warm": True,
+        "state": "Assigned",
+        "uuid": a.desk.uuid,
+        "staff": a.record["uuid"],
+    }
+    # Parse the site in the same representation as the operator's private reader.
+    model = admin.snapshot(
+        deployment.parse(current.settings()),
+        {"site": current.settings(), "rows": [existing]},
+        linked,
+        deployment.parse(json.loads(json.dumps(site.settings()))),
+    )
+    people = {p["email"]: p for p in model["people"]}
+    officer = people["operator@example.invalid"]
+    second = people[b.desk.email]
+    assert (
+        not officer["clinical"]
+        and second["clinical"]
+        and people[a.desk.email]["clinical"]
+    )
+    machine = model["machines"][1]
+    choice = {
+        "machine": machine["key"],
+        "person": second["key"],
+        "group": "Clinicians",
+        "warm": True,
+    }
+
+    def choose(**edit):
+        return admin.selection(
+            model, {"version": model["version"], "changes": [{**choice, **edit}]}
+        )
+
+    refused(lambda: choose(person=officer["key"], group="Administrators"))
+    refused(lambda: choose(person=people[a.desk.email]["key"]))
+    refused(lambda: choose(group="Administrators"))
+    changes = choose()
+    lookup = directory_lookup((a, b))
+    access = {a.key: {"google_id": a.subject, "policy": "google"}}
+    existing_desks = {a.desk.email: a.desk}
+
+    def verify(user):
+        return admin_inventory.verify_staff(
+            [b.desk.email],
+            existing_desks,
+            access,
+            {quote(b.desk.email, safe=""): user}.get,
+        )
+
+    user = lookup(b.subject)
+    for flag in ("isEnrolledIn2Sv", "isEnforcedIn2Sv"):
+        refused(lambda flag=flag: verify({**user, flag: False}))
+    verified = verify(user)
+    binding = {
+        "google_id": a.subject,
+        "uuid": a.record["uuid"],
+        "secret": a.record["secret"],
+        "client_id": a.client,
+    }
+    data = {
+        "machines": machines,
+        "server": site.origin("clinic"),
+        "employees": employees,
+    }
+
+    def compare():
+        admin_inventory.compare_roster(
+            current,
+            site,
+            existing_desks,
+            access,
+            {a.key: binding},
+            {a.desk},
+            changes,
+            verified,
+            data,
+        )
+
+    compare()
+    with patch.dict(employees[1], warm=False):
+        refused(compare)
+    with patch.dict(employees[1]["registration"], uuid=str(uuid4())):
+        refused(compare)
+    print(
+        "PASS operator plan matched both clinicians, administrators and missing Google two-step refused",
+        flush=True,
+    )
+
+
+def onboard(a, b, site):
     # Read VM inventory in the opposite order from the clinic registrations.
     # Use precisely the inputs accepted by the manager's provisioning tool.
     machines = []
@@ -549,21 +655,23 @@ def onboard(a, b):
         machine = asdict(e.desk)
         del machine["email"]
         machines.append(machine)
+    employees = [
+        {
+            "email": e.desk.email,
+            "google_id": e.subject,
+            "registration": e.record,
+            "warm": True,
+        }
+        for e in (a, b)
+    ]
+    review_providers(a, b, site, machines, employees)
     version = roster.stage(
         lab.lab,
         entry=ENTRY,
         proxy=PROXY,
         server="https://clinic.invalid" + lab.prefix,
         machines=machines,
-        employees=[
-            {
-                "email": e.desk.email,
-                "google_id": e.subject,
-                "registration": e.record,
-                "warm": True,
-            }
-            for e in (a, b)
-        ],
+        employees=employees,
         profile=scope_manifest(),
         lookup=directory_lookup((a, b)),
     )
@@ -631,7 +739,7 @@ def run():
     site = paired_site(pair, machines)
     a, b = (Employee(row, n, site, machines[n]) for n, row in enumerate(pair))
     clients = {e.client: e.binding for e in (a, b)}
-    onboard(a, b)
+    onboard(a, b, site)
     broker = Handoff(
         roster.private(CURRENT / "clinic.json"),
         scope_manifest(),

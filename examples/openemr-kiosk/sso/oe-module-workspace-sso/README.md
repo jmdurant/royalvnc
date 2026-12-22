@@ -18,6 +18,12 @@ The first Google request still uses `prompt=none`. Only a matching state and one
 
 Run `sso/module-tests/replay-pilot --current` from the kiosk directory with the [saved inputs](../../PILOT-PLAN.md#keep-the-harness-between-runs). Verify the confirmation and Google-only broker results. For the live retest use a fresh Google session and then an already authorized session. Confirm the correct account, native consent and exactly one broker redemption. Check cancellation and a mismatched account separately.
 
+## Staff directory for assignment review
+
+The [operator launcher](../../pilot/EMPLOYEES.md#review-assignments-on-the-mac) runs `bin/staff-directory.php` locally over the retained clinic's database socket. This CLI helper uses the enabled module and OpenEMR services. It adds no HTTP endpoint or core patch. Treat its output as private staff data.
+
+`StaffDirectory::linked()` returns the staff UUID, linked Google address, direct ACL group titles and provider authorization flag. It skips inactive, incomplete, non-staff and ambiguous links, counting inactive duplicates when checking uniqueness. It stops above 500 linked records so an incomplete list cannot be mistaken for the full directory. The operator separately checks Google eligibility. Group membership alone never signs a user in or grants access.
+
 ## Google MFA policy
 
 Set `google_mfa` inside an individual client entry in [OPENEMR_DESKTOP_CLIENTS](../README.md#shared-registration). Reload the PHP workers after a change. In-progress attempts with a different binding are refused. The setting has no effect on standard OpenEMR sign-in or on the separate fallback patch.

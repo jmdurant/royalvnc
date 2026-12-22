@@ -1,0 +1,69 @@
+// Drive the local operator UI. Standard input is private. Print counts only.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const puppeteer = require('puppeteer-core');
+
+async function check() {
+    const url = fs.readFileSync(0, 'utf8').trim();
+    const origin = new URL(url).origin;
+    const browser = await puppeteer.launch({headless:true, executablePath:process.env.CHROME_BIN});
+    try {
+        const page = await browser.newPage();
+        const errors = [];
+        page.on('pageerror', () => errors.push('script'));
+        await page.setRequestInterception(true);
+        page.on('request', req => {
+            if (new URL(req.url()).origin === origin) return req.continue();
+            errors.push('external');
+            return req.abort();
+        });
+        await page.goto(url);
+        await page.waitForSelector('#board:not([hidden])', {timeout:70000});
+        assert.equal(page.url(),origin+'/');
+        assert(await page.$eval('#save', b=>b.disabled));
+        assert(await page.$$eval('#staff .person', nodes=>nodes.length>0));
+        assert(await page.$$eval('#cards article', nodes=>nodes.length>=2));
+        assert(await page.$eval('#cards article', n=>!n.querySelector('select')));
+        const role='select[id^="group-"]', user='select[id^="user-"]';
+        const choose=async selector=>{
+            const value=await page.$eval(selector,s=>s.options[1].value);
+            await page.select(selector,value);
+        };
+        assert(await page.$eval(user,n=>n.disabled));
+        await choose(role);
+        assert(await page.$eval('#save',b=>b.disabled));
+        await choose(user);
+        await page.click('input[type=checkbox]');
+        assert.match(await page.$eval('#changes',n=>n.textContent),/Warm start/);
+        await page.select(role,'');
+        assert(await page.$eval('#save',b=>b.disabled));
+        assert(await page.$eval(user,n=>n.disabled && !n.value));
+        await choose(role);
+        await choose(user);
+        for(const width of [320,390,768,1024,1440]) {
+            await page.setViewport({width,height:930});
+            assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+            assert(await page.$eval('#changes',n=>n.children.length===1));
+        }
+        if(process.env.DOD_FIXTURE_SCREENSHOT) {
+            // Only a synthetic fixture may be captured.
+            assert(await page.$$eval('#staff strong, #cards .list strong, #changes p',
+                nodes=>nodes.every(n=>n.textContent.endsWith('@example.invalid'))));
+            await page.screenshot({path:process.env.DOD_FIXTURE_SCREENSHOT,fullPage:true});
+        }
+        await page.click('#save');
+        await page.waitForFunction(()=>document.querySelector('#notice').textContent.includes('Plan saved'),{timeout:70000});
+        assert(await page.$eval('#board',n=>n.hidden && !n.querySelector('#staff strong')));
+        await page.click('#refresh');
+        await page.waitForSelector('#board:not([hidden])',{timeout:70000});
+        assert(await page.$eval('#save',b=>b.disabled));
+        await page.reload();
+        assert(await page.$eval('#board',n=>n.hidden && !n.querySelector('#staff strong')));
+        assert.equal(errors.length,0);
+        console.log("PASS private review, five widths, selection reset, save, fresh inventory, reload privacy");
+    } finally {
+        await browser.close();
+    }
+}
+check().catch(error=>{console.error('Review failed',error.name,error.stack.split('\n').filter(s=>s.includes('admin-view.cjs:')).slice(-1)); process.exitCode=1;});

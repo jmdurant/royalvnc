@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Review a lab assignment in Chrome. The proposal and audit stay in a temporary directory."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pilot import admin
+
+
+def run(review):
+    with admin.Console(review) as server:
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            subprocess.run(
+                ["node", ROOT / "tests/admin-view.cjs"],
+                input=f"http://{server.authority}/#{server.key}".encode(),
+                timeout=260,
+                check=True,
+            )
+        finally:
+            server.shutdown()
+            t.join(5)
+    (proposal,) = review.folder.glob("proposal-*.json")
+    data = json.loads(proposal.read_bytes())
+    (change,) = data["changes"]
+    events = (review.folder / "audit.jsonl").read_text()
+    assert [json.loads(line)["action"] for line in events.splitlines()] == [
+        "review",
+        "proposal",
+        "review",
+    ]
+    assert data["revision"] in events and change["email"] not in events
+    assert review.verify(data["revision"]) == 1
+    assert "verified" in (review.folder / "audit.jsonl").read_text()
+    assert all(path.stat().st_mode & 0o077 == 0 for path in review.folder.iterdir())
+    print("PASS private files and redacted audit")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("label")
+    args = parser.parse_args()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as tmp:
+        run(admin.Review(label=args.label, folder=Path(tmp).resolve()))

@@ -403,8 +403,14 @@ def load(path=MAC, *, owner=None):
     ):
         raise ValueError("Expected an owner-controlled deployment file")
     data = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    return parse(data)
+
+
+def parse(data):
+    """Validate an in-memory profile exactly like the private file."""
     if not isinstance(data, dict):
         raise TypeError("Invalid deployment settings")
+    data = data.copy()
     additional = data.pop("additional_desktops", [])
     data.setdefault("application", "")
     if data.keys() != Deployment.__annotations__.keys() - {"additional_desktops"}:

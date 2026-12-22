@@ -1,0 +1,562 @@
+"""Private, on-demand assignment review on the operator's Mac."""
+
+import argparse
+import hashlib
+import http.server
+import json
+import os
+import re
+import secrets
+import shlex
+import stat
+import subprocess
+import sys
+import time
+import webbrowser
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+
+from pilot import clinic, deployment, workspace
+
+HERE = Path(__file__).resolve().parent
+MODULE = HERE.parent / "sso/oe-module-workspace-sso"
+BASE = deployment.BASE / "administration"
+
+
+def need(ok):
+    if not ok:
+        raise ValueError("Review the private assignment inputs")
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
+def staff(cfg):
+    result = subprocess.run(
+        ["php", *clinic.php_options(), str(MODULE / "bin/staff-directory.php")],
+        cwd=clinic.LAB,
+        capture_output=True,
+        check=True,
+        timeout=26,
+        env={"LAB": str(clinic.LAB), "PATH": os.environ["PATH"]},
+    )
+    values = json.loads(result.stdout, object_pairs_hook=deployment.unique)
+    need(values["clinic"] == cfg.origin("clinic"))
+    return values["staff"]
+
+
+def inventory(cfg, label, addresses=(), comparison=None):
+    # Fixed reader code and arguments only. Browser requests cannot supply these.
+    source = (HERE / "admin_inventory.py").read_bytes()
+    loader = f"import sys; exec(compile(sys.stdin.buffer.read({len(source)}), 'admin_inventory.py', 'exec'))"
+    cmd = shlex.join(
+        ["sudo", "-n", "/usr/bin/python3", "-B", "-c", loader, cfg.fingerprint(), label]
+    )
+    raw = subprocess.run(
+        [
+            *workspace.Workspace(cfg).manager_ssh(),
+            cfg.node,
+            "cd /opt/dod-workspace && " + cmd,
+        ],
+        input=source
+        + json.dumps({"addresses": addresses, "comparison": comparison}).encode(),
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    return json.loads(raw.stdout, object_pairs_hook=deployment.unique)
+
+
+def identity(value):
+    need(isinstance(value, str) and str(UUID(value)) == value and UUID(value).int)
+    return value
+
+
+def person(row):
+    email = row["email"]
+    need(
+        isinstance(email, str)
+        and re.fullmatch(r"[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+", email)
+    )
+    groups = row["groups"]
+    need(type(row["authorized"]) is bool)
+    need(
+        isinstance(groups, list)
+        and groups
+        and len(groups) == len(set(groups))
+        and all(
+            isinstance(g, str)
+            and g
+            and g.isprintable()
+            and g == g.strip()
+            and len(g) <= 200
+            for g in groups
+        )
+    )
+    return {
+        "key": digest([identity(row["uuid"]), email]),
+        "email": email,
+        "groups": sorted(groups),
+        # Match the retained OpenEMR provider policy in Clinic.registration().
+        "clinical": row["authorized"] and groups == ["Clinicians"],
+    }
+
+
+def snapshot(current, report, linked, candidate=None):
+    site = deployment.parse(report["site"])
+    need(current.assignment == "https" and not current.application)
+    if candidate is not None:
+        need(current == site)
+        site = candidate
+    members = site.profiles()
+    need(members[: len(current.profiles())] == current.profiles())
+    rows = {r["vmid"]: r for r in report["rows"]}
+    need(len(rows) == len(report["rows"]) and set(rows) <= {m.vmid for m in members})
+    people = {r["email"].casefold(): person(r) for r in linked}
+    need(len(people) == len(linked) == len({r["uuid"] for r in linked}))
+    disabled = set()
+    machines = []
+    for i, m in enumerate(members):
+        row = rows.get(m.vmid)
+        assigned = i < len(current.profiles())
+        who = None
+        if assigned:
+            need(
+                row and row["state"] in ("Assigned", "Suspended", "Access unavailable")
+            )
+            need(type(row["warm"]) is bool and type(row["vmid"]) is int)
+            email = row["email"]
+            who = people.get(email.casefold())
+            if m.application:
+                need(row["staff"] is None)
+            elif who and (
+                not who["clinical"]
+                or who["key"] != digest([identity(row["staff"]), email])
+            ):
+                who = None
+            state = row["state"]
+            if not who or who["email"] != email:
+                state = "Check staff link"
+            if state != "Assigned":
+                disabled.add(email.casefold())
+        else:
+            need(
+                not row
+                or (
+                    row["state"] == "Lab only"
+                    and row["email"] is None
+                    and not row["warm"]
+                )
+            )
+            state = "Lab only" if row else "Planned"
+            email = None
+        machines.append(
+            {
+                "vmid": m.vmid,
+                "title": m.application or "OpenEMR",
+                "label": m.desktop,
+                "group": m.tester_group,
+                "clinical": not m.application,
+                "state": state,
+                "assigned": assigned,
+                "warm": row["warm"] if row else False,
+                "email": email,
+                "key": digest(
+                    [m.fingerprint(), identity(row["uuid"]) if row else None]
+                ),
+            }
+        )
+    for address, item in people.items():
+        item["available"] = address not in disabled
+    public = {
+        "machines": machines,
+        "people": sorted(people.values(), key=lambda p: p["email"].casefold()),
+    }
+    public["version"] = digest([current.fingerprint(), site.fingerprint(), public])
+    return public
+
+
+def selection(model, request):
+    need(
+        request.keys() == {"version", "changes"}
+        and request["version"] == model["version"]
+    )
+    people = {p["key"]: p for p in model["people"] if p["available"]}
+    machines = {m["key"]: m for m in model["machines"] if not m["assigned"]}
+    clinical = {
+        m["email"].casefold()
+        for m in model["machines"]
+        if m["assigned"] and m["clinical"]
+    }
+    titles = {
+        (m["email"].casefold(), m["title"].casefold())
+        for m in model["machines"]
+        if m["assigned"]
+    }
+    changes = request["changes"]
+    need(isinstance(changes, list) and 0 < len(changes) <= len(machines))
+    proposals = []
+    for change in changes:
+        need(
+            change.keys() == {"machine", "person", "group", "warm"}
+            and type(change["warm"]) is bool
+        )
+        need(change["machine"] in machines and change["person"] in people)
+        m = machines.pop(change["machine"])
+        p = people[change["person"]]
+        email = p["email"].casefold()
+        pair = (email, m["title"].casefold())
+        need(pair not in titles and change["group"] in p["groups"])
+        titles.add(pair)
+        if m["clinical"]:
+            need(p["clinical"] and email not in clinical)
+            clinical.add(email)
+        proposals.append(
+            {
+                **change,
+                "vmid": m["vmid"],
+                "label": m["label"],
+                "application": m["title"],
+                "email": p["email"],
+                "netbird_group": m["group"],
+                "state": m["state"],
+            }
+        )
+    return proposals
+
+
+def audit(folder, event, version, count):
+    # Audit events contain neither staff identities nor membership lists.
+    record = {
+        "at": datetime.now(timezone.utc).isoformat(),  # noqa: UP017 - Mac system Python 3.9
+        "uid": os.getuid(),
+        "action": event,
+        "revision": version,
+        "count": count,
+    }
+    fd = os.open(
+        folder / "audit.jsonl",
+        os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW,
+        0o600,
+    )
+    with os.fdopen(fd, "a") as out:
+        info = os.fstat(fd)
+        need(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and not info.st_mode & 0o077
+        )
+        out.write(json.dumps(record, sort_keys=True) + "\n")
+        out.flush()
+        os.fsync(fd)
+
+
+def install(review):
+    """Keep a reviewed local copy independent of external project storage."""
+    source = HERE.parent
+    files = (
+        "pilot/admin.py",
+        "pilot/admin.html",
+        "pilot/admin_inventory.py",
+        "pilot/clinic.py",
+        "pilot/workspace.py",
+        "pilot/status_view.py",
+        "pilot/deployment.py",
+        "sso/oe-module-workspace-sso/bin/staff-directory.php",
+        "sso/oe-module-workspace-sso/src/StaffDirectory.php",
+    )
+    code = {name: (source / name).read_bytes() for name in files}
+    version = digest(
+        {name: hashlib.sha256(data).hexdigest() for name, data in code.items()}
+    )[:20]
+    folder = review.folder / ("console-" + version)
+    if not folder.exists():
+        folder.mkdir(mode=0o700)
+        for name, data in code.items():
+            path = folder / name
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(data)
+    clinic.owned(folder, stat.S_ISDIR)
+    need(
+        all(
+            (folder / key).resolve() == folder / key
+            and (folder / key).read_bytes() == data
+            for key, data in code.items()
+        )
+    )
+    command = [
+        workspace.agent_python(),
+        "-I",
+        "-B",
+        "-c",
+        "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pilot.admin',run_name='__main__')",
+        str(folder),
+    ]
+    if review.label:
+        command.extend(["--lab", review.label])
+    elif review.candidate:
+        command.extend(["--candidate", str(review.candidate.resolve(strict=True))])
+    marker = "#!/bin/sh\n# DesktopOnDemand workspace administration\n"
+    script = (
+        marker
+        + "set -eu\numask 077\nexport PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\nexec "
+        + shlex.join(command)
+        + ' "$@"\n'
+    )
+    target = deployment.BASE / "Workspace Administration.command"
+    if target.exists():
+        clinic.owned(target)
+        need(target.read_text().startswith(marker))
+    new = review.folder / ("launcher-" + secrets.token_hex(12))
+    try:
+        with new.open("x") as out:
+            out.write(script)
+        new.chmod(0o700)
+        subprocess.run([new, "--check"], check=True, timeout=100)
+        new.replace(target)
+    finally:
+        new.unlink(missing_ok=True)
+    print("Installed", target)
+
+
+class Review:
+    def __init__(self, label="", candidate=None, folder=BASE):
+        need(not label or (not candidate and re.fullmatch(deployment.LABEL, label)))
+        self.label, self.candidate, self.folder = label, candidate, folder
+        folder.mkdir(mode=0o700, exist_ok=True)
+        clinic.owned(folder, stat.S_ISDIR)
+        need(folder.resolve() == folder)
+        self.model = None
+
+    def read(self, addresses=(), comparison=None):
+        cfg = deployment.load()
+        candidate = deployment.load(self.candidate) if self.candidate else None
+        report = inventory(cfg, self.label, addresses, comparison)
+        return snapshot(cfg, report, staff(cfg), candidate), report["verified"]
+
+    def show(self):
+        self.model = None
+        model, _ = self.read()
+        audit(self.folder, "review", model["version"], len(model["machines"]))
+        self.model = model
+        return model
+
+    def save(self, request):
+        previous, self.model = self.model, None
+        need(previous)
+        selected = self.recheck(previous, request)
+        data = {
+            "version": previous["version"],
+            "changes": selected,
+            "created": int(time.time()),
+            "nonce": secrets.token_hex(12),
+        }
+        data["revision"] = revision = digest(data)[:24]
+        path = self.folder / ("proposal-" + revision + ".json")
+        with path.open("x") as out:
+            os.fchmod(out.fileno(), 0o600)
+            json.dump(data, out, sort_keys=True)
+            out.flush()
+            os.fsync(out.fileno())
+        try:
+            audit(self.folder, "proposal", revision, len(selected))
+        except Exception:
+            path.unlink()
+            raise
+        return {"revision": revision, "count": len(selected)}
+
+    def recheck(self, previous, request, comparison=None):
+        choices = selection(previous, request)
+        emails = sorted({choice["email"] for choice in choices})
+        # Re-read the authoritative ACLs, roster and VM identities after review.
+        model, verified = self.read(emails, comparison)
+        selected = selection(model, request)
+        need(selected == choices and set(verified) == set(emails))
+        for row in selected:
+            subject = verified[row["email"]]
+            need(re.fullmatch("[a-f0-9]{64}", subject))
+            row["subject"] = subject
+        return selected
+
+    def verify(self, revision, roster_name=None):
+        need(re.fullmatch("[a-f0-9]{24}", revision))
+        path = self.folder / ("proposal-" + revision + ".json")
+        clinic.owned(path)
+        need(path.stat().st_size <= 65536 and path.stat().st_nlink == 1)
+        data = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)
+        need(data.pop("revision") == revision and digest(data)[:24] == revision)
+        request = {
+            "version": data["version"],
+            "changes": [
+                {key: row[key] for key in ("machine", "person", "warm", "group")}
+                for row in data["changes"]
+            ],
+        }
+        model, _ = self.read()
+        comparison = None
+        if roster_name is not None:
+            need(
+                self.candidate
+                and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.json", roster_name)
+            )
+            comparison = {
+                "candidate": deployment.load(self.candidate).settings(),
+                "changes": selection(model, request),
+                "name": roster_name,
+            }
+        fresh = self.recheck(model, request, comparison)
+        need(fresh == data["changes"])
+        audit(
+            self.folder,
+            "roster-match" if comparison else "verified",
+            revision,
+            len(fresh),
+        )
+        return len(fresh)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, data, mime="application/json"):
+        body = data if isinstance(data, bytes) else json.dumps(data).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def exact(self, name, value):
+        return self.headers.get_all(name) == [value]
+
+    def do_GET(self):
+        if self.path != "/" or not self.exact("Host", self.server.authority):
+            return self.reply(403, {})
+        self.reply(200, self.server.page, "text/html")
+
+    def do_POST(self):
+        if (
+            self.path not in ("/review", "/save")
+            or not self.exact("Host", self.server.authority)
+            or not self.exact("Origin", "http://" + self.server.authority)
+            or not self.exact("Content-Type", "application/json")
+            or "Transfer-Encoding" in self.headers
+            or len(self.headers.get_all("X-Operator", [])) != 1
+            or not secrets.compare_digest(
+                self.headers.get("X-Operator", "").encode(), self.server.key.encode()
+            )
+            or len(self.headers.get_all("Content-Length", [])) != 1
+        ):
+            return self.reply(403, {})
+        try:
+            size = int(self.headers["Content-Length"])
+            need(0 < size <= 16384)
+            data = json.loads(
+                self.rfile.read(size), object_pairs_hook=deployment.unique
+            )
+            need(isinstance(data, dict))
+            if self.path == "/review":
+                need(not data)
+                result = self.server.review.show()
+            else:
+                result = self.server.review.save(data)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OverflowError,
+            OSError,
+            subprocess.SubprocessError,
+        ):
+            audit(self.server.review.folder, "refused", None, 0)
+            return self.reply(409, {})
+        self.reply(200, result)
+
+
+class Console(http.server.HTTPServer):
+    def __init__(self, review):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.review = review
+        self.authority = "127.0.0.1:" + str(self.server_port)
+        self.key = secrets.token_urlsafe(32)
+        self.page = (HERE / "admin.html").read_bytes()
+
+    def get_request(self):
+        sock, address = super().get_request()
+        sock.settimeout(8)
+        return sock, address
+
+    def handle_error(self, *args):
+        print("Local review request closed.", file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    arg = parser.add_mutually_exclusive_group()
+    arg.add_argument("--lab", default="", metavar="LABEL")
+    arg.add_argument("--candidate", type=Path)
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--install", action="store_true")
+    actions.add_argument("--check", action="store_true")
+    actions.add_argument("--verify", metavar="REVISION")
+    parser.add_argument("--compare-roster", metavar="BASENAME")
+    args = parser.parse_args()
+    os.umask(0o077)
+    review = Review(args.lab, args.candidate)
+    if args.compare_roster and not (args.verify and args.candidate):
+        parser.error("Use --compare-roster with --verify and --candidate.")
+    if args.install:
+        install(review)
+        return
+    if args.verify:
+        try:
+            count = review.verify(args.verify, args.compare_roster)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            OSError,
+            subprocess.SubprocessError,
+        ):
+            audit(review.folder, "refused", None, 0)
+            sys.exit("Review could not be confirmed. Reopen the current records.")
+        print("Verified", count, "proposed assignments. No live access changed.")
+        return
+    if args.check:
+        view = review.show()
+        print(
+            "Staff",
+            len(view["people"]),
+            "VMs",
+            len(view["machines"]),
+            "states",
+            [m["state"] for m in view["machines"]],
+        )
+        return
+    with Console(review) as server:
+        url = "http://" + server.authority + "/#" + server.key
+        need(webbrowser.open(url, new=1))
+        print(
+            "Workspace administration is open. Keep this window open. Press Control-C to close."
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
