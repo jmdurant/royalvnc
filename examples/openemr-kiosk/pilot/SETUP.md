@@ -652,6 +652,22 @@ The login agents and synthetic clinic can stay under Application Support while t
 
 5. Allow the manager and proxy time to reconnect. Run `python3 -B workspace.py` separately with `check`, `routes`, `employees` and `storage`. Check the internal drive separately with `df -h "$HOME"`. Run an idle wake and stop drill before restoring any scheduled warm-ups. If the volume mounts late, launchd retries automatically while the job is loaded. Never create a blank replacement for a missing disk.
 
+#### Encrypted manager recovery copy
+
+Use this at step 3 of [external disk maintenance](#external-disk-maintenance), with the manager stopped and both agents unloaded. From the kiosk checkout on the pilot Mac, run the following commands one at a time. Homebrew zstd must already be installed. The current deployment, FileVault home directory, private Lima VZ files and an existing writable disk are required. Pause other administrative work throughout. Never turn the enrolled disk into a distributable image.
+
+```sh
+python3 -B -m pilot.manager_archive --create
+# Save the printed directory name and wait for PASS. To recheck later, even while running
+python3 -B -m pilot.manager_archive --verify "${RECOVERY_NAME:?use the printed directory name}"
+```
+
+The [archiver](manager_archive.py) checks for a stopped manager, unloaded agents and a closed disk before and after copying. It creates a new encrypted APFS sparse bundle beside the disk, streams the compressed disk and copies the VZ identity, EFI state and Lima configuration. It detaches the bundle, opens it read-only and verifies the decompressed byte count and hashes against the private Mac receipt. Verification needs the same deployment fingerprint. If a step fails, preserve the directory for investigation. Check for a lingering mount and detach it before retrying. An incomplete copy is unusable.
+
+The key, bundle location and receipt are in `manager-recovery/<directory>/` under the pilot's Application Support folder. Keep them private. Save the encrypted bundle on independent storage and escrow the key and receipt separately before relying on it for disaster recovery. A copy on the same drive cannot cover drive failure. This archive omits the clinic, controller and Mac SSH credentials. Protect those separately. After any restore first isolate the manager, validate identity and reconcile stale service credentials, withdrawals, holds and scheduled jobs against the current roster before reconnecting. Never boot two copies with the same identity.
+
+For capacity growth, first require a verified recovery copy. Record the existing disk path, configured size and deployment. While stopped, use [Lima's disk configuration](https://lima-vm.io/docs/config/disk/) with `limactl edit "$LIMA_NAME" --disk "$NEW_SIZE_GIB" --tty=false` for a larger integer size in GiB. Confirm that only the disk size changed and the original link resolves to the same disk. Start the manager, inspect `lsblk` and `df -m /var/lib/vz` inside it, then resume steps 4 and 5. Do not shrink the file, replace the link or lower the configured reserve to make a build fit. See the [Mac readback and growth test](../TESTING.md#december-22-manager-recovery-copy).
+
 ## Employee route acceptance
 
 The [first warm Safari run](../TESTING.md#safari-through-the-retained-https-bookmark) passed through search and cleanup. Keep the other checks below open until recorded.

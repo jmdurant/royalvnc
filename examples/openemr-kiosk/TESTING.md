@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 manager recovery copy
+
+The manager lacked room for another independent template at the existing 8,192 MiB reserve. With warm-ups paused, the one assignment held, no pending sign-ins and all 23 VMs stopped, we unloaded the two Mac agents and shut down the manager. We confirmed launchd had actually removed the services after an initial asynchronous stop. The Mac stayed up.
+
+We saved the original 36 GiB disk, EFI state, identifier and Lima YAML in an encrypted APFS sparse bundle beside the disk. The compressed stream took 11,417 MiB. The key and receipt stayed on the FileVault home volume. After detach and remount all 38,654,705,664 decompressed bytes matched the offline disk hash. Only the configured size changed. The existing external disk grew to 52 GiB and the ext4 root reported 52,204 MiB. The manager reported 25,994 MiB available after startup. We released the hold and reloaded both agents. The supervisor restored the proxy source on its next check. All 19 checks, the single-assignment audit, five signed-out routes, the two Caddy configuration checks and the signed-out Google redirect passed.
+
+The [reusable archiver](pilot/SETUP.md#encrypted-manager-recovery-copy) subsequently verified the same archive through a read-only mount. A disposable 3,932,160-byte disk exercised actual encrypted creation, attachment, readback and detachment with the offline-state check stubbed. Negative tests covered a running manager, busy or uninspectable disk, invalid file permissions and links, changed receipts and metadata, wrong profile and corrupt or incomplete streams. This establishes readback on this Mac. The live external volume still lacks encryption. Independent backup, key escrow, restore on other hardware and a full Mac restart remain open.
+
 ## December 22 assigned guest trust coverage
 
 The [read-only trust check](pilot/SETUP.md#check-the-controller-trust-copies) reported four verified mounts and two manager paths while the enrolled guest slept. It returned exit 3 with one unchecked guest. The assigned guest tunnel became ready in 18.5 seconds. A second check verified its individual profile, asset, UUID and certificate pin, for a total of three running peer paths. The trust preflight confirmed an idle kiosk, cleared browser profile and capture state, peer certificates and signed-out Google entry. No keys changed in this check.
