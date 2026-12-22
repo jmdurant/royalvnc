@@ -34,17 +34,23 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def verify_index(release, raw, now):
+def verify_index(release, raw, now, *, stable=False):
     from email.parser import Parser
 
     header = Parser().parsestr(release)
     require(
         header["Origin"] == "Debian"
-        and header["Codename"] == RELEASE
-        and parsedate_to_datetime(header["Date"])
-        <= now
-        < parsedate_to_datetime(header["Valid-Until"]),
-        "Wrong or expired Debian security index",
+        and header["Codename"] == ("trixie" if stable else RELEASE)
+        and parsedate_to_datetime(header["Date"]) <= now
+        and (
+            not stable or (header["Suite"] == "stable" and header["Label"] == "Debian")
+        )
+        and (stable or header["Valid-Until"])
+        and (
+            not header["Valid-Until"]
+            or now < parsedate_to_datetime(header["Valid-Until"])
+        ),
+        "Wrong or expired Debian index",
     )
     rows = [line.split() for line in header["SHA256"].splitlines() if line.strip()]
     require(
@@ -54,29 +60,39 @@ def verify_index(release, raw, now):
     )
 
 
-def signed_index():
+def signed_index(*, stable_digest=None, packages=None):
     import apt_pkg
 
     apt_pkg.init()
     base = Path("/var/lib/apt/lists")
-    (source,) = base.glob("*_dists_" + RELEASE + "_InRelease")
+    stable = stable_digest is not None
+    suite = "trixie" if stable else RELEASE
+    key = "stable" if stable else "security-automatic"
+    # The Proxmox repository may have the same suite name. Stable point
+    # releases lack Valid-Until, so also require the reviewed InRelease pin.
+    paths = base.glob("*_dists_" + suite + "_InRelease")
+    (source,) = [p for p in paths if not stable or digest(p) == stable_digest]
     with tempfile.TemporaryDirectory() as temp:
         verified = Path(temp) / "release"
+        signed = Path(temp) / "InRelease"
+        signed.write_bytes(source.read_bytes())
+        require(not stable or digest(signed) == stable_digest, "Stable index changed")
         subprocess.run(
             [
                 "sqv",
-                "--keyring=/usr/share/keyrings/debian-archive-trixie-security-automatic.gpg",
+                f"--keyring=/usr/share/keyrings/debian-archive-trixie-{key}.gpg",
                 "--cleartext",
                 "--output=" + str(verified),
-                source,
+                signed,
             ],
             check=True,
+            stdout=subprocess.DEVNULL,
             timeout=15,
         )
         raw = source.with_name(
             source.name.removesuffix("InRelease") + INDEX.replace("/", "_")
         ).read_bytes()
-        verify_index(verified.read_text(), raw, datetime.now(UTC))
+        verify_index(verified.read_text(), raw, datetime.now(UTC), stable=stable)
         fields = [
             "Package",
             "Architecture",
@@ -93,6 +109,7 @@ def signed_index():
             return [
                 {key: row.get(key, "") for key in fields}
                 for row in apt_pkg.TagFile(index)
+                if packages is None or row["Package"] in packages
             ]
 
 
@@ -228,7 +245,7 @@ def isolated(vm, source, media, state):
         )
 
 
-def prepare(source, baseline, folder, review):
+def prepare(source, baseline, folder, review, *, verify_archives=archives):
     require(
         re.fullmatch("[1-9][0-9]{2,8}", source)
         and re.fullmatch("[0-9a-f]{64}", baseline),
@@ -244,7 +261,7 @@ def prepare(source, baseline, folder, review):
     cfg = images.config(source)
     images.layout(cfg, source, "template", source)
     require(images.disk_check(cfg, source) == baseline, "Source changed")
-    files = archives(folder, review)
+    files = verify_archives(folder, review)
     label = "kernel-" + os.urandom(8).hex()
     media = "local:iso/" + label + ".iso"
     iso = Path(images.command("pvesm", "path", media))
@@ -252,7 +269,7 @@ def prepare(source, baseline, folder, review):
     images.command(
         "genisoimage", "-quiet", "-R", "-V", "DODKERNEL", "-o", str(iso), str(folder)
     )
-    require(archives(folder, review) == files, "Media changed")
+    require(verify_archives(folder, review) == files, "Media changed")
     vm = images.command("pvesh", "get", "/cluster/nextid")
     require(re.fullmatch("[1-9][0-9]{2,8}", vm) and vm != source, "Expected new target")
     print(
@@ -312,7 +329,7 @@ trap 'cd /; umount "$dir/media"' EXIT
 cd "$dir/media"
 [[ $(blkid -s LABEL -o value "$device") == DODKERNEL ]]
 files=(./*.deb)
-[[ ${#files[@]} == 2 ]]
+[[ ${#files[@]} == "$count" ]]
 printf '%s\n' "$hashes" | sha256sum -c --status
 args=(apt-get --no-remove --no-install-recommends -o "Dir::Etc::sourcelist=$dir/empty.list" -o "Dir::Etc::sourceparts=$dir/empty.d"
       -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
@@ -332,10 +349,14 @@ fi
 """
 
 
-def stage(vm, source, media, files, review, out):
+def stage(vm, source, media, files, review, out, *, expected=None, updates=()):
     offline.wait_for_pair([vm])
     isolated(vm, source, media, "running")
     before = image_inventory.collect(vm)
+    require(expected is None or before == expected, "Unexpected baseline inventory")
+    require(
+        len(files) == len(review["hashes"]) + len(updates), "Unexpected archive count"
+    )
     require(
         re.fullmatch(ABI, before["kernel"])
         and "linux-image-" + review["abi"] not in before["packages"]
@@ -348,6 +369,7 @@ def stage(vm, source, media, files, review, out):
         "dpkg", "--compare-versions", before["kernel_source"], "lt", review["version"]
     )
     inputs = {
+        "count": str(len(files)),
         "old": before["kernel"],
         "before": before["kernel_source"],
         "after": review["version"],
@@ -359,7 +381,7 @@ def stage(vm, source, media, files, review, out):
     dry = offline.run(
         vm, script + "action=simulate\n" + GUEST, label="kernel simulation"
     )
-    plan("\n".join(dry), review["hashes"])
+    plan("\n".join(dry), [*review["hashes"], *updates])
     (out / "plan.txt").write_text("\n".join(dry))
     print("Verified kernel transaction", inputs["old"], "to", inputs["new"], flush=True)
     isolated(vm, source, media, "running")

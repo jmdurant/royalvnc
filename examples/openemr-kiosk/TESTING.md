@@ -1,5 +1,19 @@
 # OpenEMR workspace test record
 
+## December 22 kernel rollback and return
+
+The [three-boot drill](proxmox/IMAGE-UPDATE.md#verify-a-one-boot-fallback-with-the-flutter-provider) passed on the retained networkless Arm64 guest. The source was unassigned template 110 and the clone was 116. IDs are observations for this run. No Mac, host or employee VM restart was required.
+
+| Normal boot | Debian kernel source | Flutter frame | Synthetic staff saved | Service start to probe |
+| --- | --- | ---: | ---: | ---: |
+| Patched default | 6.12.122-1 | 6.473 s | 7.009 s | 16.580 s |
+| Previous, once | 6.12.111-1 | 4.039 s | 4.735 s | 8.070 s |
+| Automatic return | 6.12.122-1 | 3.209 s | 3.410 s | 5.723 s |
+
+All three boots used the same 531 installed packages and the same Customizer archive at `/staff/`. GRUB consumed the temporary choice without a second command. The running ABI and source changed for one boot. The metapackage stayed upgraded. The manager verified three distinct boot IDs, identical menu, kernels and initramfs digests, stable machine, TLS, SSH and viewer identities, separate browser sessions, and cleanup of each profile, grant, listener and runtime override. The source template disk still matched its recorded digest. The clone was retained stopped.
+
+The frame and staff times start at navigation. The service measurement starts at the kiosk invocation. These single starts exclude VM boot and real authentication. They establish that the synthetic Flutter flow works on both kernels. This test does not qualify the previous kernel for online use, test a broken bootloader or replace a running employee image.
+
 ## December 22 coordinated employee removal
 
 [Operator procedure](pilot/EMPLOYEES.md#apply-a-secondary-employee-removal) · [Mac rehearsal](sso/module-tests/README.md#rehearse-the-retained-clinic-with-two-registrations)

@@ -135,3 +135,83 @@ tail -20 rehearsal.log
 4. Expect two offline boots. Each may spend over two minutes waiting for networking. Confirm the final PASS in the log, clean package state, exact inventory delta, new running kernel, original disk checksum and stopped clone. Check `before-scan.json` and `after-scan.json` against the same feed dates. The old kernel remains installed with its boot entry. Inventory totals include that fallback. The separate running-kernel figures describe the kernel at collection time. Review outstanding matches and run the [provider exercise](../tests/OFFLINE-PAIR.md#run-the-current-provider) with a separate recovery clone before planning any release.
 
 If interrupted, inspect the unit, log, printed VM and report. An active unit or an ongoing package transaction must finish before manual intervention. Repeating the rehearsal allocates a different clone. Check the guest's package audit, running kernel and boot entries and confirm the template digest. Leave failed clones isolated. This procedure never promotes or deletes an image.
+
+## Verify a one-boot fallback with the Flutter provider
+
+Use the retained, **unassigned networkless clone** from [the kernel rehearsal](#rehearse-a-kernel-update). Leave the recovery guest off. A one-boot selection changes the clone's GRUB environment. Do not use a template, an enrolled desktop or a guest with a pending selection. This test covers a previous kernel on the same root filesystem. Full image and assignment rollback require their own tests.
+
+From the kiosk checkout on the Mac use the pinned Lima manager and the same private `CANDIDATE` as the [provider pair](../tests/OFFLINE-PAIR.md#run-the-current-provider). This packages the verified Customizer build, mount and test launcher. It excludes Google credentials and employee records.
+
+```bash
+set -eo pipefail
+MANAGER=$(python3 -B -c 'from pilot.deployment import load; print(load().manager)')
+dir=$(COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
+  tests/{kernel_rollback,kernel_rehearsal,debian_rehearsal,image_inventory,clinic_guests}.py \
+  pilot/{guest_network,browser_update}.py \
+  proxmox/{__init__,provision,image_update,image_guest}.py \
+  maintenance/{__init__,advisories,guest}.py |
+  limactl shell --workdir=/tmp "$MANAGER" -- sudo -n bash -ec '
+    umask 077
+    dir=$(mktemp -d /root/dod-fallback.XXXXXXXX)
+    cd "$dir"
+    tar --no-same-owner -xf -
+    echo "$dir"
+  ')
+echo "$dir"
+python3 -B tests/package_pair.py "$CANDIDATE" |
+  limactl shell --workdir=/tmp "$MANAGER" -- sudo -n bash -ec '
+    umask 077
+    cd "$1/tests"
+    tar --no-same-owner -xf -
+  ' pair "$dir"
+shasum -a 256 "$CANDIDATE/web.tgz"
+```
+
+As root on the manager work in the printed directory. Use the original rehearsal report directory as `REPORT` and the independently verified web archive digest as `PROVIDER`. Check the source template ID, baseline hash, test VM, media and exact before and after inventories. Record the report digest at review time. Reuse that digest on retries. Do not automatically trust new files after an interruption.
+
+```bash
+set -euo pipefail
+umask 077
+(cd "$REPORT" && sha256sum review.json before.json after.json | sha256sum)
+# Set PIN to the reviewed digest. The first run only verifies inputs.
+python3 -B tests/kernel_rollback.py "$REPORT" "$PIN" "$PROVIDER"
+unit="$(basename "$PWD")-test"
+systemd-run --unit="$unit" --working-directory="$PWD" --property=UMask=0077 \
+  --property=StandardOutput=append:"$PWD/run.log" --property=StandardError=inherit \
+  /usr/bin/python3 -Bu tests/kernel_rollback.py "$REPORT" "$PIN" "$PROVIDER" --rehearse
+systemctl show "$unit.service" -p ActiveState -p MainPID -p Result -p ExecMainStatus
+tail -20 run.log
+```
+
+The [runner](../tests/kernel_rollback.py) starts the clone on the patched kernel and uses [Debian's grub-reboot](https://manpages.debian.org/trixie/grub2-common/grub-reboot.8.en.html) to choose the previous normal entry by submenu and entry ID for one boot. It checks for an ext4 environment block and the expected GRUB instructions, then verifies the selection was consumed. The third boot must return to the patched kernel without another selection. Each boot verifies the full installed inventory, Chromium, boot files, machine and browser identities, staff storage, local viewer TLS and cleanup. The three private JSON reports omit guest credentials. Require the final PASS, unchanged source disk and stopped clone. Allow several minutes per boot for offline networking timeouts.
+
+**Interrupted test.** Check the unit, journal, VM state and log before acting. A stopped unit is different from a stopped VM. A selection may still be pending after the first boot. Inspect `grub-editenv - list` and `uname -r` through the isolated guest console before repeating a drill. If the guest cannot start, select the reviewed normal kernel from its GRUB menu on the test console. Keep the guest isolated if it cannot consume a one-shot entry. Follow the [offline cleanup checks](../tests/OFFLINE-PAIR.md) before a graceful shutdown. Never promote the clone or reset an active test to clear a failed check.
+
+## Rehearse a Debian point and security update
+
+Use a separate private directory prepared as in [the fallback test](#verify-a-one-boot-fallback-with-the-flutter-provider) and the same reviewed `REPORT`, `PIN` and `PROVIDER` values. Run as root on the idle lab manager. The [Debian update runner](../tests/debian_rehearsal.py) requires the same source template and **creates a separate linked clone**, leaving the kernel rehearsal VM and recovery VM untouched. Check disk space first. Retain the unassigned source, new overlay, read-only ISO and report.
+
+1. Identify the Debian stable `trixie` InRelease on the manager, excluding Proxmox and backports. Review its date, point release, origin and digest. Use that SHA-256 as `STABLE`. The runner checks the stable signing key and verifies the signed Packages index. The security index must pass its own trixie signature and validity window. Both indexes must have the uncompressed `main/binary-arm64/Packages` file. A signing key for an additional release may be absent. The configured trixie signature must still verify successfully.
+2. Review the preview below against the expected source inventory. It selects upgrades only for installed guest packages in the two Debian indexes. The previous kernel stays installed. The only new package allowed is the exact reviewed cloud kernel. The preview does not allocate VMs or install packages. Each plan binds the reports, stable index, provider and exact binary versions, architectures and hashes. Inspect the full plan before recording `PLAN`.
+
+```bash
+set -euo pipefail
+umask 077
+args=("$REPORT" "$PIN" "$STABLE" "$PROVIDER")
+python3 -B tests/debian_rehearsal.py "${args[@]}" >preview.log
+tail -1 preview.log
+```
+
+3. Supply the listed archives from the manager's Debian cache or pass `--cache /absolute/private/directory`. The cache may contain other packages. Only exact reviewed files enter the ISO. Filenames follow the APT cache convention, including `%3a` for a version epoch separator. Use the previewed Debian versions when obtaining missing files. A default selection on the Proxmox host can choose a hypervisor-specific package.
+4. Wait for other guest tests to finish. Run once with the reviewed digest. Monitor the systemd service and its log. If the command is interrupted, retain the evidence and check the original unit, guest config and package state. A new invocation allocates a new clone.
+
+```bash
+unit="$(basename "$PWD")-test"
+systemd-run --unit="$unit" --working-directory="$PWD" --property=UMask=0077 \
+  --property=StandardOutput=append:"$PWD/run.log" --property=StandardError=inherit \
+  /usr/bin/python3 -Bu tests/debian_rehearsal.py "${args[@]}" --rehearse "$PLAN"
+systemctl show "$unit.service" -p ActiveState -p MainPID -p Result -p ExecMainStatus
+tail -20 run.log
+```
+
+The first boot compares every package against the baseline, checks the archive hashes inside the clone and simulates the exact local APT transaction with remote repositories disabled. The second boot must match the reviewed binary changes, boot the expected kernel, retain the old boot entry, start the same Flutter provider and clean up. Check the reported source digest, shutdown and both private scans. Review installed and running versions separately. Feed matches, unmatched sources, previous kernels, compiled dependencies and external components still require review. No test VM receives live credentials or becomes a template.
