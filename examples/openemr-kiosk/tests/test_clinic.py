@@ -17,7 +17,7 @@ from uuid import uuid4
 from access import policy
 from broker.handoff import challenge
 from maintenance.identity import asset
-from pilot import clinic, deployment, manager
+from pilot import clinic, clinic_routes, deployment, manager
 from proxmox.desktop import ProxmoxDesktop
 
 
@@ -108,6 +108,65 @@ class ClinicTest(unittest.TestCase):
             scope=self.app.scope,
             session=None,
         )
+
+    def routed_desks(self):
+        other = self.colleague()
+        other.cfg = replace(other.cfg, vmid=self.cfg.vmid + 1)
+        return [
+            (
+                app,
+                ProxmoxDesktop(
+                    app.binding["staff_email"],
+                    app.cfg.authority("desktop"),
+                    f"100.88.1.{n}",
+                    f"100.88.2.{n}",
+                    app.cfg.node,
+                    app.cfg.vmid,
+                    str(uuid4()),
+                ),
+            )
+            for n, app in enumerate((self.app, other), 1)
+        ]
+
+    def test_clinic_routes_use_verified_assignment_sockets(self):
+        desks = self.routed_desks()
+        routes = clinic_routes.routes(desks)
+        authority = self.cfg.authority("clinic")
+        config = clinic_routes.render(authority, routes)
+        self.assertEqual(len(routes), 4)
+        self.assertEqual(config.count("bind unix//run/ingress/"), 4)
+        self.assertEqual(config.count("request_header -X-DOD-Clinic"), 4)
+        self.assertEqual(config.count("request_header -X-DOD-Authority"), 4)
+        for (app, desk), route in zip(desks, routes[2:]):
+            self.assertNotIn(desk.email, config)
+            self.assertNotIn(app.cfg.provider_client, config)
+            name = "vm-" + asset(desk)[:32]
+            self.assertEqual(route.listener, name)
+            self.assertIn(f"bind unix//run/ingress/{name}.sock", config)
+            self.assertIn(f"unix//run/links/{name}.sock", config)
+        for invalid in (
+            "clinic.invalid:65536",
+            "clinic.invalid\nimport evil",
+            "*.invalid",
+        ):
+            with self.assertRaises(ValueError):
+                clinic_routes.render(invalid, routes)
+        for bad in (
+            routes[2],
+            replace(routes[3], upstream=routes[2].upstream),
+            replace(routes[3], role="browser"),
+        ):
+            with self.assertRaises(ValueError):
+                clinic_routes.render(authority, (*routes[:3], bad))
+
+    def test_clinic_routes_reject_an_ambiguous_desktop(self):
+        (a, left), (b, right) = self.routed_desks()
+        for field in ("email", "uuid", "peer", "vmid", "host"):
+            bad = replace(right, **{field: getattr(left, field)})
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                clinic_routes.routes([(a, left), (b, bad)])
+        with self.assertRaises(ValueError):
+            clinic_routes.routes([(a, left)])
 
     def test_ambiguous_identity_or_mixed_site_rejected_at_startup(self):
         for field in self.app.binding:
@@ -224,7 +283,9 @@ class ClinicTest(unittest.TestCase):
                 self.assertNotIn(b"<script", self.body)
                 self.assertNotIn("Location", self.headers)
                 self.assertIn("text/html", self.headers["Content-Type"])
-                self.assertIn("form-action 'none'", self.headers["Content-Security-Policy"])
+                self.assertIn(
+                    "form-action 'none'", self.headers["Content-Security-Policy"]
+                )
                 self.assertEqual(self.headers["Cache-Control"], "no-store")
                 self.assertEqual(self.headers["Referrer-Policy"], "no-referrer")
                 self.assertIsNone(self.app.session)

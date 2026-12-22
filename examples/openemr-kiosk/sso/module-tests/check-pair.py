@@ -10,7 +10,7 @@ import socket
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
@@ -52,7 +52,9 @@ SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
 
 
 class LocalHTTP(http.client.HTTPConnection):
-    """Replace only the reverse proxy's TLS hop with a private Unix socket."""
+    """Use local sockets by default or the isolated TLS edge when requested."""
+
+    edge = None
 
     def __init__(
         self, host, port=None, *, timeout=15, context=None, role="token", address=SHARED
@@ -60,25 +62,30 @@ class LocalHTTP(http.client.HTTPConnection):
         assert host == HOST and port in (None, 443)
         super().__init__(host, timeout=timeout)
         self.role = role
-        self.address = str(address)
+        self.address = address
 
     def connect(self):
+        if self.edge:
+            self.sock = self.edge.connect(self.address, self.role, self.timeout)
+            return
         self.sock = socket.socket(socket.AF_UNIX)
         self.sock.settimeout(self.timeout)
-        self.sock.connect(self.address)
+        self.sock.connect(str(self.address))
 
     def request(self, method, path, body=None, headers=None):
         if self.role == "token":
             assert method == "POST" and path == lab.prefix + clinic.TOKEN
             path = clinic.TOKEN
+        # In edge mode deliberately supply wrong routing headers. Caddy must
+        # replace both and choose the upstream solely by the ingress socket.
         super().request(
             method,
             path,
             body,
             {
                 **(headers or {}),
-                "X-DOD-Authority": HOST,
-                "X-DOD-Clinic": self.role,
+                "X-DOD-Authority": "wrong.invalid" if self.edge else HOST,
+                "X-DOD-Clinic": "wrong" if self.edge else self.role,
             },
         )
 
@@ -120,7 +127,13 @@ def gateway(employees):
     ):
         thread = pool.submit(run, poll)
         try:
-            yield
+            edge = nullcontext()
+            if os.environ.get("DOD_PAIR_EDGE") == "1":
+                from pair_edge import isolated_edge
+
+                edge = isolated_edge(lab.lab, SHARED, employees)
+            with edge as test, patch.object(LocalHTTP, "edge", test):
+                yield
         finally:
             stop.set()
             thread.result(timeout=20)

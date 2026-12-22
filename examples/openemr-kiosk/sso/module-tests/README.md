@@ -25,7 +25,19 @@ The protected WSGI broker must resolve the shared bookmark, verify the callback 
 
 Each time the second clinician must still be able to search. Disabling that OpenEMR account must clear both token types even while its lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
 
-The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. The Google HTTP response, guest state and proxy transport are fixtures. The retained single-guest controller and clinic are untouched. The single-guest installer still uses one combined socket. Before enabling more than one live desktop, provide a separate authenticated API route per VM all the way through the proxy. Never select it by a browser-supplied header or bearer. Verify two actual desktops and concurrent Google sessions separately.
+The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. Google HTTP responses and guest state are fixtures. The basic pair runs locally over Unix sockets.
+
+### Test the private proxy with two clinicians
+
+On the pilot Mac with the same environment, run the command below. The controller must be reachable with the saved Tailscale SSH host key and the private HTTPS edge running. This uses the exact image ID of that process in an isolated temporary container. It never reloads the deployed edge. No live Google account or VM is required.
+
+```sh
+sso/module-tests/replay-pilot --pair-edge "$KIT"
+```
+
+The [route renderer](../../pilot/clinic_routes.py) binds separate [Caddy Unix listeners](https://caddyserver.com/docs/caddyfile/directives/bind) for the browser, broker and each assignment. Each desktop has one fixed API upstream. The [edge drill](pair_edge.py) uses separate SSH forwards and verifies TLS on every connection against a fresh, disposable certificate. No system trust changes, published ports, deployed keys or DNS token are involved. The container has no network adapter. Only its temporary links to the empty test database carry requests. Expect both employees to search despite incorrect incoming routing headers, denials on crossed tokens, a successful second employee search after the first is suspended and a final cleanup message.
+
+The single-guest installer still uses one combined socket. Keep these routes separate from the deployed edge. Do not give a desktop access to another guest's socket, the broker socket or the entire links directory. Verify real guest transport and concurrent Google sessions separately before any multi-user rollout.
 
 To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
 

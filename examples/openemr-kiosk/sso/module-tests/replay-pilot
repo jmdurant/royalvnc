@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair) ;;
-    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -34,6 +34,11 @@ if [ "$1" = --check ]; then exit 0; fi
 
 # Use the cached dependencies. The clinic creates a new local socket and keys.
 export COMPOSER_DISABLE_NETWORK=1
+unset DOD_PAIR_EDGE
+if [ "$1" = --pair-edge ]; then
+    export DOD_PAIR_EDGE=1
+    set -- --pair
+fi
 driver="$here/run-lab"
 scopes=oauth-client-profiles.json
 case "$1" in

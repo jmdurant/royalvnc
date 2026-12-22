@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 21 paired clinic over HTTPS
+
+Used the [private proxy drill](sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians) on the Mac and Alienware with the running pilot's Caddy 2.11.9 image in a separate, networkless container. The first attempt established all four TLS connections but stopped before consent because the client compared a string with a path. Keeping paths typed until the Unix socket call fixed it. The next complete run passed separate browser and broker routing, two distinct API sockets, overlapping grants, crossed token denials, separate empty search receipts and two distinct OpenEMR audit users.
+
+After local suspension, the harness observed the three broker denials in 1.3 ms and cleanup by 0.146 seconds, including a failed API retry. The other clinician completed another search. After account disablement both grant types were revoked and no persistent consent remained. The disposable module was deactivated. Verified that no test directory remained on the controller and the existing edge stayed running. Google responses and guest state were supplied by the harness. These figures exclude live Google and VM operations.
+
 ## December 21 cold Chrome login and live revocation
 
 Started with the retained VM stopped and the search-only clinic empty. All 19 health checks and five signed-out routes passed. Used Chrome Guest and the [fresh login observer](pilot/SETUP.md#time-a-fresh-employee-login) with `--trial cold --watch 480 --search-watch 240 --cleanup-after 120`. The employee bookmark started the VM. Google requested the assigned password and second factor once. Chrome showed startup and connection progress, then one OpenEMR permission review. Remember Me stayed off. No certificate warning appeared. The provider dashboard opened, Patient List accepted keyboard input and showed **No patients found for "labtest"**. There was one new search and no additional privileged request.
