@@ -42,6 +42,11 @@ def payload(release=None):
     data = io.BytesIO()
     files = set(GUEST_FILES) | {
         "pilot/guest_network.py",
+        "pilot/manager.py",
+        "pilot/package_check.py",
+        "pilot/targets.py",
+        "maintenance/advisories.py",
+        "maintenance/fleet.py",
         "pilot/secondary_network.py",
         "tests/clinic_guests.py",
         "tests/secondary_vm.py",

@@ -317,7 +317,7 @@ DOD_URL=http://127.0.0.1:8765/
                     == "403",
                     "Manager TLS or route denial failed",
                 )
-                exercise(net, desk, asset(desk), guest, cert, broker, provider)
+                exercise(net, member, desk, asset(desk), guest, cert, broker, provider)
             finally:
                 broker.terminate()
                 broker.wait(timeout=10)
@@ -325,8 +325,9 @@ DOD_URL=http://127.0.0.1:8765/
         output(*namespace, "ip", "link", "del", "wt0")
 
 
-def exercise(net, desk, key, guest, cert, broker, provider):
+def exercise(net, member, desk, key, guest, cert, broker, provider):
     from access import policy, refresh
+    from pilot import package_check
 
     vm = str(desk.vmid)
 
@@ -414,6 +415,19 @@ def exercise(net, desk, key, guest, cert, broker, provider):
                 provider(session)
             print(
                 f"PASS Chromium rendered dashboard, viewer TLS, capture and transfer flags checked ({time.monotonic() - start:.2f}s from /begin including probes)",
+                flush=True,
+            )
+            snapshot = package_check.guest_inventory(member, desk)
+            check(
+                snapshot["kernel_source"] and snapshot["asset"] == key,
+                "Missing guest inventory",
+            )
+            print(
+                "PASS read-only application inventory during active session",
+                len(snapshot["packages"]),
+                "packages",
+                len(snapshot["sources"]),
+                "sources",
                 flush=True,
             )
             os.setns(target.fileno(), os.CLONE_NEWNET)

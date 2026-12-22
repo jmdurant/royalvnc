@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install advisory-only timers on a commissioned single-desktop manager."""
+"""Install advisory-only timers on a commissioned HTTPS manager."""
 
 import io
 import shlex
@@ -12,6 +12,7 @@ from workspace import Workspace
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = (
+    "pilot/targets.py",
     "pilot/package_check.py",
     "maintenance/advisories.py",
     "maintenance/fleet.py",
@@ -34,9 +35,12 @@ from pilot import deployment,manager
 cfg=deployment.load(deployment.MANAGER,owner=0)
 if cfg.assignment!="https" or cfg.fingerprint()!=sys.argv[1]:
     sys.exit("Different deployment")
-manager.target(cfg)
+desks=manager.directory(manager.CONFIG/"assignments",cfg.assigned("workspace"))
+for key,member in cfg.require_assignments(desks).items():
+    manager.checked_provider(member,desks[key])
 ' "$1"
 stage=$(mktemp -d /root/dod-audit.XXXXXXXX)
+echo "Manager code backup directory $stage"
 tar --no-same-owner -xf - -C "$stage"
 install -d -m700 /var/lib/dod-fleet
 exec 8>>/var/lib/dod-fleet/lock
@@ -52,10 +56,10 @@ put() {
     install -m644 "$source" "$target.next"
     mv -T "$target.next" "$target"
 }
-for file in pilot/package_check.py maintenance/{advisories,fleet,guest}.py; do
+for file in pilot/{targets,package_check}.py maintenance/{advisories,fleet,guest}.py; do
     /usr/bin/python3 -B -c 'import sys;compile(open(sys.argv[1]).read(),sys.argv[1],"exec")' "$stage/$file"
 done
-for file in pilot/package_check.py maintenance/{advisories,fleet,guest}.py; do
+for file in pilot/{targets,package_check}.py maintenance/{advisories,fleet,guest}.py; do
     put "$stage/$file" "$file"
 done
 put "$stage/pilot/dod-pilot-audit@.service" "$units/dod-pilot-audit@.service"

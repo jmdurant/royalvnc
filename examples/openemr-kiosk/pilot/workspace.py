@@ -343,13 +343,17 @@ class Workspace:
         )
         return status_view.employees({**data, "checked": int(time.time())})
 
-    def advisories(self):
+    def advisories(self, desktop=None):
         if self.cfg.assignment != "https":
             raise ValueError("Requires commissioned HTTPS deployment")
         command = (
             "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.package_check status "
             + self.cfg.fingerprint()
         )
+        if desktop is not None:
+            if not any(member.desktop == desktop for member in self.cfg.profiles()):
+                raise ValueError("Unknown desktop label")
+            command += " --desktop " + shlex.quote(desktop)
         return json.loads(
             output([*self.manager_ssh(), self.cfg.node, command], timeout=30)
         )
@@ -887,6 +891,9 @@ def main():
     os.umask(0o077)
     app = Workspace(deployment.load())
     action = sys.argv[1] if len(sys.argv) == 2 else ""
+    desktop = None
+    if len(sys.argv) == 4 and sys.argv[1:3] == ["advisories", "--desktop"]:
+        action, desktop = "advisories", sys.argv[3]
     if action == "install":
         app.install()
     elif action == "install-clinic":
@@ -909,7 +916,7 @@ def main():
         if report["low"]:
             sys.exit(10)
     elif action == "advisories":
-        report = app.advisories()
+        report = app.advisories(desktop)
         print(json.dumps(report, sort_keys=True))
         if report["overdue"] or not all(report["timers"].values()):
             sys.exit(1)

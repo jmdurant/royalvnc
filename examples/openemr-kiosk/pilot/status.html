@@ -197,8 +197,10 @@ function render() {
     const review = a.review || oldInventory || !a.live || !a.release_labelled;
     item(audit,'span',issue?'Check schedule and feeds':review?'Review required':'Checks current',
         'tag '+(issue?'bad':review?'warn':'good'));
-    row(audit,a.live?'Guest inventory':'Cached inventory',date(a.inventory_collected),oldInventory?'warn':'');
-    row(audit,'Debian and CISA scan',date(a.packages_checked));
+    row(audit,'Desktops checked',a.desktops);
+    row(audit,'Inventories collected at scan',a.live_inventories+' live · '+(a.desktops-a.live_inventories)+' cached',a.live?'':'warn');
+    row(audit,a.desktops>1?'Oldest inventory':'Inventory collected',date(a.inventory_collected),oldInventory?'warn':'');
+    row(audit,a.desktops>1?'Oldest Debian and CISA scan':'Debian and CISA scan',date(a.packages_checked));
     row(audit,'Known exploited catalog matches',a.kev_matches.toLocaleString(),a.kev_matches?'warn':'');
     row(audit,'Matches with fixes',a.fixable_matches.toLocaleString());
     row(audit,'Upstream check',date(a.upstream_checked));

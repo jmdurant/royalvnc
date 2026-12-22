@@ -105,12 +105,20 @@ def certificates(data):
 
 
 def advisories(data):
+    if not (
+        1 <= count(data["desktops"]) <= 8
+        and count(data["live_inventories"]) <= data["desktops"]
+        and (data["live_inventories"] == data["desktops"]) == flag(data["live"])
+    ):
+        raise ValueError("Inconsistent desktop coverage")
     return {
         **{
             key: count(data[key])
             for key in (
                 "checked",
                 "packages_checked",
+                "desktops",
+                "live_inventories",
                 "upstream_checked",
                 "inventory_collected",
                 "kev_matches",

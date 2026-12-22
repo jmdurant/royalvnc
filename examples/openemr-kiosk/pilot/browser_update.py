@@ -188,19 +188,38 @@ def guest(data, guest_hold):
         )
 
 
-def manager_run(data, guest_script):
+def assigned_guest(data):
     from access import policy
     from maintenance.identity import asset
-    from pilot import deployment, manager, peer_tls
+    from pilot import deployment, targets
 
-    cfg = deployment.load(deployment.MANAGER, owner=0)
+    site = deployment.load(deployment.MANAGER, owner=0)
     require(
-        cfg.assignment == "https" and cfg.fingerprint() == data["profile"],
+        site.assignment == "https" and site.fingerprint() == data["site"],
         "Different manager",
     )
-    _, desk = manager.target(cfg)
+    cfg, provider, desk = targets.resolve(site, data["desktop"])
+    require(cfg.fingerprint() == data["profile"], "Different guest profile")
+    require(
+        provider.api.request("GET", desk.path + "/status/current")["status"]
+        == "running",
+        "Selected desktop must already be running",
+    )
     key = asset(desk)
-    require(policy.subject(key) and policy.proxy_source(key), "Ineligible desktop")
+    subject = policy.subject(key)
+    require(
+        subject
+        and (not cfg.application or desk.matches(subject))
+        and policy.proxy_source(key),
+        "Ineligible desktop",
+    )
+    return cfg, desk, key
+
+
+def manager_run(data, guest_script):
+    from pilot import peer_tls
+
+    cfg, desk, key = assigned_guest(data)
     folder = Path(data["folder"])
     require(
         folder.parent == Path("/root")
@@ -230,6 +249,12 @@ def manager_run(data, guest_script):
         + inspect.getsource(peer_tls.guest_hold)
         + "\nguest(json.loads(sys.stdin.buffer.readline()),guest_hold)"
     )
+    transfer(data, cfg, desk, key, code, folder, hashes)
+
+
+def transfer(data, cfg, desk, key, code, folder, hashes):
+    from pilot import manager, peer_tls
+
     command = [
         "ssh",
         "-o",
@@ -241,18 +266,19 @@ def manager_run(data, guest_script):
         cfg.desktop,
         "sudo -n python3 -B -c " + shlex.quote(code),
     ]
-    with (
-        peer_tls.hold(
-            manager.CONFIG / "maintenance" / key, manager.RUNTIME, data["ticket"]
-        ),
-        subprocess.Popen(command, stdin=subprocess.PIPE) as proc,
+    with peer_tls.hold(
+        manager.CONFIG / "maintenance" / key, manager.RUNTIME, data["ticket"]
     ):
-        proc.stdin.write(json.dumps(data).encode() + b"\n")
-        for name in sorted(hashes):
-            with (folder / name).open("rb") as src:
-                shutil.copyfileobj(src, proc.stdin, 1024 * 1024)
-        proc.stdin.close()
-        require(proc.wait(timeout=260) == 0, "Inspect guest before reopening")
+        require(
+            assigned_guest(data) == (cfg, desk, key), "Desktop changed during review"
+        )
+        with subprocess.Popen(command, stdin=subprocess.PIPE) as proc:
+            proc.stdin.write(json.dumps(data).encode() + b"\n")
+            for name in sorted(hashes):
+                with (folder / name).open("rb") as src:
+                    shutil.copyfileobj(src, proc.stdin, 1024 * 1024)
+            proc.stdin.close()
+            require(proc.wait(timeout=260) == 0, "Inspect guest before reopening")
 
 
 def main():
@@ -266,23 +292,38 @@ def main():
     )
     parser.add_argument("folder", help="Reviewed package directory on the manager")
     parser.add_argument("fingerprint", help="Approved SHA-256 of SHA256SUMS")
+    parser.add_argument(
+        "--desktop", help="Configured desktop label, required for multiple desktops"
+    )
     args = parser.parse_args()
     require(re.fullmatch("[a-f0-9]{64}", args.fingerprint), "Expected manifest digest")
     cfg = deployment.load()
+    if args.desktop is None:
+        if cfg.additional_desktops:
+            parser.error("Specify --desktop on a multi-desktop site")
+        args.desktop = cfg.desktop
+    member = next((m for m in cfg.profiles() if m.desktop == args.desktop), None)
+    if member is None:
+        parser.error("Unknown desktop label")
     app = workspace.Workspace(cfg)
     checks = app.health()
     require(
-        all(checks.values()) and checks["vm"] == "running",
-        "Start a healthy pilot first",
+        workspace.status_view.healthy(checks),
+        "Check pilot health first",
     )
-    counts = observe.counts(cfg)
-    require(
-        not any(
-            counts[k]
-            for k in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
-        ),
-        "Clinic is in use",
-    )
+    if not member.application:
+        require(
+            member == workspace.single_clinic(cfg),
+            "Separate clinic verification required",
+        )
+        counts = observe.counts(member)
+        require(
+            not any(
+                counts[k]
+                for k in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
+            ),
+            "Clinic is in use",
+        )
     common = Path(__file__).read_text().split("\ndef main(", 1)[0]
     remote = common + "\nmanager_run(*json.load(sys.stdin))"
     cmd = "cd /opt/dod-workspace && sudo -n python3 -B -c " + shlex.quote(remote)
@@ -291,7 +332,10 @@ def main():
         check=True,
         timeout=340,
         input=json.dumps(
-            [dict(vars(args), profile=cfg.fingerprint()), common]
+            [
+                dict(vars(args), site=cfg.fingerprint(), profile=member.fingerprint()),
+                common,
+            ]
         ).encode(),
     )
 

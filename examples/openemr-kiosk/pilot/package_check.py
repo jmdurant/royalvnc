@@ -1,5 +1,6 @@
-"""Read the assigned desktop via the local Proxmox guest agent. No SSH login or VM wake."""
+"""Read assigned desktops via the local Proxmox guest agent. No SSH login or VM wake."""
 
+import argparse
 import fcntl
 import inspect
 import json
@@ -10,7 +11,7 @@ import time
 
 from maintenance import fleet, guest
 from maintenance.identity import asset
-from pilot import deployment, manager
+from pilot import deployment, manager, targets
 
 # Send the inventory routine only. A guest without authenticated image
 # provenance may be monitored but cannot qualify for a replacement.
@@ -31,13 +32,27 @@ print(json.dumps(dict(asset=expected['asset'],**inventory(allow_unlabelled=True)
 """
 
 
-def collect(desk, op):
+def collect(desk, op, *, profile=None):
     fleet.require(op == "inventory" and desk.provider == "proxmox", "Inventory only")
-    cfg = deployment.load(deployment.MANAGER, owner=0)
-    provider, assigned = manager.target(cfg)
-    fleet.require(cfg.assignment == "https" and desk == assigned, "Unexpected desk")
+    site = deployment.load(deployment.MANAGER, owner=0)
+    fleet.require(
+        profile is None or profile == site.fingerprint(), "Unexpected deployment"
+    )
+    label = site.for_desk(desk).desktop
+    cfg, provider, _ = targets.resolve(site, label, expected=desk)
+    return read_guest(cfg, provider, desk)
+
+
+def read_guest(cfg, provider, desk):
+    cfg.require_desk(desk)
     status = provider.api.request("GET", desk.path + "/status/current")["status"]
     fleet.require(status == "running", "Desktop asleep")
+    return guest_inventory(cfg, desk)
+
+
+def guest_inventory(cfg, desk):
+    """Read one already verified, running clone. The guest checks all pins again."""
+    cfg.require_desk(desk)
     key = asset(desk)
     expected = {"asset": key, "profile": cfg.fingerprint(), "uuid": desk.uuid}
     script = (
@@ -73,36 +88,60 @@ def collect(desk, op):
         and not result.get("err-data"),
         "Incomplete agent response",
     )
-    return fleet.parse_response(result["out-data"], key, op)
+    return fleet.parse_response(result["out-data"], key, "inventory")
 
 
-def status(desk, profile):
-    """Report only operator counts and timestamps. Never return identity or inventory."""
-    cfg = deployment.load(deployment.MANAGER, owner=0)
-    fleet.require(
-        cfg.assignment == "https" and cfg.fingerprint() == profile,
-        "Unexpected deployment",
-    )
-    _, assigned = manager.target(cfg)
-    fleet.require(desk == assigned, "Unexpected desk")
+def checked_report(desk, last, now):
     key = asset(desk)
-    last = fleet.load(fleet.STATE / "refresh.json")
-    notices = fleet.load(fleet.STATE / "upstream.json")
     report = fleet.load(fleet.STATE / (key + ".json"))
     snap = report["snapshot"]
-    now = int(time.time())
     fleet.require(
-        last["complete"]
-        and snap["asset"] == key
+        snap["asset"] == key
         and fleet.fingerprint(report) == report["fingerprint"]
+        and ("scanned" not in last or last["scanned"].get(key) == report["fingerprint"])
         and 0 < report["collected"] <= report["checked"] <= last["checked"] <= now
-        and 0 < notices["checked"] <= now
+        and type(report["live"]) is bool
         and (not report["live"] or report["collected"] == report["checked"]),
         "Incomplete advisory state",
     )
-    overdue = (
-        now - report["checked"] >= 26 * 3600 or now - notices["checked"] >= 7 * 3600
+    return report
+
+
+def assigned(site, label=None):
+    if label is not None:
+        _, _, desk = targets.resolve(site, label)
+        return {asset(desk): desk}
+    desks = {}
+    for member, desk in targets.assignments(site).values():
+        manager.checked_provider(member, desk)
+        desks[asset(desk)] = desk
+    return desks
+
+
+def status(profile, label=None):
+    """Report only counts and oldest timestamps. Never return identity or inventory."""
+    site = deployment.load(deployment.MANAGER, owner=0)
+    fleet.require(site.fingerprint() == profile, "Unexpected deployment")
+    desks = assigned(site, label)
+    last = fleet.load(fleet.STATE / "refresh.json")
+    notices = fleet.load(fleet.STATE / "upstream.json")
+    now = int(time.time())
+    fleet.require(
+        last["complete"] is True
+        and 0 < notices["checked"] <= now
+        and (not site.additional_desktops or "scanned" in last)
+        and (
+            label is not None
+            or "scanned" not in last
+            or last["scanned"].keys() == desks.keys()
+        ),
+        "Incomplete advisory state",
     )
+    reports = [checked_report(d, last, now) for d in desks.values()]
+    checked = min(r["checked"] for r in reports)
+    collected = min(r["collected"] for r in reports)
+    live = sum(r["live"] for r in reports)
+    overdue = now - checked >= 26 * 3600 or now - notices["checked"] >= 7 * 3600
     timers = {}
     for op in ("watch", "refresh"):
         name = "dod-pilot-audit@" + op
@@ -122,39 +161,58 @@ def status(desk, profile):
     return {
         "timers": timers,
         "overdue": overdue,
-        "live": report["live"],
-        "packages_checked": report["checked"],
-        "inventory_collected": report["collected"],
-        "inventory_overdue": now - report["collected"] >= 26 * 3600,
-        "kev_matches": report["known_exploited"],
-        "fixable_matches": report["fixable"],
-        "reboot_pending": snap["reboot"],
-        "release_labelled": snap["release"] != "unlabelled",
+        "desktops": len(reports),
+        "live_inventories": live,
+        "live": live == len(reports),
+        "packages_checked": checked,
+        "inventory_collected": collected,
+        "inventory_overdue": now - collected >= 26 * 3600,
+        "kev_matches": sum(r["known_exploited"] for r in reports),
+        "fixable_matches": sum(r["fixable"] for r in reports),
+        "reboot_pending": any(r["snapshot"]["reboot"] for r in reports),
+        "release_labelled": all(
+            r["snapshot"]["release"] != "unlabelled" for r in reports
+        ),
         "upstream_checked": notices["checked"],
         "upstream_tracked": len(notices["notices"]),
         "upstream_changed": notices["changed"],
-        "review": bool(last["alerts"] or notices["changed"]),
+        "review": bool(
+            notices["changed"]
+            or (label is None and last["alerts"])
+            or any(fleet.needs_review(r) for r in reports)
+        ),
     }
 
 
 def main():
     os.umask(0o077)
-    if len(sys.argv) == 3 and sys.argv[1] == "status":
-        (desk,) = fleet.inventory().values()
-        print(json.dumps(status(desk, sys.argv[2]), sort_keys=True))
-        return 0
-    fleet.require(
-        len(sys.argv) == 2 and sys.argv[1] in ("watch", "refresh", "collect"),
-        "Unknown check",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("watch", "refresh", "collect", "status"))
+    parser.add_argument("profile", nargs="?")
+    parser.add_argument("--desktop")
+    args = parser.parse_args()
+    if args.action in ("watch", "refresh") and (
+        args.desktop is not None or args.profile is not None
+    ):
+        parser.error("Scheduled checks always cover the whole deployment")
+    if args.action == "status" and not args.profile:
+        parser.error("Status requires the deployed site fingerprint")
     with (fleet.STATE / "lock").open("a") as lock:
+        if args.action == "status":
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            print(json.dumps(status(args.profile, args.desktop), sort_keys=True))
+            return 0
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if sys.argv[1] == "watch":
+        if args.action == "watch":
             return fleet.watch()
-        desks = fleet.inventory()
-        (desk,) = desks.values()
-        if sys.argv[1] == "collect":
-            snap = collect(desk, "inventory")
+        site = deployment.load(deployment.MANAGER, owner=0)
+        if args.action == "collect":
+            fleet.require(
+                args.profile is None or args.profile == site.fingerprint(),
+                "Unexpected deployment",
+            )
+            member, provider, desk = targets.resolve(site, args.desktop)
+            snap = read_guest(member, provider, desk)
             print(
                 "Packages",
                 len(snap["packages"]),
@@ -164,7 +222,10 @@ def main():
                 bool(snap["kernel_source"]),
             )
             return 0
-        return fleet.refresh(collect)
+        profile = site.fingerprint()
+        return fleet.refresh(
+            lambda desk, op: collect(desk, op, profile=profile), assets=assigned(site)
+        )
 
 
 if __name__ == "__main__":

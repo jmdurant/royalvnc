@@ -1,5 +1,17 @@
 # OpenEMR workspace test record
 
+## December 22 desktop package monitoring
+
+The [pilot monitor](pilot/SETUP.md#schedule-advisory-checks) now checks every configured assignment. It records the reviewed inventory fingerprint per asset and marks the run incomplete if a desktop lacks both an inventory and a validated cache. The operator page shows counts, age and live versus cached coverage. Use the [browser procedure](MAINTENANCE.md#rehearse-a-browser-update-on-the-retained-pilot) for a reviewed Chromium transaction.
+
+The paired application exercise ran on retained lab VMs 102 and 115. The verified Flutter provider at the Customizer path `/staff/` produced a first frame in 1,808 ms and saved its synthetic staff session at 2,031 ms. The application dashboard rendered and passed viewer and capture checks in 6.43 seconds including probes. While it was active, a read-only query through the guest agent verified its narrow profile, UUID, host and assignment and returned 530 packages from 365 source/version pairs. Logout, a fresh grant, withdrawal and profile cleanup passed. The Flutter grant and invocation survived. Both lab VMs shut down. This used the isolated test tunnel and synthetic authorization.
+
+On the commissioned single guest, the installed timers passed and the new live scan covered 531 packages and 365 source/version pairs. The targeted and aggregate reports agreed. An unconfigured desktop label was refused. A [reverse Chromium plan](#december-21-browser-update-and-rollback) verified the original reviewed manifest, version .159 and the .149 rollback set. It simulated the transaction and left .159 installed. The VM was stopped and all holds cleared. No desktop was enrolled or reassigned.
+
+The source scan counted 3,798 matches with listed fixes, including 3,689 for Linux. The single known-exploited catalog match was [CVE-2026-123158](https://security-tracker.debian.org/tracker/CVE-2026-123158). Debian's notes exclude its own OpenSSH binaries. The guest inventory showed Debian OpenSSH server, libc6 and PAM. The source alert remains visible. The report still needs operator review, especially the kernel and base system. This image has no approved release label.
+
+All 380 Python tests passed. The tests simulate two assignments with a shared owner, mixed live and cached inventories, incomplete and stale scan receipts, a changed assignment while on hold, a pre-existing hold and single-target transfers. The Mac snapshot passed the Chrome check at five widths including simulated mixed coverage. Verification with two commissioned machines remains outstanding.
+
 ## December 22 mixed application supervisor
 
 The [retained Mac upgrade](pilot/EMPLOYEES.md#refresh-the-retained-mac-agents) refreshed the installed supervisor and clinic code on the existing single desktop. The older fixture stores its client ID in the saved desktop registration. The clinic verified the settings and callback and used the matching registered client without rewriting the fixture. The first sample caught the clinic starting. The next passed. The repeat preview reported no changes.

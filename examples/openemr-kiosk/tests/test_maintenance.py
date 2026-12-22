@@ -267,6 +267,17 @@ class LifecycleTests(unittest.TestCase):
             fleet.eligible(self.new, "unlabelled", self.report["fingerprint"])
         self.remote.assert_not_called()
 
+    def test_replacement_requires_current_scan_receipt_for_this_candidate(self):
+        for scanned in ({}, {asset(self.new): "different"}):
+            fleet.save(
+                self.root / "refresh.json", {"complete": True, "scanned": scanned}
+            )
+            with self.assertRaisesRegex(fleet.Refusal, "fresh live scan"):
+                fleet.eligible(
+                    self.new, self.snapshot["release"], self.report["fingerprint"]
+                )
+        self.remote.assert_not_called()
+
     def test_failed_collection_rescans_cached_snapshot(self):
         self.remote.side_effect = OSError()
         with (

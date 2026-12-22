@@ -32,6 +32,14 @@ async function check() {
         assert.equal(await text('#state'), '19 of 19 checks passed');
         assert.match(await text('#cert'), /Controller/);
         assert.match(await text('#audit'), /Upstream notices/);
+        assert.match(await text('#audit'), /Desktops checked[1-8]/);
+        await page.evaluate(() => {
+            Object.assign(data.advisories, {desktops:2,live_inventories:1,live:false});
+            render();
+        });
+        assert.match(await text('#audit'), /1 live · 1 cached/);
+        assert.match(await text('#audit'), /Oldest inventory/);
+        assert.doesNotMatch(await text('#audit'), /Checks current/);
         assert.match(await text('#storage'), /Mac volume hosting the VM/);
         assert.match(await text('#storage'), /Proxmox image storage/);
         assert.match(await text('#storage'), /GiB/);

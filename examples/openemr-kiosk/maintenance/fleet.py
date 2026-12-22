@@ -146,11 +146,28 @@ def watch():
     return 10 if changes else 0
 
 
-def refresh(collect=None):
+def needs_review(report):
+    snap = report["snapshot"]
+    return bool(
+        report["known_exploited"]
+        or report["fixable"]
+        or snap["reboot"]
+        or not report["live"]
+        or not snap.get("kernel_source")
+    )
+
+
+def refresh(collect=None, *, assets=None):
     save(STATE / "refresh.json", {"complete": False})
-    assets = inventory()
+    if assets is None:
+        assets = inventory()
+    require(
+        assets and all(key == asset(desk) for key, desk in assets.items()),
+        "Invalid scan targets",
+    )
     tracker, kev, metadata = advisories.feeds()
     alerts = 0
+    scanned = {}
     for key, desk in assets.items():
         path = STATE / (key + ".json")
         now = int(time.time())
@@ -166,7 +183,9 @@ def refresh(collect=None):
             previous = load(path)
             snapshot, collected = previous["snapshot"], previous["collected"]
             require(
-                snapshot["asset"] == key,
+                snapshot["asset"] == key
+                and previous["fingerprint"] == fingerprint(previous)
+                and 0 < collected <= previous["checked"] <= now,
                 "Cached inventory belongs to a different assignment",
             )
             live = False
@@ -181,8 +200,8 @@ def refresh(collect=None):
         )
         report["fingerprint"] = fingerprint(report)
         save(path, report)
-        urgent = matches["known_exploited"] or matches["fixable"] or snapshot["reboot"]
-        alerts += bool(urgent or not live or not snapshot.get("kernel_source"))
+        scanned[key] = report["fingerprint"]
+        alerts += needs_review(report)
         print(
             key[:12],
             "live" if live else "cached",
@@ -198,16 +217,24 @@ def refresh(collect=None):
         )
     save(
         STATE / "refresh.json",
-        {"complete": True, "checked": int(time.time()), "alerts": alerts},
+        {
+            "complete": len(scanned) == len(assets),
+            "checked": int(time.time()),
+            "alerts": alerts,
+            "scanned": scanned,
+        },
     )
     return 10 if alerts else 0
 
 
 def eligible(desk, release, expected):
-    report = load(STATE / (asset(desk) + ".json"))
+    key = asset(desk)
+    report = load(STATE / (key + ".json"))
     snap = report["snapshot"]
+    last = load(STATE / "refresh.json")
     require(
-        load(STATE / "refresh.json")["complete"]
+        last["complete"] is True
+        and ("scanned" not in last or last["scanned"].get(key) == report["fingerprint"])
         and report["live"]
         and report["checked"] == report["collected"]
         and 0 <= time.time() - report["checked"] < 86400,
