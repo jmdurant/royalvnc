@@ -76,15 +76,15 @@ else:
     print(status,time.monotonic_ns()-start)
 """
 
-# The manager has no address on either guest bridge. Each namespace owns only
-# one listener. Use the same unprivileged proxy and group as the retained manager.
+# The manager has no address on either guest bridge. In browser mode the
+# probe and Chromium listeners both point at the same per-guest API socket.
 RELAY = (
     inspect.getsource(clinic_relay.sockets)
     + r"""
 import grp,select,stat,sys,time
 from contextlib import ExitStack
 # Read a single record. EOF on this stream is reserved for teardown.
-vms,prefix,folder,uid,gid=json.loads(sys.stdin.readline(1024))
+vms,prefix,folder,uid,gid,browsers=json.loads(sys.stdin.readline(1024))
 assert len(vms)==len(set(vms))==2 and uid>0 and gid>0
 assert re.fullmatch(r"/run/dod-clinic-[a-zA-Z0-9]{8}",folder)
 info=Path(folder).lstat()
@@ -110,13 +110,14 @@ with ExitStack() as stack:
         _,ns,_=names(vm)
         path=folder+"/"+vm+".sock"
         assert Path(path).is_socket() and Path(path).lstat().st_uid==uid
-        proc=relay(ns,gateway,8443,path)
-        stack.callback(stop,proc)
-        until=time.monotonic()+4
-        while not output("ip","netns","exec",ns,"ss","-Hlt","sport = :8443"):
-            assert proc.poll() is None and time.monotonic()<until
-            time.sleep(.05)
-        assert proc.poll() is None
+        for port in ((443,8443) if browsers else (8443,)):
+            proc=relay(ns,gateway,port,path)
+            stack.callback(stop,proc)
+            until=time.monotonic()+4
+            while not output("ip","netns","exec",ns,"ss","-Hlt","sport = :"+str(port)):
+                assert proc.poll() is None and time.monotonic()<until
+                time.sleep(.05)
+            assert proc.poll() is None
     print("ready",flush=True)
     if select.select([sys.stdin],[],[],165)[0]:
         sys.stdin.readline()
@@ -274,7 +275,16 @@ echo "$group" """,
                     try:
                         relay.stdin.write(
                             (
-                                json.dumps([vms, PREFIX, folder, int(uid), int(gid)])
+                                json.dumps(
+                                    [
+                                        vms,
+                                        PREFIX,
+                                        folder,
+                                        int(uid),
+                                        int(gid),
+                                        os.environ.get("DOD_PAIR_FLUTTER") == "1",
+                                    ]
+                                )
                                 + "\n"
                             ).encode()
                         )

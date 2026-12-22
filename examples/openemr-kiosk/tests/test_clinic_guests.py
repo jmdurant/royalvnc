@@ -294,3 +294,118 @@ class ClinicGuestTests(unittest.TestCase):
             self.assertEqual(module["selected"](), ["731", "732"])
         for name in ("RELAY", "INVENTORY", "PROBE", "GUEST"):
             compile(module[name], name, "exec")
+
+    def test_live_lease_requires_unambiguous_local_clone_config(self):
+        raw = "\n".join(f"{k}: {v}" for k, v in self.profile.items())
+        with (
+            patch.object(Path, "read_text", return_value=raw),
+            patch.object(pair, "output", side_effect=AssertionError),
+        ):
+            self.assertEqual(pair.verify(self.vm, self.net, live=True), self.profile)
+        for extra in (
+            "[PENDING]",
+            "net0: " + self.profile["net0"],
+            "args: extra",
+            "net1: foreign",
+        ):
+            with (
+                self.subTest(extra=extra),
+                patch.object(Path, "read_text", return_value=raw + "\n" + extra),
+                self.assertRaises(ValueError),
+            ):
+                pair.verify(self.vm, self.net, live=True)
+
+    def test_pair_browser_helpers_and_live_lease_require_an_exact_match(self):
+        import sys
+
+        folder = Path(__file__).resolve().parents[1] / "sso/module-tests"
+        with patch.object(sys, "path", [str(folder), *sys.path]):
+            helpers = runpy.run_path(str(folder / "pair_flutter.py"))
+        for name in ("EXECUTE", "LEASE", "CACHE"):
+            compile(helpers[name], name, "exec")
+        verify = helpers["verify_lease"]
+        employee = SimpleNamespace(key="key", adapter=SimpleNamespace(cfg="current"))
+        employee.desk = SimpleNamespace(vmid=731, uuid="sample")
+        invoke = Mock(return_value="active")
+        with patch.dict(verify.__globals__, invoke=invoke):
+            for cfg, key, digest in (
+                ("stale", "key", "a" * 64),
+                ("current", "wrong", "a" * 64),
+                ("current", "key", "bad"),
+            ):
+                with self.assertRaises(ValueError):
+                    verify((employee,), cfg, employee.desk, key, digest)
+            invoke.assert_not_called()
+            verify((employee,), "current", employee.desk, "key", "a" * 64)
+            payload = json.loads(invoke.call_args.kwargs["data"])
+            self.assertEqual(
+                payload,
+                {
+                    "guest": "dod-clinic-731",
+                    "uuid": "sample",
+                    "asset": "key",
+                    "digest": "a" * 64,
+                },
+            )
+            for reply in ("inactive", "active unexpected", ""):
+                invoke.return_value = reply
+                with self.assertRaises(ValueError):
+                    verify((employee,), "current", employee.desk, "key", "a" * 64)
+
+    def test_claim_binds_one_delivery_to_client_lease_and_asset(self):
+        import sys
+
+        folder = Path(__file__).resolve().parents[1] / "sso/module-tests"
+        settings = {
+            "mount": "/synthetic/",
+            "asset": "first",
+            "server": "https://clinic.invalid/openemr",
+            "client": "workspace-test",
+        }
+        with (
+            patch.object(sys, "path", list(sys.path)),
+            patch.dict(sys.modules, access_check=Mock()),
+            patch.object(
+                Path, "read_bytes", return_value=json.dumps(settings).encode()
+            ),
+        ):
+            helpers = runpy.run_path(str(folder / "clinic_desktop.py"))
+        broker = helpers["LocalBroker"]()
+        offer = self.root / "offer"
+        grant = {
+            "server": settings["server"],
+            "client_id": settings["client"],
+            "access_token": "test",
+        }
+        body = {"session": "expected", "asset": "first", "grant": grant}
+
+        def claim(**updates):
+            return broker.claim(
+                **(
+                    {
+                        "session": "expected",
+                        "server": settings["server"],
+                        "client": settings["client"],
+                    }
+                    | updates
+                )
+            )
+
+        with patch.dict(broker.claim.__globals__, OFFER=offer):
+            self.assertEqual(claim(), (425, b""))
+            offer.write_text(json.dumps(body))
+            self.assertEqual(claim(server="https://other.invalid"), (403, b""))
+            self.assertEqual(claim(client="workspace-secondary"), (403, b""))
+            self.assertEqual(claim(session="wrong"), (403, b""))
+            self.assertFalse(offer.exists())
+            for invalid in (
+                {"asset": "second"},
+                {"grant": grant | {"client_id": "other"}},
+                {"grant": grant | {"refresh_token": "test"}},
+            ):
+                offer.write_text(json.dumps(body | invalid))
+                self.assertEqual(claim(), (403, b""))
+                self.assertFalse(offer.exists())
+            offer.write_text(json.dumps(body))
+            self.assertEqual(claim(), (200, json.dumps(grant).encode()))
+            self.assertEqual(claim(), (425, b""))

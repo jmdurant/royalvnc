@@ -1,6 +1,7 @@
 """A disposable copy of the controller's edge, connected only by private sockets."""
 
 import json
+import os
 import re
 import select
 import shlex
@@ -104,8 +105,19 @@ def isolated_edge(root, links):
         raise ValueError("Use the disposable clinic only")
     edge = Edge(links)
     ssh, host = workspace.Workspace(deployment.load()).controller_ssh()
+    config = clinic_routes.render("clinic.invalid", links.plan)
+    if os.environ.get("DOD_PAIR_FLUTTER") == "1":
+        # The disposable stock site includes /openemr. Strip only this
+        # prefix on the two private API sockets, before the allowlist.
+        for route in links.plan:
+            if route.role == "api":
+                mark = f"bind unix//run/ingress/{route.listener}.sock"
+                assert config.count(mark) == 1
+                config = config.replace(
+                    mark, mark + "\n    uri /openemr/* strip_prefix /openemr"
+                )
     request = {
-        "config": CONFIG + clinic_routes.render("clinic.invalid", links.plan),
+        "config": CONFIG + config,
         "sockets": [r.listener + ".sock" for r in links.plan],
     }
     with subprocess.Popen(

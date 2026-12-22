@@ -20,7 +20,14 @@ if [ "${1:-}" = --retained-pair ]; then
     live=1
     export DOD_LAB_EMAIL=one@example.invalid
 fi
-unset DOD_PAIR_EDGE
+unset DOD_PAIR_EDGE DOD_PAIR_FLUTTER
+if [ "${1:-}" = --pair-browsers ]; then
+    : "${DOD_PAIR_RELEASES:?Set the paired Customizer releases directory}"
+    : "${DOD_PAIR_NSS:?Set DOD_PAIR_NSS to the libnss3-tools Debian archive on the manager}"
+    export DOD_PAIR_FLUTTER=1
+    shift
+    set -- --pair-vms "$@"
+fi
 if [ "${1:-}" = --pair-vms ]; then
     : "${DOD_PAIR_VMS:?Set DOD_PAIR_VMS to two isolated clinic VM numbers, separated by a comma}"
     shift

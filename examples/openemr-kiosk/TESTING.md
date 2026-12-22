@@ -1,5 +1,22 @@
 # OpenEMR workspace test record
 
+## December 22 two Flutter desktops on one clinic
+
+The [two-browser drill](sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic) passed twice with the two disposable Proxmox guests in opposite orders. Each run used one new, empty OpenEMR database, the installed workspace SSO module, two synthetic clinicians, two OAuth clients and two Chromium profiles. Both VMs were already running. The clinic received six successful searches across the two runs, each attributed to the expected staff ID for that client.
+
+| VM assignment | First client, service start to staff probe | Second client, service start to staff probe | Both identities checked | Both search receipts |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 6.670 s | 13.174 s | 17.21 s | 8.673 s |
+| Reversed | 10.446 s | 13.210 s | 18.04 s | 5.742 s |
+
+All four Chromium sessions used CanvasKit. Navigation to first frame ranged from 1.589 to 5.506 seconds. Each kiosk used 298–309 MiB at the probe. The identity interval starts at the two launcher calls after simulated external sign-in and consent. It includes sequential broker exchanges through one sign-in socket and guest-agent checks. The search interval starts with synchronized X11 input and ends after the slower receipt and audit check. Neither interval measures the full employee experience. These two runs provide observations only.
+
+- **Isolation.** Each browser stored its own clinician's UUID. Its controller digest matched the correct systemd invocation. Each Flutter patient search produced a separate receipt after the clinic verified a successful empty response. Ending the first desktop cleared its profile, invalidated its OpenEMR token and left the other browser able to search again. Ending the second cleared its profile and revoked its token too. Both runs closed the test overlays, forwards and private controller process.
+- **Build correction.** In a preliminary isolated run the launcher rejected a browser whose edited asset settings differed from its compiled identity. Chrome with outbound requests blocked confirmed that Flutter used the compiled server and client ID. Two dedicated builds from Flutter app revision `5ef22a9464183d2ab95120189b97b98c3eab35f7` and SDK 3.50.3 fixed this using the saved search-only Customizer profile. The ordinary deployment verifier refused the test release. Neither the retained provider nor an employee account was changed.
+- **Transport limits.** The first concurrent token exchange attempt returned a denial. The harness now checks the same VM fields from the local Proxmox configuration during lease checks and submits the two exchanges sequentially. This does not establish simultaneous token exchange reliability. The guest agent replaces the private management connection. Google and NetBird identities are test inputs. The next live exercise still needs two separately commissioned accounts with enforced Google two-step verification.
+
+The separate `--pair-vms` regression passed crossed-token and lease denial, withdrawal during a search, suspension, offboarding and local staff disablement. The two measured HTTPS search requests took 402.5 and 404.1 ms inside the guests. This mode uses simulated leases and excludes Flutter. All 440 local Python tests passed.
+
 ## December 22 Debian update and release checks
 
 The [Debian update rehearsal](proxmox/IMAGE-UPDATE.md#rehearse-a-debian-point-and-security-update) passed using unassigned template 110 and a separate networkless Arm64 clone, 117. These VM numbers describe this run only. The stable and security indexes verified with their respective trixie keys. The verifier also reported missing keys for additional signatures. The reviewed plan digest was `8c1ec7f82358ef98eb1b6d912b4330cbcb52c050adaee14b56815e43338da9e5`.

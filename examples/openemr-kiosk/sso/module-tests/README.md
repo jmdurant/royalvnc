@@ -29,7 +29,7 @@ The protected WSGI broker must resolve the shared bookmark, verify the callback 
 
 Each time the second clinician must still be able to search. Disabling that OpenEMR account must clear both token types even while its lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
 
-The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. Google HTTP responses and guest state are fixtures. The basic pair runs locally over Unix sockets.
+The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. Google HTTP responses are fixtures. The browser drill checks real launcher leases. Other modes supply guest state. The basic pair runs locally over Unix sockets.
 
 The operator test uses the same [manager file transaction](../../pilot/activation.py) as the retained installer. It checks an absent Directory user and a mismatched route owner before releasing both synthetic grants. Its disposable manager layout runs on the Mac. The separate Linux drill below exercises systemd credentials and the installed broker.
 
@@ -124,11 +124,64 @@ After shutdown, repeat the block with `DOD_PAIR_VMS="$B,$A"` on the replay line.
 
 Startup waits for the guest agent and cloud-init. The [guest probes](pair_vms.py) check each machine's UUID, network and enrollment state. Each guest has its own private bridge and Linux network namespace with no default route. Both can use the same address because neither link is shared. Each namespace runs `systemd-socket-proxyd` as `nobody` with the supplementary `dod-clinic-link` group. Its only destination is the assigned HTTPS API listener through a temporary SSH socket under `/run`. Expect directory mode `2710` and socket mode `0620`. It cannot select an upstream by changing request headers. The probe runs unprivileged, checks the disposable certificate and receives only the synthetic test bearer on guest-agent standard input. It checks the empty response inside the guest. Expect distinct audit users, crossed-token rejection and successful searches by the second clinician after the first loses access.
 
-Confirm both relays, temporary proxy and clinic close, and both VMs stop. After an interruption check for active relays first and rerun `clinic_guests stop "$A" "$B"`. It refuses active relays, unexpected bridge peers and forced shutdown. No guest disk is deleted. The test uses synthetic Google responses and simulated lease changes. It does not exercise two Flutter sessions, the deployed NetBird routes or live Directory suspension.
+Confirm both relays, temporary proxy and clinic close, and both VMs stop. After an interruption check for active relays first and rerun `clinic_guests stop "$A" "$B"`. It refuses active relays, unexpected bridge peers and forced shutdown. No guest disk is deleted. The `--pair-vms` test uses synthetic Google responses and simulated lease changes. Use the browser drill below for real launcher leases. Live Directory suspension and deployed NetBird routes need separate testing.
 
 To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
 
 Use a disposable, single-user Lima guest and an empty clinic. The result applies to the [lab topology and source revisions](../../TESTING.md#live-google-sign-in-to-flutter-over-netbird). The two-peer test has no Directory reader, permanent assignment, viewer or lease. For the full employee path use the [assigned VM variant](#assigned-vm-and-live-broker). Never route it to a real OpenEMR database or install the lab adapter as a service.
+
+### Exercise both Flutter desktops against the empty clinic
+
+Use the prerequisites and `clinic_guests` and `run_clinic_pair` functions above. This drill needs no new Google accounts or sample passwords. It supplies synthetic Directory and Google responses, two linked OpenEMR clinicians and a private test issuer. Neither clinician gets a live assignment. Keep enrollment and enforcement mandatory for both employees in the live trial.
+
+**Build once per provider revision.** Set `APP_REPO` to a local Flutter repository containing the commit in `$DOD_SEARCH_CANDIDATE/revision`. Use the same Flutter SDK as the verified search-only release. Choose a new private directory outside both source trees for `DOD_PAIR_RELEASES`. Keep this variable absolute because the replay changes directories.
+
+```sh
+export DOD_PAIR_RELEASES
+uv run --offline --no-project --python 3.13 python3 -B tests/clinic_provider.py \
+    "$APP_REPO" "$DOD_PAIR_RELEASES"
+```
+
+[The builder](../../tests/clinic_provider.py) uses the saved Customizer profile, search scopes and the two registrations from [the disposable fixture](seed-pair.php). The compiler embeds both the server and client ID. Editing the asset JSON after compilation can leave the running app pointed at the original clinic. The test archives target only `https://clinic.invalid/openemr`. Never deploy them to employees. The normal deployment check must reject them.
+
+**Prepare certificate tooling.** On the manager, use a new root-owned private directory to download the matching Debian `libnss3-tools` archive. For example, from the Mac run the following once per Debian package version. Save the manager path locally for replays. The harness checks it against the current APT SHA-256 and extracts only `certutil` for the disposable profiles.
+
+```sh
+DOD_PAIR_NSS=$(limactl shell --workdir=/tmp "$MANAGER" -- sudo -n sh -ec '
+    dir=$(mktemp -d /root/dod-flutter-tools.XXXXXXXX)
+    cd "$dir"
+    apt-get download libnss3-tools >&2
+    set -- "$dir"/libnss3-tools_*.deb
+    test "$#" = 1 && test -f "$1"
+    printf "%s\n" "$1"
+')
+export DOD_PAIR_NSS
+```
+
+**Run on the two dedicated clinic clones.** Use only the two IDs recorded above. The first cache transfer takes longer than a replay. Both guests keep both hashed web archives under a root-owned directory for the reverse run. Skip the cache command when the same archives are already there. No login data belongs in the cache.
+
+```sh
+(
+    set -eu
+    clinic_guests start "$A" "$B"
+    trap 'clinic_guests stop "$A" "$B"' EXIT
+    clinic_guests check "$A" "$B"
+    export DOD_PAIR_VMS="$A,$B"
+    uv run --offline --no-project --python 3.13 --with cryptography --with boto3 \
+        --with google-auth --with requests python3 -B sso/module-tests/pair_flutter.py --cache
+    run_clinic_pair --pair-browsers
+    export DOD_PAIR_VMS="$B,$A"
+    run_clinic_pair --pair-browsers
+)
+```
+
+The [browser drill](pair_flutter.py) checks the clone configuration, guest UUID, private bridge, network interfaces and enrollment before use. The guest agent delivers test commands and the one-use broker response over stdin. The harness adds the temporary clinic certificate only to the two disposable browser profiles. The controller runs an isolated Caddy instance. The only HTTPS upstream available on either private bridge is that VM's clinic API socket. The clinic checks the actual launcher lease and controller before and after issuing a grant and on each search.
+
+The two launches overlap. The single broker listener handles the two exchanges in sequence. Expect two different controller grants and matching Flutter staff identities. The harness uses X11 input at the kiosk's 1280 × 720 resolution to select **Patient List** and type `labtest`. Require an independent successful search receipt and the correct staff audit row for each client. After ending one desktop, the other must search again. Both original tokens must fail against OpenEMR after their respective logouts. A visible empty list alone is insufficient.
+
+This exercises the launcher, browser, module and stock OpenEMR with synthetic external identities. The drill supplies the NetBird identity header and Directory lookup. It runs the manager decision code locally and uses the guest agent for lease checks and grant delivery. It does not measure Google sign-in, interaction through the remote viewer or physical device behavior. Keep the separate `--pair-vms` negative tests and two-person MFA trial.
+
+Stop on a failed check. After an interrupted run, confirm that the test forwards have closed and stop only the two designated lab clones with `clinic_guests stop "$A" "$B"`. A fresh boot removes the volatile profiles, claim process and configuration overrides. Keep the verified releases and the two clones for reuse.
 
 ### Rehearse a roster change on Linux
 

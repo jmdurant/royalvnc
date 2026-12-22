@@ -407,7 +407,7 @@ class Employee:
             self.response["state"] == [self.b.args["state"]] and self.response["code"]
         )
 
-    def complete(self):
+    def complete(self, *, bind=True):
         status, body, _ = self.handle(
             {"PATH_INFO": "/callback", "HTTP_COOKIE": self.cookie}
         )
@@ -422,6 +422,10 @@ class Employee:
             )[0]
             == "204 No Content"
         )
+        if bind:
+            self.bind()
+
+    def bind(self):
         assert (
             self.handle(
                 {
@@ -435,11 +439,12 @@ class Employee:
 
     def redeem(self):
         status, data, _ = self.handle(self.claim)
-        assert status == "200 OK"
+        assert status == "200 OK", status
         granted = json.loads(data)
         assert granted["client_id"] == self.client and "refresh_token" not in granted
         self.auth = "Bearer " + granted["access_token"]
         assert self.handle(self.claim)[0] == "425 Too Early"
+        return granted
 
     def api(self, bearer=None, address=None):
         if LocalHTTP.guests and address != SHARED:
@@ -1180,6 +1185,11 @@ def exercise(a, b, broker, site):
             policy.now(),
             keys,
         )
+
+    if os.environ.get("DOD_PAIR_FLUTTER") == "1":
+        from pair_flutter import exercise_browsers
+
+        return exercise_browsers(a, b, LocalHTTP, publish, together, wait_for_cleanup)
 
     publish(a, b)
     for e, other in ((a, b), (b, a)):

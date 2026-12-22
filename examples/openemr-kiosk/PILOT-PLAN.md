@@ -33,7 +33,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] Test two simultaneous synthetic grants from separate VMs. Deny swapped and revoked tokens, discard a response after withdrawal, verify separate audit users and keep the other clinician working.
 - [x] Test [clipboard, file transfer](TESTING.md#december-21-clipboard-file-transfer-and-release-timing) and session restrictions in the lab. Reduce the provider to [patient read access](TESTING.md#retained-search-only-release) and check [clinic logging](TESTING.md#december-21-search-completion-and-audit-checks).
 - [x] Exercise an isolated [browser rollback](TESTING.md#december-21-browser-update-and-rollback) and launch fresh clones from [candidate and recovery images](TESTING.md#december-21-offline-image-replacement-and-recovery).
-- [ ] Connect the Flutter browsers and real desktop leases to the paired clinic. Then sign in two Google users, search concurrently and end one session while the other continues.
+- [x] Connect [two Flutter browsers with real launcher leases](TESTING.md#december-22-two-flutter-desktops-on-one-clinic) to the empty clinic. Verify simultaneous searches, separate audit users and independent logout with synthetic Google identities.
+- [ ] Sign in two distinct Google users with enforced MFA through the employee bookmark. Search concurrently and end one session while the other continues.
 - [ ] Measure live Google Directory suspension through rejection of an existing token. Investigate [proxy and Directory interruptions](TESTING.md#recovery-instructions-and-follow-up-health).
 - [ ] Repeat clipboard, transfer, session and profile checks on employee devices. Review OAuth permissions, audit events and sensitive data exposure across all services.
 - [ ] Replace an enrolled desktop and roll back while verifying identity, routing and access.

@@ -38,10 +38,21 @@ def subnet(prefix):
     return str(net[1]), str(net[2])
 
 
-def config(vm):
+def config(vm, *, live=False):
     names(vm)
-    raw = output("qm", "config", vm)
+    # The node-local file has the same fields for the fixed lab clones.
+    # Avoid starting the qm CLI twice per lease check. Reject sections,
+    # pending changes, duplicates or extra options rather than ignoring them.
+    if live:
+        raw = Path(f"/etc/pve/qemu-server/{vm}.conf").read_text().strip()
+        check(
+            all(": " in line for line in raw.splitlines()),
+            "Unexpected configuration section",
+        )
+    else:
+        raw = output("qm", "config", vm)
     fields = dict(row.split(": ", 1) for row in raw.splitlines())
+    check(len(fields) == len(raw.splitlines()), "Duplicate clinic VM option")
     check(
         set(fields)
         <= {
@@ -88,10 +99,10 @@ def stopped(vm):
     check(output("qm", "status", vm) == "status: stopped", "Expected a stopped guest")
 
 
-def verify(vm, prefix):
+def verify(vm, prefix, *, live=False):
     bridge, _, _ = names(vm)
     _, address = subnet(prefix)
-    fields = config(vm)
+    fields = config(vm, live=live)
     check(
         fields["name"] == "dod-clinic-" + vm
         and "template" not in fields
@@ -326,8 +337,8 @@ def pressure(vms, prefix):
     print("PASS warm-up deferred under load and recovered with both guests stopped")
 
 
-def clinic_uuid(vm, prefix):
-    fields = verify(vm, prefix)
+def clinic_uuid(vm, prefix, *, live=False):
+    fields = verify(vm, prefix, live=live)
     return dict(pair.split("=", 1) for pair in fields["smbios1"].split(","))["uuid"]
 
 

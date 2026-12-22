@@ -1,0 +1,473 @@
+"""Two provider browsers and real launcher leases on the isolated clinic pair."""
+
+import base64
+import hashlib
+import inspect
+import io
+import json
+import os
+import re
+import runpy
+import secrets
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from pair_vms import KIOSK, PREFIX, command, selected
+
+from pilot import manager
+
+HERE = Path(__file__).resolve().parent
+OFFLINE = runpy.run_path(str(KIOSK / "tests/offline_pair.py"))
+FILES = (
+    "start",
+    "endpoint.py",
+    "browser-access",
+    "launcher/launcher.py",
+    "launcher/capture.py",
+    "launcher/desktop_request.py",
+    "launcher/launch.html",
+    "launcher/access_check.py",
+    "launcher/idle.py",
+    "sso/module-tests/clinic_desktop.py",
+)
+
+# Manager-side operations always check the isolated VM and hardware identity.
+# No session identifier, grant, ticket, name or clinical record in argv.
+EXECUTE = r"""
+import sys,base64,io,tarfile,tempfile
+req=json.load(sys.stdin)
+vm,prefix=req["vm"],req["prefix"]
+assert clinic_uuid(vm,prefix,live=True)==req["uuid"]
+isolated(vm,prefix)
+gateway,source=subnet(prefix)
+code=req["code"]
+data=req.get("data")
+if "files" in req:
+    files=req["files"]
+    settings=req["settings"]
+    settings["gateway"]=gateway
+    files["desktop.json"]=base64.b64encode(json.dumps(settings).encode()).decode()
+    with tempfile.TemporaryDirectory() as tmp:
+        deb=Path(req["nss"])
+        assert deb.is_absolute() and deb.resolve()==deb and deb.is_file()
+        expected=output("apt-cache","show","libnss3-tools").split("SHA256: ")[1].splitlines()[0]
+        assert hashlib.sha256(deb.read_bytes()).hexdigest()==expected
+        output("dpkg-deb","-x",str(deb),tmp)
+        files["certutil"]=base64.b64encode((Path(tmp)/"usr/bin/certutil").read_bytes()).decode()
+    bundle=io.BytesIO()
+    with tarfile.open(fileobj=bundle,mode="w:gz") as tar:
+        for name,raw in files.items():
+            assert re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z]+)?",name)
+            body=base64.b64decode(raw,validate=True)
+            info=tarfile.TarInfo(name)
+            info.size=len(body)
+            tar.addfile(info,io.BytesIO(body))
+    data=base64.b64encode(bundle.getvalue()).decode()
+    assert len(data)<950000
+guard='''
+set -euo pipefail
+umask 077
+[[ $(hostname) == "dod-clinic-$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
+[[ -f /etc/dod-kiosk-ready && ! -e /etc/netbird/config.json && ! -e /etc/dod-kiosk/launcher ]]
+[[ -z $(ip -4 route show default) && -z $(ip -6 route show default) ]]
+[[ $(ls /sys/class/net | xargs) == 'eth0 lo' ]]
+cd /run
+'''
+timeout=req["timeout"]
+result=subprocess.run(["qm","guest","exec",vm,"--timeout",str(timeout),*(["--pass-stdin","1"] if data else []),"--",
+    "/bin/bash","-ec",guard+code,"clinic",vm,req["uuid"],*req.get("args",[])],
+    input=data.encode() if data else None, capture_output=True,timeout=timeout+8,check=True)
+reply=json.loads(result.stdout)
+if reply.get("exitcode")!=0 or reply.get("out-truncated"):
+    lines=re.findall(r'(?:guest step |line )(\d+)',reply.get("err-data",""))
+    sys.exit("Clinic browser check failed on VM "+vm+" (status "+str(reply.get("exitcode"))+", lines "+str(lines[-3:])+")")
+print(reply.get("out-data","").strip())
+"""
+
+LEASE = (
+    inspect.getsource(manager.guest_lease)
+    + """
+import sys,json
+try:
+    ok=guest_lease(json.load(sys.stdin))
+except (OSError, ValueError):
+    ok=False
+print("active" if ok else "inactive")
+"""
+)
+CHECK = "python3 -IB -c " + shlex.quote(LEASE)
+GUEST = (HERE / "clinic_guest").read_text()
+LAUNCH = "python3 -IB /run/dod-clinic-test/clinic_desktop.py "
+
+
+def invoke(employee, code, *, timeout=20, **payload):
+    desk = employee.desk
+    assert str(desk.vmid) in selected()
+    request = dict(
+        vm=str(desk.vmid),
+        uuid=desk.uuid,
+        prefix=PREFIX,
+        code=code,
+        timeout=timeout,
+        **payload,
+    )
+    result = subprocess.run(
+        command(EXECUTE),
+        input=json.dumps(request).encode(),
+        stdout=subprocess.PIPE,
+        timeout=timeout + 21,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Check isolated browser on VM {desk.vmid}")
+    return result.stdout.decode().strip()
+
+
+def verify_lease(participants, cfg, desk, key, digest):
+    # Check the actual systemd invocation, launcher lease, controller and asset.
+    e = next(e for e in participants if e.desk == desk)
+    if e.adapter.cfg != cfg or key != e.key or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Unexpected clinic assignment")
+    expected = {
+        "guest": f"dod-clinic-{desk.vmid}",
+        "uuid": desk.uuid,
+        "asset": key,
+        "digest": digest,
+    }
+    try:
+        if invoke(e, CHECK, data=json.dumps(expected), timeout=4) != "active":
+            raise ValueError("Lease not active")
+    except RuntimeError as exc:
+        raise ValueError("Inactive test desktop") from exc
+
+
+CLIENTS = ("workspace-test", "workspace-secondary")
+
+
+def provider(client):
+    if client not in CLIENTS:
+        raise ValueError("Unrecognized test registration")
+    release = Path(os.environ["DOD_PAIR_RELEASES"]) / client
+    data = subprocess.check_output(
+        [
+            sys.executable,
+            "-B",
+            KIOSK / "tests/package_pair.py",
+            "--clinic",
+            client,
+            release,
+        ],
+        timeout=90,
+    )
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        mount = tar.extractfile("mount").read().decode()
+        web = tar.extractfile("web.tgz").read()
+    assert re.fullmatch(r"/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*", mount)
+    return mount, hashlib.sha256(web).hexdigest(), web
+
+
+def prepare(e, cert, mount, digest):
+    items = {Path(f).name: (KIOSK / f).read_bytes() for f in FILES}
+    items["probe.js"] = (
+        OFFLINE["PROBE"].removeprefix("<script>").removesuffix("</script>").encode()
+    )
+    items["edge.crt"] = cert.encode()
+    settings = {
+        "guest": f"dod-clinic-{e.desk.vmid}",
+        "asset": e.key,
+        "proxy": e.desk.proxy,
+        "host": e.desk.host,
+        "email": e.desk.email,
+        "staff": e.record["uuid"],
+        "mount": mount,
+        "client": e.client,
+        "server": e.workspace.handoff.server,
+    }
+    assert settings["server"] == "https://clinic.invalid/openemr" and settings[
+        "email"
+    ].endswith(".invalid")
+    result = invoke(
+        e,
+        GUEST,
+        timeout=45,
+        args=["prepare", digest, e.overlay],
+        settings=settings,
+        files={k: base64.b64encode(v).decode() for k, v in items.items()},
+        nss=os.environ["DOD_PAIR_NSS"],
+    )
+    assert result == "prepared"
+
+
+def begin(e):
+    session, viewer = invoke(e, LAUNCH + "begin", timeout=25).split()
+    assert re.fullmatch("[a-f0-9]{32}", session) and re.fullmatch(
+        "[a-f0-9]{64}", viewer
+    )
+    e.session = session
+    e.digest = hashlib.sha256(session.encode()).hexdigest()
+    e.claim["HTTP_X_DOD_SESSION"] = session
+    e.bind()
+    return viewer
+
+
+def offer(e):
+    grant = e.redeem()
+    payload = {"session": e.session, "asset": e.key, "grant": grant}
+    assert invoke(e, LAUNCH + "offer", data=json.dumps(payload)) == "offered"
+
+
+def observe(e):
+    code = (
+        "work=/run/dod-clinic-test; tokens=/run/dod-kiosk-access/tokens.json\n"
+        + OFFLINE["OBSERVE"]
+    )
+    token, sid, timing, memory, elapsed = invoke(e, code, timeout=32).splitlines()
+    assert sid == e.session and re.fullmatch("[a-f0-9]{64}", token)
+    assert re.fullmatch(r"[1-9]\d*-[1-9]\d*-(skwasm|canvas)", timing)
+    assert status(e) == "delivered"
+    print(
+        f"PASS VM {e.desk.vmid} Flutter frame-staff-renderer {timing}, kiosk {int(memory) // 2**20} MiB, service to probe {int(elapsed)} ms",
+        flush=True,
+    )
+    return token
+
+
+def status(e):
+    return invoke(e, LAUNCH + "status", data=e.session)
+
+
+def end(e):
+    assert invoke(e, LAUNCH + "end", data=e.session) == "ended"
+    assert invoke(e, CLEAN) == "clean"
+
+
+CLEAN = """
+[[ ! -e /run/dod-kiosk && ! -e /run/dod-capture && ! -e /run/dod-launch/offer ]]
+[[ -z $(pgrep -u dod-kiosk || :) && $(cat /run/dod-kiosk-access/tokens.json) == '{}' ]]
+[[ -z $(ss -Hlt 'sport = :8443 or sport = :8765') ]]
+echo clean
+"""
+
+# Send a real click and keystrokes to the kiosk's X server, without an
+# automation port, browser privileges or a test API in the Flutter app.
+INPUT = r"""
+export DISPLAY=:90 XAUTHORITY=/run/dod-kiosk/.Xauthority
+runuser -u dod-kiosk --preserve-environment -- python3 -IB - "$3" <<'X'
+import ctypes as c,sys,time
+x=c.CDLL('libX11.so.6')
+t=c.CDLL('libXtst.so.6')
+x.XOpenDisplay.restype=c.c_void_p
+d=c.c_void_p(x.XOpenDisplay(None))
+assert d.value
+def click(px,py):
+    assert t.XTestFakeMotionEvent(d,-1,px,py,0)
+    for down in (1,0):
+        assert t.XTestFakeButtonEvent(d,1,down,0)
+    x.XSync(d,0)
+def key(name):
+    code=x.XKeysymToKeycode(d,x.XStringToKeysym(name.encode()))
+    assert code
+    for down in (1,0):
+        assert t.XTestFakeKeyEvent(d,code,down,0)
+    x.XSync(d,0)
+if sys.argv[1]=="first":
+    click(898,135)
+    time.sleep(1.2)
+    click(370,96)
+    time.sleep(.3)
+else:
+    for _ in range(7):key("BackSpace")
+for ch in "labtest":
+    key(ch)
+    time.sleep(.035)
+X
+"""
+
+
+def search(e, *, repeat=False):
+    before = e.timing()
+    assert before["total"] == int(repeat)
+    started = time.time_ns()
+    invoke(e, INPUT, args=["next" if repeat else "first"])
+    until = time.monotonic() + 10
+    while time.monotonic() < until and e.timing() == before:
+        time.sleep(0.1)
+    result = e.timing()
+    if result["total"] != before["total"] + 1 or result["run"] != before["run"]:
+        raise RuntimeError(f"No unique Flutter search receipt on VM {e.desk.vmid}")
+    assert started <= result["completed_ns"] <= time.time_ns()
+    import check as lab
+
+    users = lab.db(
+        f"SELECT user_id FROM api_log WHERE client_id='{e.client}' AND method='GET' AND request_url LIKE '%/fhir/Patient?%'"
+    ).splitlines()
+    assert users == [str(e.record["staff_id"])] * result["total"]
+    return result["run"]
+
+
+def cleanup(e):
+    result = invoke(
+        e,
+        "if [[ ! -e /run/dod-clinic-test ]]; then echo absent; exit; fi\n" + GUEST,
+        args=["clear", e.overlay],
+        timeout=32,
+    )
+    assert result in ("absent", "cleared")
+
+
+def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
+    from functools import partial
+    from unittest.mock import patch
+
+    import check as lab
+
+    participants = (a, b)
+    for e in participants:
+        e.overlay = secrets.token_hex(16)
+    assert __debug__ and transport.guests and transport.edge
+    assert (lab.lab / "pair-lab").is_file() and not (
+        lab.lab / "retained-clinic"
+    ).exists()
+    assert {str(e.desk.vmid) for e in participants} == set(selected())
+    builds = {e.client: provider(e.client)[:2] for e in participants}
+    print("Verified Customizer provider for both private desktop sessions", flush=True)
+    with patch.object(manager, "verify_lease", partial(verify_lease, participants)):
+        try:
+            together(a, b, lambda e: prepare(e, transport.edge.cert, *builds[e.client]))
+            print(
+                "PASS isolated launcher and per-browser certificate preparation",
+                flush=True,
+            )
+            publish(a, b)
+            together(a, b, lambda e: e.begin())
+            together(a, b, lambda e: e.consent())
+            together(a, b, lambda e: e.complete(bind=False))
+            started = time.monotonic()
+            first, second, _ = together(a, b, begin)
+            assert first != second and a.session != b.session
+            print(
+                "PASS distinct live kiosk invocations and controller grants", flush=True
+            )
+            with patch("http.client.HTTPSConnection", transport):
+                # The clinic serializes token POSTs on the one broker socket.
+                # Keep both kiosks running and allow each its full exchange.
+                offer(a)
+                offer(b)
+            assert a.auth != b.auth
+            print(
+                "PASS broker exchanged both authorizations against live guest leases",
+                flush=True,
+            )
+            first_seen, second_seen, _ = together(a, b, observe)
+            assert (first_seen, second_seen) == (first, second)
+            assert a.tokens() == b.tokens() == (1, 1)
+            print(
+                f"PASS both Flutter identities observed after {time.monotonic() - started:.2f}s including guest probes",
+                flush=True,
+            )
+            publish(a, b)
+            together(a, b, status)
+            left, right, ms = together(a, b, search)
+            assert left != right
+            print(
+                "PASS two Flutter searches with independent receipts and audit users, ms",
+                ms,
+                flush=True,
+            )
+            assert status(b) == "delivered"
+            end(a)
+            wait_for_cleanup(a)
+            assert a.tokens() == (0, 0) and a.native_status() in (401, 403)
+            assert status(b) == "delivered" and b.tokens() == (1, 1)
+            assert search(b, repeat=True) == right
+            print(
+                "PASS real launcher logout revoked one grant while the other browser searched again",
+                flush=True,
+            )
+            end(b)
+            wait_for_cleanup(b)
+            assert b.tokens() == (0, 0) and b.native_status() in (401, 403)
+        finally:
+            together(a, b, cleanup)
+            print(
+                "PASS cleared both browser profiles, tokens and temporary guest overlays",
+                flush=True,
+            )
+
+
+# Send verified archives only to the isolated, unassigned clinic clones.
+# No test grants, private keys or employee data go in this cache.
+CACHE = r"""
+import sys,concurrent.futures
+vms,prefix,items=json.loads(sys.stdin.buffer.readline(1024))
+assert len(vms)==len(set(vms))==2
+assert len(items)==2
+builds={}
+for digest,size in items:
+    assert 0<size<=80*2**20
+    web=sys.stdin.buffer.read(size)
+    assert len(web)==size and hashlib.sha256(web).hexdigest()==digest
+    builds[digest]=web
+assert len(builds)==2
+def stage(vm):
+    uid=clinic_uuid(vm,prefix)
+    isolated(vm,prefix)
+    def send(step,digest,chunk=None):
+        code='''
+set -euo pipefail
+umask 077
+[[ $(hostname) == "dod-clinic-$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
+[[ -f /etc/dod-kiosk-ready && $(systemctl is-enabled dod-kiosk || :) == disabled ]]
+[[ ! -e /etc/dod-kiosk/asset && ! -e /etc/dod-kiosk/launcher && ! -e /etc/netbird/config.json ]]
+[[ ! -e /run/dod-clinic-test && ! -e /run/dod-launch && ! -e /run/dod-kiosk ]]
+[[ -z $(ip route show default) && -z $(ip -6 route show default) ]]
+[[ $(ls /sys/class/net | xargs) == 'eth0 lo' ]]
+d=/var/tmp/dod-clinic-provider
+if [[ ! -e $d ]]; then mkdir "$d"; touch "$d/owned"; fi
+[[ ! -L $d && $(stat -c %u:%a "$d") == 0:700 && -f $d/owned ]]
+cd "$d"
+[[ ! -L "$3.next" && ! -L "$3.tgz" ]]
+''' + step
+        response=subprocess.run(["qm","guest","exec",vm,"--timeout","20",*(["--pass-stdin","1"] if chunk else []),
+            "--","/bin/bash","-ec",code,"cache",vm,uid,digest],input=chunk,check=True,capture_output=True,timeout=32)
+        result=json.loads(response.stdout)
+        assert result.get("exitcode")==0 and not result.get("out-truncated")
+        return result.get("out-data","").strip()
+    for digest,web in builds.items():
+        if send('if [[ -f "$3.tgz" && $(sha256sum "$3.tgz" | cut -d" " -f1) == "$3" ]]; then echo cached; else : > "$3.next"; fi',digest)=="cached":
+            continue
+        size=768*1024
+        for pos in range(0,len(web),size):
+            send('cat >>"$3.next"',digest,web[pos:pos+size])
+        send('[[ $(sha256sum "$3.next" | cut -d" " -f1) == "$3" ]]; mv -T "$3.next" "$3.tgz"',digest)
+    assert clinic_uuid(vm,prefix)==uid
+    isolated(vm,prefix)
+    print("PASS verified provider cache on clinic VM",vm,flush=True)
+with concurrent.futures.ThreadPoolExecutor(2) as pool:
+    list(pool.map(stage,vms))
+"""
+
+
+def cache():
+    builds = [provider(c) for c in CLIENTS]
+    items = [(digest, len(web)) for mount, digest, web in builds]
+    if any(not size or size > 80 * 2**20 for _, size in items):
+        raise ValueError("Unexpected provider size")
+    header = json.dumps([selected(), PREFIX, items]).encode() + b"\n"
+    subprocess.run(
+        command(CACHE),
+        input=header + b"".join(row[2] for row in builds),
+        check=True,
+        timeout=320,
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] != ["--cache"] or not __debug__:
+        sys.exit("Usage: python3 -B sso/module-tests/pair_flutter.py --cache")
+    cache()
