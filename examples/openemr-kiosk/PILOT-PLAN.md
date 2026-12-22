@@ -55,6 +55,7 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] [Generate an employee roster](pilot/EMPLOYEES.md) from independent VM and clinic records. Test removal and the remaining employee's search through two separate Proxmox guests.
 - [x] Rebuild the current assignment in memory with a fresh Google Directory check. Verify assignment, access, handoff and pre-warm records against the installed copies.
 - [x] Show aggregate employee approvals, suspensions and warm-up eligibility on the live operator page. Verify sleeping, booting and connected states.
+- [x] [Exercise overlapping token exchanges](TESTING.md#december-22-parallel-clinician-sign-in) from two running Flutter desktops in both VM orders. Verify client-specific searches and logout with synthetic external identities.
 - [x] [Benchmark two simultaneous clinic searches](TESTING.md#december-21-parallel-clinic-searches). Verify that one desktop can finish a search while the clinic holds the other desktop's result and revokes its access.
 - [ ] Automate provisioning and offboarding across Google, NetBird, Proxmox and OpenEMR. Verify the external account and route changes before enabling a new assignment. Drain sessions before removing assignments and retire old guests before reuse.
 - [x] [Limit scheduled starts by CPU and RAM](TESTING.md#december-21-warm-up-capacity), show capacity on the operator page and verify deferral under load and recovery on the retained manager.

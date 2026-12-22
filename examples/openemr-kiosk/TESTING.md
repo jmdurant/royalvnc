@@ -1,5 +1,20 @@
 # OpenEMR workspace test record
 
+## December 22 parallel clinician sign-in
+
+A focused regression held one token exchange open. On the original multi-desktop listener, the second client timed out waiting for a reply during the hold. The updated listener let the second client finish before the first was released. It bounds the number of accepted sign-in requests by the number of clinical registrations. A single lock per client still covers changes to that desktop's sign-in, API and revocation state. The one-desktop listener, broker deadline and MFA rules are unchanged.
+
+Repeated the [two-browser drill](sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic) with both broker exchanges started together. Both VM orders passed with real OpenEMR token issuance and live guest leases.
+
+| VM assignment | First client, service start to staff probe | Second client, service start to staff probe | Both identities checked | Both search receipts |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 7.240 s | 6.970 s | 11.10 s | 5.529 s |
+| Reversed | 6.911 s | 7.591 s | 12.30 s | 5.950 s |
+
+The [sequential baseline](#december-22-two-flutter-desktops-on-one-clinic) measured 17.21 and 18.04 seconds to check both identities. The two later runs used the same builds, two warm VMs and the same guest-agent checks. They ran after the baseline, so cache and host load may also affect the difference. Each session used CanvasKit. Navigation to first frame ranged from 1.404 to 1.854 seconds and kiosk memory at the staff probe ranged from 305 to 314 MiB.
+
+All six additional searches had the expected OpenEMR audit user. In both orders the first logout revoked only that client's grant and the other browser searched again. Both clients ended with their original tokens rejected. Both browser profiles and test routes were removed. The local Python suite passed 442 tests including the new blocked-exchange and listener-capacity checks. The separate `--pair-vms` regression passed again after the listener change, including refusal of the first response during withdrawal, denial of the old bearer after reapproval, offboarding and revocation after staff disablement. These observations exclude Google interaction and VM boot. They do not establish a service target or explain every earlier denial.
+
 ## December 22 two Flutter desktops on one clinic
 
 The [two-browser drill](sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic) passed twice with the two disposable Proxmox guests in opposite orders. Each run used one new, empty OpenEMR database, the installed workspace SSO module, two synthetic clinicians, two OAuth clients and two Chromium profiles. Both VMs were already running. The clinic received six successful searches across the two runs, each attributed to the expected staff ID for that client.
@@ -13,7 +28,7 @@ All four Chromium sessions used CanvasKit. Navigation to first frame ranged from
 
 - **Isolation.** Each browser stored its own clinician's UUID. Its controller digest matched the correct systemd invocation. Each Flutter patient search produced a separate receipt after the clinic verified a successful empty response. Ending the first desktop cleared its profile, invalidated its OpenEMR token and left the other browser able to search again. Ending the second cleared its profile and revoked its token too. Both runs closed the test overlays, forwards and private controller process.
 - **Build correction.** In a preliminary isolated run the launcher rejected a browser whose edited asset settings differed from its compiled identity. Chrome with outbound requests blocked confirmed that Flutter used the compiled server and client ID. Two dedicated builds from Flutter app revision `5ef22a9464183d2ab95120189b97b98c3eab35f7` and SDK 3.50.3 fixed this using the saved search-only Customizer profile. The ordinary deployment verifier refused the test release. Neither the retained provider nor an employee account was changed.
-- **Transport limits.** The first concurrent token exchange attempt returned a denial. The harness now checks the same VM fields from the local Proxmox configuration during lease checks and submits the two exchanges sequentially. This does not establish simultaneous token exchange reliability. The guest agent replaces the private management connection. Google and NetBird identities are test inputs. The next live exercise still needs two separately commissioned accounts with enforced Google two-step verification.
+- **Transport limits.** The first concurrent token exchange attempt returned a denial. For this baseline the harness checked the same VM fields from the local Proxmox configuration during lease checks and submitted the two exchanges sequentially. See the [parallel replay](#december-22-parallel-clinician-sign-in) for the subsequent change. The guest agent replaces the private management connection. Google and NetBird identities are test inputs. The next live exercise still needs two separately commissioned accounts with enforced Google two-step verification.
 
 The separate `--pair-vms` regression passed crossed-token and lease denial, withdrawal during a search, suspension, offboarding and local staff disablement. The two measured HTTPS search requests took 402.5 and 404.1 ms inside the guests. This mode uses simulated leases and excludes Flutter. All 440 local Python tests passed.
 

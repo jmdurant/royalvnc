@@ -395,6 +395,99 @@ class ClinicTest(unittest.TestCase):
             self.assertEqual(result, 403)
         self.app.redeem.assert_not_called()
 
+    def test_shared_signin_does_not_accept_an_unbounded_queue(self):
+        from concurrent.futures import Future
+
+        site = clinic.SignIns([self.app, self.colleague()])
+        with (
+            clinic.SignInServer(self.directory / "bounded", site) as server,
+            server.executor,
+        ):
+            a, b = Future(), Future()
+            server.pending = {a, b}
+            with patch.object(server, "handle_request") as accept:
+                server.poll(0)
+                accept.assert_not_called()
+                a.set_result(None)
+                server.poll(0)
+                self.assertEqual(server.pending, {b})
+                server.poll(0)
+                accept.assert_called_once_with()
+                b.set_exception(RuntimeError("worker failed"))
+                with self.assertRaisesRegex(RuntimeError, "worker failed"):
+                    server.poll(0)
+                accept.assert_called_once_with()
+
+    def test_slow_token_exchange_does_not_block_a_different_clinician(self):
+        other = self.colleague()
+        first, second, shared, folder = (
+            self.directory / name for name in ("a", "b", "shared", "other")
+        )
+        folder.mkdir()
+        started, release, stop = (threading.Event() for _ in range(3))
+
+        def hold(*_):
+            started.set()
+            if not release.wait(6):
+                raise ValueError("Exchange stalled")
+            return b"first"
+
+        def serve(poll):
+            while not stop.is_set():
+                poll(0.025)
+
+        def exchange(cfg):
+            conn = http.client.HTTPConnection("localhost")
+            try:
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.settimeout(5)
+                conn.sock.connect(str(shared))
+                conn.request(
+                    "POST",
+                    clinic.TOKEN,
+                    body=urlencode(
+                        {
+                            "client_id": cfg.provider_client,
+                            "redirect_uri": cfg.callback(),
+                        }
+                    ),
+                    headers={
+                        "Host": cfg.authority("clinic"),
+                        "X-DOD-Authority": cfg.authority("clinic"),
+                        "X-DOD-Clinic": "token",
+                        "Content-Type": clinic.FORM,
+                        "X-DOD-Lease": secrets.token_hex(32),
+                    },
+                )
+                reply = conn.getresponse()
+                return reply.status, reply.read()
+            finally:
+                conn.close()
+
+        self.app.redeem.side_effect = hold
+        other.redeem.return_value = b"second"
+        with (
+            clinic.listeners(
+                shared, [(self.app, first, self.directory), (other, second, folder)]
+            ) as poll,
+            ThreadPoolExecutor(3) as pool,
+        ):
+            worker = pool.submit(serve, poll)
+            try:
+                a = pool.submit(exchange, self.cfg)
+                self.assertTrue(started.wait(2))
+                b = pool.submit(exchange, other.cfg)
+                self.assertEqual(b.result(timeout=2), (200, b"second"))
+                self.assertFalse(a.done())
+                release.set()
+                self.assertEqual(a.result(timeout=2), (200, b"first"))
+            finally:
+                release.set()
+                stop.set()
+                worker.result(timeout=3)
+        for path in (shared, first, second):
+            self.assertFalse(path.exists())
+
     def test_listener_layout_and_idle_sweeps(self):
         other = self.colleague()
         shared, first, second, folder = (

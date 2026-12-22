@@ -19,7 +19,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from email.parser import BytesParser
 from http.cookies import SimpleCookie
@@ -1076,6 +1076,45 @@ class Server(socketserver.UnixStreamServer):
         pass
 
 
+class SignInServer(Server):
+    """One accept loop, at most one outstanding request per configured slot."""
+
+    def __init__(self, address, signins):
+        super().__init__(address, signins)
+        self.capacity = len(signins.clients)
+        self.pending = set()
+        self.executor = ThreadPoolExecutor(max_workers=self.capacity)
+
+    def process_request(self, request, client_address):
+        # Only the accept loop mutates pending. The worker takes ownership
+        # of the accepted socket until the complete response has been sent.
+        self.pending.add(
+            self.executor.submit(
+                socketserver.ThreadingMixIn.process_request_thread,
+                self,
+                request,
+                client_address,
+            )
+        )
+
+    def poll(self, timeout):
+        # Leave excess requests in the bounded socket backlog. Never queue
+        # an unbounded number of accepted sockets in the executor.
+        if self.pending:
+            full = len(self.pending) >= self.capacity
+            completed, self.pending = wait(
+                self.pending,
+                timeout=timeout if full else 0,
+                return_when=FIRST_COMPLETED,
+            )
+            for worker in completed:
+                worker.result()
+            if full:
+                return
+        self.timeout = timeout
+        self.handle_request()
+
+
 @contextmanager
 def listeners(shared, assignments):
     """Serialize one desktop's state while independent desktops can search.
@@ -1093,9 +1132,9 @@ def listeners(shared, assignments):
 
     with ExitStack() as stack:
 
-        def register(path, **kwargs):
+        def register(path, kind=Server, **kwargs):
             path = Path(path)
-            server = Server(path, site, **kwargs)
+            server = kind(path, site, **kwargs)
             stack.callback(path.unlink, missing_ok=True)
             stack.enter_context(server)
             return server
@@ -1116,7 +1155,11 @@ def listeners(shared, assignments):
             yield combined
             return
 
-        signin = register(shared)
+        # Each client has its own lock across sign-in, API requests and
+        # withdrawal. An unrelated OAuth exchange can proceed independently.
+        # Drain all request handlers before closing the sockets and database.
+        signin = register(shared, SignInServer)
+        stack.enter_context(signin.executor)
         stopping = threading.Event()
 
         def serve_desktop(server):
@@ -1137,8 +1180,7 @@ def listeners(shared, assignments):
                 if worker.done():
                     worker.result()
                     raise RuntimeError("Clinic worker stopped unexpectedly")
-            signin.timeout = timeout
-            signin.handle_request()
+            signin.poll(timeout)
 
         yield poll
 

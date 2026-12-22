@@ -354,10 +354,7 @@ def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
                 "PASS distinct live kiosk invocations and controller grants", flush=True
             )
             with patch("http.client.HTTPSConnection", transport):
-                # The clinic serializes token POSTs on the one broker socket.
-                # Keep both kiosks running and allow each its full exchange.
-                offer(a)
-                offer(b)
+                together(a, b, offer)
             assert a.auth != b.auth
             print(
                 "PASS broker exchanged both authorizations against live guest leases",
