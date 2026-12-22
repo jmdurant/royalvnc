@@ -367,16 +367,15 @@ def wait_for_capacity():
     raise RuntimeError("No capacity for the assigned desktop during the drill")
 
 
-def pressure(vms, prefix):
-    """Exercise the retained pilot's plan under real VM load during downtime."""
+def running():
+    return {
+        line.split()[0]
+        for line in output("qm", "list").splitlines()[1:]
+        if line.split()[2] != "stopped"
+    }
 
-    def running():
-        return {
-            line.split()[0]
-            for line in output("qm", "list").splitlines()[1:]
-            if line.split()[2] != "stopped"
-        }
 
+def idle_manager():
     check(not running(), "Drain the test manager first")
     for unit in (
         "dod-prewarm.timer",
@@ -391,6 +390,11 @@ def pressure(vms, prefix):
             or (unit == "dod-prewarm@plan.service" and state == "failed"),
             "Pause scheduled warm-ups before this drill",
         )
+
+
+def pressure(vms, prefix):
+    """Exercise the retained pilot's plan under real VM load during downtime."""
+    idle_manager()
     wait_for_capacity()
     check(not running(), "Unexpected guest activity")
     with ExitStack() as cleanup:
@@ -406,12 +410,226 @@ def pressure(vms, prefix):
     print("PASS warm-up deferred under load and recovered with both guests stopped")
 
 
+def clinic_uuid(vm, prefix):
+    fields = verify(vm, prefix)
+    return dict(pair.split("=", 1) for pair in fields["smbios1"].split(","))["uuid"]
+
+
+class ClinicPool:
+    """Read actual PVE status. Allow one specific isolated boot per trial."""
+
+    host = "localhost"
+
+    def __init__(self, desks, selected, prefix, cleanup):
+        self.api = self
+        self.paths = {d.path + "/status/current": d.vmid for d in desks.values()}
+        self.selected = selected
+        self.prefix = prefix
+        self.cleanup = cleanup
+        self.pid = None
+
+    def request(self, method, path):
+        check(method == "GET" and path in self.paths, "Unexpected manager request")
+        data = json.loads(output("pvesh", "get", path, "--output-format", "json"))
+        check(data["vmid"] == self.paths[path], "Unexpected guest status")
+        return data
+
+    def ready(self, desk, wake):
+        check(desk == self.selected, "Wrong assignment selected")
+        vm = str(desk.vmid)
+        check(clinic_uuid(vm, self.prefix) == desk.uuid, "Clinic clone changed")
+        if wake:
+            check(self.pid is None and not running(), "Unexpected second start")
+            start([vm], self.prefix)
+            self.cleanup.callback(shutdown, vm, self.prefix)
+        isolated(vm, self.prefix)
+        state = self.request("GET", desk.path + "/status/current")
+        pid = state["pid"]
+        check(
+            state["status"] == "running"
+            and type(pid) is int
+            and pid > 0
+            and (wake or self.pid == pid),
+            "Clinic desktop was restarted",
+        )
+        result = json.loads(
+            output(
+                "qm",
+                "guest",
+                "exec",
+                vm,
+                "--",
+                "/bin/cat",
+                "/etc/hostname",
+                "/sys/class/dmi/id/product_uuid",
+            )
+        )
+        check(
+            result["exitcode"] == 0
+            and result["out-data"].lower().split() == ["dod-clinic-" + vm, desk.uuid],
+            "Wrong guest identity",
+        )
+        self.pid = pid
+        return True
+
+
+def clinic_roster(root, vms, prefix):
+    """Match independent fixture registrations to the retained VM inventory."""
+    from uuid import uuid4
+
+    from pilot import roster
+
+    machines, staff, directory = [], [], {}
+    for i, vm in enumerate(vms, 1):
+        host = f"room{i}.example.invalid"
+        email = f"employee{i}@example.invalid"
+        uid = str(i)
+        machines.append(
+            {
+                "host": host,
+                "peer": f"100.64.0.{i}",
+                "proxy": "100.64.0.10",
+                "node": os.uname().nodename,
+                "vmid": int(vm),
+                "uuid": clinic_uuid(vm, prefix),
+            }
+        )
+        directory[uid] = {
+            "id": uid,
+            "primaryEmail": email,
+            "suspended": False,
+            "archived": False,
+            "isEnrolledIn2Sv": True,
+            "isEnforcedIn2Sv": True,
+        }
+        staff.append(
+            {
+                "email": email,
+                "google_id": uid,
+                "warm": True,
+                "registration": {
+                    "staffEmail": email,
+                    "callback": f"https://{host}/workspace/callback",
+                    "client": f"clinic{i}",
+                    "uuid": str(uuid4()),
+                    "secret": os.urandom(24).hex(),
+                },
+            }
+        )
+    folder = roster.stage(
+        root,
+        entry="workspace.example.invalid",
+        proxy="100.64.0.10",
+        server="https://clinic.example.invalid",
+        machines=machines[::-1],
+        employees=staff,
+        profile={"provider": {"role": "user", "scopes": roster.SCOPES}},
+        lookup=directory.get,
+    )
+    return folder, directory
+
+
+def pool(vms, prefix):
+    """Use synthetic access decisions and the installed scheduler, never a live route."""
+    import sys
+    from tempfile import TemporaryDirectory
+    from unittest.mock import patch
+
+    idle_manager()
+    sys.path.insert(0, "/opt/dod-workspace")
+    from access import policy, refresh
+    from broker import assignment
+    from maintenance.identity import asset
+    from pilot import roster
+    from proxmox import prewarm
+
+    # Scope every test file to this process in /run. Retain the real RAM and
+    # CPU checks, capping the trial at one guest even on a larger manager.
+    limits = {**prewarm.limits(), "max_running": 1}
+    with (
+        TemporaryDirectory(dir="/run", prefix="dod-clinic-pool-") as tmp,
+        patch.multiple(
+            assignment, PROFILE=Path(tmp) / "profile", GUEST_PROFILE=Path(tmp) / "guest"
+        ),
+        patch.multiple(
+            policy,
+            SNAPSHOT=Path(tmp) / "allowed",
+            PROXY=Path(tmp) / "proxy",
+            SUSPENSIONS=Path(tmp) / "suspensions",
+        ),
+    ):
+        policy.SUSPENSIONS.mkdir(mode=0o700)
+        folder, users = clinic_roster(Path(tmp), vms, prefix)
+        (folder / "maintenance").mkdir()
+        roster.save(folder / "prewarm-limits.json", limits)
+        desks = assignment.directory(folder / "assignments", None)
+        rows = (folder / "prewarm.list").read_text().splitlines()
+        targets = prewarm.select(desks, rows)
+        check([str(d.vmid) for d in targets] == vms, "Lost roster priority")
+        access = roster.private(folder / "access.json")["bindings"]
+        first, second = targets
+        marker = policy.suspension(access[asset(first)]["google_id"])
+
+        def verify_batch():
+            check(
+                assignment.directory(folder / "assignments", None) == desks
+                and (folder / "prewarm.list").read_text().splitlines() == rows,
+                "Test roster changed",
+            )
+
+        def batch(label, *, apply=True, ready=0, deferred=0, blocked=0, planned=0):
+            checked = policy.now()
+            refresh.publish(
+                policy.SNAPSHOT, checked, refresh.decisions(desks, access, users.get)
+            )
+            refresh.publish(policy.PROXY, checked, {asset(d): d.proxy for d in targets})
+            report = prewarm._dispatch(
+                provider,
+                desks,
+                targets,
+                verify_batch,
+                embedded=True,
+                apply=apply,
+                timeout=150,
+            )
+            expected = {
+                "selected": 2,
+                "ready": ready,
+                "deferred": deferred,
+                "blocked": blocked,
+                "planned": planned,
+                "pending": 0,
+            }
+            print(label, json.dumps(report, sort_keys=True), flush=True)
+            check(expected.items() <= report.items(), "Wrong warm-up decision")
+            check(
+                running() == ({str(selected.vmid)} if provider.pid else set()),
+                "Unexpected guest activity",
+            )
+
+        with patch.object(prewarm, "CONFIG", folder):
+            for selected in (first, second):
+                idle_manager()
+                with ExitStack() as cleanup:
+                    provider = ClinicPool(desks, selected, prefix, cleanup)
+                    blocked = int(selected == second)
+                    counts = {"deferred": 1 - blocked, "blocked": blocked}
+                    batch("Plan", apply=False, planned=1, **counts)
+                    batch("Boot", ready=1, **counts)
+                    batch("Reuse", ready=1, **counts)
+                    if selected == first:
+                        marker.touch(mode=0o600)
+                        batch("Suspended but occupying capacity", blocked=1, deferred=1)
+                check(not running(), "Guest still running after trial")
+    print("PASS one slot, two assigned boots, reuse, suspension and release")
+
+
 def main():
     check(os.geteuid() == 0, "Run on the isolated lab manager")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="192.0.2.0/30")
     parser.add_argument(
-        "action", choices=("create", "start", "check", "stop", "pressure")
+        "action", choices=("create", "start", "check", "stop", "pressure", "pool")
     )
     parser.add_argument("ids", nargs="+")
     args = parser.parse_args()
@@ -424,14 +642,16 @@ def main():
     check(len(vms) == len(set(vms)) == 2, "Select two distinct test guests")
     for vm in vms:
         verify(vm, prefix)
-        if args.action in ("start", "pressure"):
+        if args.action in ("start", "pressure", "pool"):
             stopped(vm)
-    if args.action in ("start", "pressure"):
+    if args.action in ("start", "pressure", "pool"):
         available = int(
             Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
         )
         check(available > 3050000, "Insufficient free RAM on the manager")
-        if args.action == "pressure":
+        if args.action == "pool":
+            pool(vms, prefix)
+        elif args.action == "pressure":
             pressure(vms, prefix)
         else:
             start(vms, prefix)

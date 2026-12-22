@@ -5,11 +5,14 @@ import os
 import runpy
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import clinic_guests as pair
+
+from proxmox.desktop import ProxmoxDesktop
 
 
 class ClinicGuestTests(unittest.TestCase):
@@ -185,6 +188,53 @@ class ClinicGuestTests(unittest.TestCase):
             self.assertEqual(
                 stop.call_args_list, [call("732", self.net), call("731", self.net)]
             )
+
+    def test_pool_denies_wrong_target_and_cleans_up_changed_guest(self):
+        from dataclasses import replace
+
+        first = ProxmoxDesktop(
+            "one@example.invalid",
+            "one.example.invalid",
+            "100.64.0.1",
+            "100.64.0.10",
+            "node",
+            731,
+            "25d5ae74-16d4-46af-b071-031dc3669c31",
+        )
+        second = replace(first, vmid=732)
+        with (
+            patch.object(pair, "clinic_uuid", return_value=first.uuid),
+            patch.object(pair, "running", return_value=set()),
+            patch.object(pair, "start") as boot,
+            patch.object(pair, "shutdown") as stop,
+            patch.object(pair, "isolated"),
+            patch.object(pair, "output") as read,
+            ExitStack() as cleanup,
+        ):
+            provider = pair.ClinicPool({first.email: first}, first, self.net, cleanup)
+            with self.assertRaisesRegex(ValueError, "Wrong assignment"):
+                provider.ready(second, True)
+            with self.assertRaises(ValueError):
+                provider.request("GET", second.path + "/status/current")
+            with self.assertRaises(ValueError):
+                provider.request("POST", first.path + "/status/current")
+            boot.assert_not_called()
+            read.assert_not_called()
+            status = {"status": "running", "vmid": 731, "pid": 512}
+            read.side_effect = [
+                json.dumps(status),
+                json.dumps(
+                    {"exitcode": 0, "out-data": f"dod-clinic-731\n{first.uuid}\n"}
+                ),
+                json.dumps({**status, "pid": 519}),
+            ]
+            self.assertTrue(provider.ready(first, True))
+            with self.assertRaisesRegex(ValueError, "second start"):
+                provider.ready(first, True)
+            with self.assertRaisesRegex(ValueError, "restarted"):
+                provider.ready(first, False)
+            boot.assert_called_once_with(["731"], self.net)
+        stop.assert_called_once_with("731", self.net)
 
     def test_report_only_valid_success_times_on_the_matching_guest(self):
         module = runpy.run_path(

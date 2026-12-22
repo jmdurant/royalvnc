@@ -50,4 +50,6 @@ Match each registration's callback to the exact desktop authority. Input order i
 
 ## Verify two employees
 
+For a separate check of assignment priority before sign-in, run the [one-slot drill](SETUP.md#test-two-assignments-with-one-warm-slot) with both clinic guests stopped. It exercises the scheduler and checks each booted guest's identity. Run the paired clinic exercise afterwards to check API access.
+
 Run the [paired Proxmox exercise](../sso/module-tests/README.md#search-from-two-isolated-proxmox-guests). It uses the same [roster generator](roster.py) with temporary OpenEMR client credentials and synthetic Directory responses. It reverses the machine list before matching, creates both grants, suspends one account and changes only the lab's active revision. The in-memory broker retains the older mapping. The removed employee must fail at the bookmark, guest access, handoff and API. The remaining employee must see a successful empty search, with isolation of the two audit users. The original deployed assignment stays in place.

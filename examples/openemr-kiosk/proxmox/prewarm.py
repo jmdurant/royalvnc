@@ -205,11 +205,27 @@ def warm(provider, desks, rows, *, embedded, apply, timeout=150):
     invocation = broker_receipt(desks)
 
     def verify():
+        require((CONFIG / "prewarm.list").read_text().splitlines() == rows)
         require(directory(CONFIG / "assignments", None) == desks)
         require(broker_receipt(desks) == invocation)
 
     for desk in targets:
         require(clone_uuid(provider.api, desk.node, desk.vmid) == desk.uuid)
+    result = _dispatch(
+        provider,
+        desks,
+        targets,
+        verify,
+        embedded=embedded,
+        apply=apply,
+        timeout=timeout,
+    )
+    result["tunnel_ready"] = result.pop("ready")
+    return result
+
+
+def _dispatch(provider, desks, targets, verify, *, embedded, apply, timeout):
+    """Budget and observe a pinned batch. Only warm() binds the live broker."""
     verify()
     approved = [
         desk for desk, expected in targets.items() if eligible(desk, expected, embedded)
@@ -268,16 +284,26 @@ def warm(provider, desks, rows, *, embedded, apply, timeout=150):
         time.sleep(1)
 
     verify()
-    # A slow peer can outlast the Directory decision for an earlier desktop.
-    lost = sum(not eligible(desk, targets[desk], embedded) for desk in ready)
+    # One guest can stop or lose its tunnel while another finishes booting.
+    # Observe again without waking, then recheck all decisions together.
+    disconnected = set()
+    if len(attempted) > 1 and ready:
+        for desk in targets:
+            if desk in ready and (
+                not eligible(desk, targets[desk], embedded)
+                or not provider.ready(desk, False)
+            ):
+                disconnected.add(desk)
+        verify()
+    allowed = {desk for desk in ready if eligible(desk, targets[desk], embedded)}
     return {
         "selected": len(targets),
         "planned": planned,
         **{k: v for k, v in budget.items() if k not in ("startable", "deferred")},
         "deferred": len(deferred),
-        "tunnel_ready": len(ready) - lost,
-        "blocked": blocked + lost,
-        "pending": len(pending),
+        "ready": len(allowed - disconnected),
+        "blocked": blocked + len(ready - allowed),
+        "pending": len(pending) + len(disconnected & allowed),
         "seconds": round(time.monotonic() - started, 2),
     }
 

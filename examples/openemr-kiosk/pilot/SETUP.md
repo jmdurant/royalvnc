@@ -535,7 +535,24 @@ clinic_guests pressure "$A" "$B"
 
 The [drill](../tests/clinic_guests.py) reads a new systemd plan before, during and after the guest workload. It expects one planned desktop, one capacity deferral and then one planned desktop. It uses the dry run only. On an unloaded host it repeats a verified deferral up to three times, five seconds apart, and reports every sample. A policy denial fails immediately. If a larger host has room throughout the test the expected deferral is unproven. The drill shuts down the test guests on exit and leaves the employee VM off. Check the actual VM inventory after an interruption.
 
-The [live pressure test](../TESTING.md#december-21-warm-up-capacity) covers one assigned guest and two unrelated test guests. Multiple approved starts in a single batch have only been exercised with fixtures. An interchangeable pool would also need verified employee binding and clean guest retirement.
+### Test two assignments with one warm slot
+
+Use the same stopped clinic pair and the prerequisites above. The manager needs the matching employee tools and scheduler from `python3 -B pilot/install-employees`. Check the current live assignment and routes before and after the drill. Leave the commissioned VM asleep. The two runs reverse priority to catch accidental selection by VM number or filename.
+
+```sh
+python3 -B pilot/workspace.py employees
+python3 -B pilot/workspace.py routes
+clinic_guests pool "$A" "$B" && clinic_guests pool "$B" "$A"
+python3 -B pilot/workspace.py check
+python3 -B pilot/workspace.py employees
+python3 -B pilot/workspace.py routes
+```
+
+The drill creates a private roster in a temporary directory under `/run`. It supplies synthetic Directory, proxy and clinic records in the test process only. The installed scheduler uses the node's actual memory and CPU budget, with a one-guest cap for this test. The isolated guest driver checks the selected clone before boot, verifies the hostname and hardware UUID through the guest agent and checks for an unchanged QEMU process on reuse. Here `ready` means the guest finished cloud-init and passed those checks. The [live job](../TESTING.md#december-21-warm-up-capacity) checks NetBird tunnel readiness.
+
+Expect the first guest to boot and the second to wait. A local suspension makes the first ineligible while it still occupies the slot. After a graceful shutdown, only the second guest should start. The test must finish with both stopped. If interrupted, inspect the guest list and relay processes, then use the [clinic cleanup procedure](../sso/module-tests/README.md#search-from-two-isolated-proxmox-guests). Keep both guest disks.
+
+The live job also rechecks the reviewed list during each batch. If it changes, review the new plan before rerunning. An earlier submitted start can still complete. For multiple attempted guests the job checks connectivity again before reporting readiness. A disconnected guest becomes pending without another start. The [isolated test](../TESTING.md#december-21-two-assignments-and-one-warm-slot) covers sequential admission. Multiple simultaneous enrolled starts remain open.
 
 ## Recovery and restart drill
 

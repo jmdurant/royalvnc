@@ -98,6 +98,7 @@ class PrewarmTests(unittest.TestCase):
         self.provider.ready.return_value = True
 
     def warm(self, apply=True, timeout=150):
+        (self.files.parent / "prewarm.list").write_text("\n".join(self.rows) + "\n")
         return prewarm.warm(
             self.provider,
             self.desks,
@@ -117,11 +118,34 @@ class PrewarmTests(unittest.TestCase):
             self.assertNotIn(desk.host, json.dumps(report))
 
     def test_two_assigned_clones_are_woken_once_then_polled(self):
-        self.provider.ready.side_effect = [False, True, True]
+        self.provider.ready.side_effect = [False, True, True, True, True]
         self.assertEqual(self.warm()["tunnel_ready"], 2)
         self.assertEqual(
-            self.provider.ready.call_args_list,
+            self.provider.ready.call_args_list[:3],
             [call(self.first, True), call(self.second, True), call(self.first, False)],
+        )
+        self.assertCountEqual(
+            self.provider.ready.call_args_list[3:],
+            [call(self.first, False), call(self.second, False)],
+        )
+
+    def test_removed_selection_stops_batch_before_next_start(self):
+        def withdraw(*_):
+            (self.files.parent / "prewarm.list").write_text(self.rows[0] + "\n")
+            return True
+
+        self.provider.ready.side_effect = withdraw
+        with self.assertRaises(ValueError):
+            self.warm()
+        self.provider.ready.assert_called_once_with(self.first, True)
+
+    def test_first_guest_drops_while_second_boots_without_restart(self):
+        self.provider.ready.side_effect = lambda desk, wake: wake or desk == self.second
+        result = self.warm()
+        self.assertEqual((result["tunnel_ready"], result["pending"]), (1, 1))
+        self.assertEqual(
+            [c for c in self.provider.ready.call_args_list if c.args[1]],
+            [call(self.first, True), call(self.second, True)],
         )
 
     def test_priority_memory_reserve_and_cpu_limit(self):
@@ -301,7 +325,7 @@ class PrewarmTests(unittest.TestCase):
 
     def test_late_revocation_of_first_guest_while_second_starts(self):
         def observed(desk, wake):
-            if desk == self.second:
+            if desk == self.second and wake:
                 self.live.pop(asset(self.first))
             return True
 

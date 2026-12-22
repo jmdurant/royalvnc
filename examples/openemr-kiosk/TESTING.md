@@ -1,5 +1,24 @@
 # OpenEMR workspace test record
 
+## December 21 two assignments and one warm slot
+
+Ran the [one-slot drill](pilot/SETUP.md#test-two-assignments-with-one-warm-slot) on the two retained clinic clones. The installed roster builder matched synthetic staff registrations to a reversed inventory. The installed scheduling code used real Proxmox state, two vCPUs and 1152 MiB per guest, the manager's 1024 MiB reserve and a one-guest cap scoped to the test process. No employee VM, live broker configuration or network enrollment changed.
+
+| Trial | Eligible selection | Guest boot (s) | Reuse check (s) |
+| --- | --- | ---: | ---: |
+| Original order | First in list | 24.48 | 1.33 |
+| Original order after suspension and shutdown | Second in list | 23.71 | 1.33 |
+| Reversed order | First in list | 23.76 | 1.21 |
+| Reversed order after suspension and shutdown | Second in list | 23.66 | 1.27 |
+
+Each boot interval starts after the initial capacity calculation. It includes a second capacity check, private bridge setup, cloud-init, guest agent and identity checks. The reuse check requires the same running QEMU process. These are guest checks only. They exclude live Google, the NetBird tunnel, the employee bookmark, Flutter and search.
+
+While the suspended guest was still running, the scheduler reported one blocked, one deferred and zero ready. After shutdown it admitted the remaining employee's own guest. The test checks that the expected VM is the only one running and gracefully shuts it down on exit.
+
+Reversing the arguments reversed the actual boot order. Both guests were retained and stopped. The temporary roster, test links and network namespaces were gone. All 19 health checks and five signed-out routes passed. The one live employee remained approved and the timer stayed inactive. Immediately after the second trial the live audit deferred the 2048 MiB guest at 3185 MiB available. Three seconds later it allowed a start at 3254 MiB. This manager is close to the 3200 MiB threshold even at idle. Allow extra headroom before scheduling unattended starts.
+
+The installed worker now stops the batch on a changed selection file and checks for lost connectivity before reporting a multi-guest batch ready. The live dry run first deferred at 3197 MiB, then allowed one start at 3290 MiB. Neither plan started a guest. The local suite passed 320 tests, including a selection change mid-batch and a guest disconnect while another boots.
+
 ## December 21 warm-up capacity
 
 Updated the installed [pre-shift job](pilot/SETUP.md#warm-up-capacity) and employee audit on the retained Proxmox manager. The single commissioned guest has two vCPUs and 2048 MiB of RAM. The four-CPU manager reported 5041144 KiB total memory, about 3.3 GiB available at idle and no swap. With the initial 1024 MiB manager reserve and 128 MiB allowance per guest, a new start requires 3200 MiB available. These are configurable planning assumptions. This pilot has room to pre-start one assigned desktop on the observed idle node.
