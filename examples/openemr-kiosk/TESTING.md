@@ -15,6 +15,12 @@ Chrome Guest opened the trusted employee bookmark against a running VM. Google a
 
 The single ten-minute observer window included the delay before MFA. The browser control connection stalled again before the first keystroke. The desktop remained connected and the search succeeded after control resumed. Keep the warm attempt **incomplete** in the timing series. The grant observation includes time spent reviewing permissions. The late search includes a browser control interruption. Neither is a measure of Flutter startup. The empty clinic recorded one additional assigned search and no additional privileged request. No persistent approvals, unrevoked access or refresh rows, API log bodies or credential parameter matches remained. The refresh row in the database is distinct from a refresh token returned to the app.
 
+The guest also passed a separate idle check after logout. There was no active kiosk, Chromium runtime, capture directory or controller grant.
+
+### Unattended test cleanup
+
+After the Chrome test the [session drill](pilot/SETUP.md#check-session-cleanup) verified the live Selkies restrictions and denied a mismatched session. On a separate empty kiosk the guest scheduled a six-second one-time timer. Cleanup was confirmed 7.7 seconds after starting the timer request, before normal lease expiry. The ended session was denied. A second idle check passed. An [observer trial](pilot/SETUP.md#time-a-fresh-employee-login) with no fresh login and optional cleanup selected reported an incomplete attempt, scheduled no stop and left the guest idle. All five signed-out routes passed. Unit tests covered a delayed login, separate search observation window, stale and missing logins and a replacement kiosk invocation. A full Google sign-in with the optional timer armed remains to be tested.
+
 ## December 21 offline image replacement and recovery
 
 Used the [replacement procedure](proxmox/IMAGE-UPDATE.md) and [two-guest harness](tests/OFFLINE-PAIR.md). The retained employee VM stayed off. No Mac restart, user sign-in, change to the provisioning default, NetBird route switch or promotion occurred. These template and guest numbers identify this lab run only. The three hashes below cover the unassigned template root disks in qcow2 format, not VMA archives.

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise the retained, unoccupied desktop without Google credentials or a grant."""
+"""Exercise an idle pilot or arm cleanup for a specific synthetic login."""
 
 import argparse
+import inspect
 import json
+import re
 import shlex
 import subprocess
 import sys
@@ -12,10 +14,33 @@ import clinic
 import deployment
 from workspace import Workspace
 
+
+def stop_matching(expected):
+    """Transient guest service. Runs independently of the browser and observer."""
+    import hashlib
+    import subprocess
+    import sys
+
+    sys.path.insert(0, "/usr/local/lib/dod-kiosk")
+    import idle
+
+    unit = "dod-kiosk.service"
+    with idle.launch_lock():
+        props = idle.output(
+            "systemctl", "show", "-p", "InvocationID", "-p", "ActiveState", unit
+        )
+        state = dict(line.split("=", 1) for line in props.splitlines())
+        if state["ActiveState"] != "active":
+            return
+        actual = hashlib.sha256(state["InvocationID"].encode()).hexdigest()
+        if actual == expected:
+            subprocess.run(["systemctl", "stop", unit], check=True, timeout=16)
+
+
 # Read the installed policy and start a real guest controller. Use the existing
 # service's permissions, lease and expiry. Never print the launch response.
 GUEST = r"""
-import grp, hashlib, json, os, pwd, shutil, socket, sys, time
+import grp, hashlib, json, os, pwd, shutil, socket, subprocess, sys, time
 from pathlib import Path
 def require(ok):
     if not ok:
@@ -61,7 +86,17 @@ def controls():
         return flags.get(b"--file-transfers")==b"none"
     return False
 require(launcher.HANDOFF and launcher.ACCESS)
-if data["action"]=="start":
+if data["action"]=="idle":
+    with idle.launch_lock():
+        require(launcher.active_session()[0] is None and empty())
+        print("cleared")
+elif data["action"]=="delivered":
+    with idle.launch_lock():
+        current,left=launcher.active_session()
+        require(current and left>0 and launcher.controller(current))
+        require(launcher.handoff_status(current)=="delivered")
+        print(digest(current))
+elif data["action"]=="start":
     with idle.launch_lock():
         require(empty() and launcher.active_session()[0] is None and not idle.MAINTENANCE.exists())
     account=pwd.getpwnam("dod-launch")
@@ -145,7 +180,21 @@ else:
     with idle.launch_lock():
         current,left=launcher.active_session()
         require(current and left>0 and digest(current)==data["digest"])
-        if data["action"]=="before-loss":
+        if data["action"] in ("guard","guard-drill"):
+            seconds=data["delay"]
+            drill=data["action"]=="guard-drill"
+            require(type(seconds) is int and (seconds==6 if drill else 60<=seconds<=900))
+            require(launcher.controller(current) and left>seconds and not idle.MAINTENANCE.exists())
+            require(launcher.handoff_status(current)==("waiting" if drill else "delivered"))
+            if drill:
+                sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
+                require(current==sid and deadline-time.monotonic()>seconds+10)
+            subprocess.run(["systemd-run","--quiet","--collect","--on-active="+str(seconds)+"s",
+                "--timer-property=AccuracySec=100ms","--property=RuntimeMaxSec=25s",
+                "/usr/bin/python3","-I","-B","-c",data["stop"],digest(current)],
+                check=True,timeout=5)
+            print("armed")
+        elif data["action"]=="before-loss":
             sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
             require(launcher.controller(current) and launcher.permitted())
             require(current==sid and left>20 and deadline-time.monotonic()>16)
@@ -241,6 +290,15 @@ def run():
     )
     endings = parser.add_mutually_exclusive_group()
     endings.add_argument(
+        "--idle-check", action="store_true", help="Only check for a cleared guest"
+    )
+    endings.add_argument(
+        "--guard-drill",
+        action="store_true",
+        help="Test a one-shot timer on an empty kiosk",
+    )
+    endings.add_argument("--guard", type=int, help=argparse.SUPPRESS)
+    endings.add_argument(
         "--expire", action="store_true", help="Let the guest watchdog expire the lease"
     )
     endings.add_argument(
@@ -254,6 +312,8 @@ def run():
         help="Discard the one-desk pilot's cached Directory approval and verify a fresh check.",
     )
     args = parser.parse_args()
+    if args.timing and (args.guard is not None or args.idle_check or args.guard_drill):
+        parser.error("Choose a separate run for --timing")
     cfg = deployment.load()
     app = Workspace(cfg)
     fixture = json.loads((clinic.LAB / "fixture.json").read_bytes())
@@ -261,7 +321,7 @@ def run():
     uid = clinic.subject(cfg, fixture, "check")
     digest = None
 
-    def guest(action):
+    def guest(action, delay=None):
         print(f"Checking guest ({action})", flush=True)
         command = "cd /opt/dod-workspace && sudo -n python3 -B -c " + shlex.quote(
             MANAGER
@@ -271,6 +331,9 @@ def run():
             "action": action,
             "digest": digest,
             "guest": GUEST,
+            "delay": delay,
+            "stop": inspect.getsource(stop_matching)
+            + "\nimport sys\nstop_matching(sys.argv[1])",
         }
         return (
             subprocess.check_output(
@@ -291,6 +354,31 @@ def run():
             return
         raise ValueError("Expected session denial")
 
+    if args.idle_check:
+        clinic.require(guest("idle") == "cleared")
+        print("PASS kiosk idle, Chromium profile, capture and controller cleared")
+        return
+    if args.guard is not None:
+        import observe
+
+        profile, issued = json.loads(sys.stdin.buffer.read(256))
+        clinic.require(
+            profile == cfg.fingerprint() and type(issued) is int and issued > 0
+        )
+        clinic.require(60 <= args.guard <= 900)
+        digest = guest("delivered")
+        clinic.require(re.fullmatch("[0-9a-f]{64}", digest))
+        clinic.require(clinic.subject(cfg, fixture, "active", digest) == uid)
+        row = observe.counts(cfg)
+        observe.verify_logging(row)
+        clinic.require(
+            row["issued"] == issued
+            and row["unrevoked"] == 1
+            and not row["persistent_approvals"]
+        )
+        clinic.require(guest("guard", args.guard) == "armed")
+        print(f"Armed one-time test cleanup in {args.guard}s.", flush=True)
+        return
     start = time.monotonic()
     digest = guest("start")
     if digest.startswith("defer "):
@@ -309,6 +397,15 @@ def run():
         print(f"PASS live session verified in {time.monotonic() - begin:.2f}s")
         denied(("0" if digest[0] != "0" else "1") + digest[1:])
         print("PASS mismatched session denied")
+        if args.guard_drill:
+            begin = time.monotonic()
+            clinic.require(guest("guard-drill", 6) == "armed")
+            time.sleep(7)
+            clinic.require(guest("idle") == "cleared")
+            elapsed = time.monotonic() - begin
+            clinic.require(6 <= elapsed < 16)
+            cleared = True
+            print(f"PASS independent test cleanup confirmed after {elapsed:.1f}s")
         if args.timing:
             print(
                 f"PASS handoff ready to first Flutter claim {int(guest('timing'))} ms"

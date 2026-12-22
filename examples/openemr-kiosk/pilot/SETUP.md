@@ -315,10 +315,14 @@ python3 -B pilot/check-session
 python3 -B pilot/check-session --expire
 python3 -B pilot/check-session --revoke
 python3 -B pilot/check-session --lose-approval
+python3 -B pilot/check-session --guard-drill
+python3 -B pilot/check-session --idle-check
 python3 -B pilot/workspace.py check
 ```
 
-Run the two revocation drills only on the dedicated, unoccupied test assignment. Each starts its own kiosk and uses the installed watchdog. No Google account, membership or clinical record is changed.
+`--idle-check` only verifies that the running VM has no active kiosk, temporary browser or capture directory, or controller grant. Run it after closing the employee desktop. Check both token counts separately with `pilot/observe.py`. The other drills start an isolated kiosk on the dedicated, unoccupied test assignment. No Google account, membership or clinical record is changed.
+
+`--guard-drill` schedules a six-second transient timer inside the guest for the test kiosk it just created. The original controller lease must have more than sixteen seconds remaining. The drill checks cleanup before that lease could expire and tests that the old session is denied. It uses no clinical grant. The [optional employee trial timer](#time-a-fresh-employee-login) uses the same stop procedure after a real grant.
 
 - `--revoke` creates the guest's local offboarding marker exclusively and verifies the session ends before the existing lease could expire. Only its own unchanged marker is removed on success. If interrupted, keep the guest blocked until an operator confirms the marker belongs to this test, verifies the profile and tokens are gone and checks eligibility again.
 - `--lose-approval` requires a single fresh assigned decision. It discards that volatile cache while leaving the normal Directory timer running. It checks the guest no longer has permission and waits for automatic profile destruction, then requests a new check from Google. It never restores cached authorization. Verify `dod-access.timer`, `directory` and `clinic_binding` if interrupted. This measures behavior once approval is unavailable. Actual Directory suspension and propagation remain a separate test.
@@ -551,7 +555,20 @@ python3 -B pilot/observe.py --series safari-search-a --trial cold --watch 600
 python3 -B pilot/observe.py --series safari-search-a --summary
 ```
 
-Wait for the first snapshot, then open the bookmark in a fresh private browser window. Sign in with the assigned account, note the prompts and immediately use the keyboard to search for `labtest` as soon as the dashboard responds. Confirm the empty result. End the session and run `python3 -B pilot/observe.py` to check both token counts. Repeat each scenario five times. Record failures as well as median and slowest successful times.
+Wait for the first snapshot, then open the bookmark in a fresh private browser window. Sign in with the assigned account, note the prompts and immediately use the keyboard to search for `labtest` as soon as the dashboard responds. Confirm the empty result. End the session and run `python3 -B pilot/observe.py` to check both token counts. Verify [guest cleanup](#check-session-cleanup) and close the temporary browser profile. Repeat each scenario five times. Record failures as well as median and slowest successful times.
+
+For a trial, `--watch` limits the wait for a fresh assigned login. The observer starts a second window once it detects that login. It uses the same duration unless you pass `--search-watch`. Each window can run for 1 to 1800 seconds, plus polling and request time. The final login check may wait for the next ten-second controller poll. A plain `--watch` without a trial still uses one window. Neither observation window changes the connection lease or the authentication timestamps.
+
+**Optional protection for unattended testing.** Reserve the empty assignment for one tester. This example waits up to ten minutes for login, observes the search for up to five minutes after detecting login and requests automatic closure three minutes after the guest timer is armed. Use a separate series for guarded runs. The extra management checks can affect timings.
+
+```sh
+python3 -B pilot/observe.py --series chrome-guarded-a --trial warm \
+  --watch 600 --search-watch 300 --cleanup-after 180
+```
+
+The timer is off by default. With `--cleanup-after` (60–900 seconds), the observer requires one fresh login, accepted MFA, one consent submission and one new active grant in the empty clinic. It checks the assignment, issued count, controller and delivered handoff again before scheduling a transient systemd timer on that VM. Wait for **Armed one-time test cleanup** before relying on it. At expiry the guest checks the original kiosk invocation under the launch lock. A closed or replaced session is left alone. The timer survives a browser control or observer interruption after arming. It can close a still-connected test desktop and discard unsaved work. It cannot close the local Chrome window, sign out of Google or recover a stalled automation tool.
+
+If control stalls, resume from the visible page and check the field before sending any more keys. Avoid duplicate verification requests and searches. If arming failed or confirmation is missing, assume the desktop could still be open. End the session through the viewer when available. Check both token counts and the guest before trying again. The normal guest lease and maximum runtime still apply.
 
 The trial uses NetBird's assigned login timestamp rounded down to a whole second. It records when the Mac first observes issuance and the assigned search request. Completion also requires the clinic to validate an empty HTTP 200 Bundle under an active grant and finish writing its reply to the private socket. The clinic keeps one private `search-timing.json` containing a random process marker, count and last completion time. A restart invalidates an in-flight trial. The observer rejects stale logins, missing health checks, live initial grants, persistent consent, duplicate requests and extra replies. A request without a completed response cannot pass.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Observe the synthetic clinic. Optional local series store outcomes and times."""
+"""Observe the empty pilot. Only --cleanup-after schedules a desktop stop."""
 
 import argparse
 import hashlib
@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 from time import gmtime, strftime
 
 if __package__:
@@ -237,17 +238,19 @@ class LoginTrial:
             raise ValueError("Unexpected authorization decision")
         login = row["assigned_login"]
         if login == self.base["assigned_login"] or not login:
+            if "login" in self.first:
+                raise ValueError("Assigned login disappeared")
             return None
         if self.first.setdefault("login", login) != login:
             raise ValueError("More than one login")
-        if "search_requests" not in self.first or "completed" not in self.first:
-            return None
         # The installed macOS Python 3.9 expects a numeric UTC offset.
         epoch = datetime.strptime(login, "%Y-%m-%dT%H:%M:%S%z").timestamp()
         if epoch < int(self.started) or (
             self.base["assigned_login"] and login <= self.base["assigned_login"]
         ):
             raise ValueError("Stale login")
+        if "search_requests" not in self.first or "completed" not in self.first:
+            return None
         if "issued" not in self.first or "mfa_accepted" not in self.first:
             raise ValueError("Search without fresh MFA and grant")
         if (
@@ -267,6 +270,33 @@ class LoginTrial:
         }
 
 
+def arm_cleanup(cfg, trial, row, seconds):
+    """Only for an explicit, single synthetic login on the retained pilot."""
+    if not {"login", "mfa_accepted", "issued"} <= trial.first.keys():
+        return False
+    login = datetime.strptime(trial.first["login"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    clinic.require(
+        login <= trial.first["mfa_accepted"] <= trial.first["issued"]
+        and 60 <= seconds <= 900
+        and row["unrevoked"] == 1
+        and row["issued"] == trial.base["issued"] + 1
+        and row["consent_posts"] == trial.base["consent_posts"] + 1
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(Path(__file__).with_name("check-session")),
+            "--guard",
+            str(seconds),
+        ],
+        input=json.dumps([cfg.fingerprint(), row["issued"]]).encode(),
+        timeout=50,
+        check=True,
+    )
+    return True
+
+
 def observe(args, cfg):
     app = workspace.Workspace(cfg)
     trial = None
@@ -279,10 +309,18 @@ def observe(args, cfg):
         )
     last = {}
     end = time.monotonic() + args.watch
+    after_login = False
+    armed = False
     next_login = 0
     while True:
         snapshot = {}
-        if time.monotonic() >= next_login:
+        now = time.monotonic()
+        # Give a late sign-in a final controller read before the first
+        # window closes. Keep at least ten seconds between controller reads.
+        if trial and not after_login and now >= end and now < next_login:
+            time.sleep(next_login - now)
+            now = time.monotonic()
+        if now >= next_login:
             snapshot.update(logins(app))
             next_login = time.monotonic() + 10
         # Observe a completed response first. Its API log row must already
@@ -309,12 +347,29 @@ def observe(args, cfg):
             if trial is None:
                 trial = LoginTrial(last, timing, observed)
             result = trial.sample(last, timing, observed)
+            if "login" in trial.first and not after_login:
+                after_login = True
+                # A slow sign-in must not use up the search observation window.
+                # The elapsed time still starts at the controller's login stamp.
+                end = time.monotonic() + (args.search_watch or args.watch)
+                print(
+                    "Fresh assigned login observed. Watching for the search.",
+                    flush=True,
+                )
+            if args.cleanup_after and not armed:
+                armed = arm_cleanup(cfg, trial, last, args.cleanup_after)
+            if armed and not result and not last["unrevoked"]:
+                sys.exit("Test grant ended before a complete search. Trial incomplete.")
             if result:
                 return result
         if time.monotonic() >= end:
+            if args.trial and not after_login and "assigned_login" not in snapshot:
+                continue
             if args.trial:
+                if not after_login:
+                    sys.exit("No fresh assigned login observed. Trial incomplete.")
                 sys.exit(
-                    "No complete fresh login and synthetic search observed within the trial."
+                    "Login observed but no complete synthetic search. Trial incomplete."
                 )
             break
         time.sleep(1)
@@ -375,6 +430,16 @@ def main():
     parser.add_argument(
         "--watch", type=int, default=0, help="Seconds to observe changes, up to 1800"
     )
+    parser.add_argument(
+        "--search-watch",
+        type=int,
+        help="Trial observation seconds after detecting login (defaults to --watch)",
+    )
+    parser.add_argument(
+        "--cleanup-after",
+        type=int,
+        help="End just this synthetic desktop 60 to 900 seconds after arming on grant",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--trial",
@@ -390,6 +455,14 @@ def main():
         "--series", help="Private local test series, e.g. safari-build-a"
     )
     args = parser.parse_args()
+    if args.search_watch is not None and (
+        not args.trial or not 1 <= args.search_watch <= 1800
+    ):
+        parser.error("--search-watch requires a trial and 1 to 1800 seconds")
+    if args.cleanup_after is not None and (
+        not args.trial or not 60 <= args.cleanup_after <= 900
+    ):
+        parser.error("--cleanup-after requires a trial and 60 to 900 seconds")
     if (
         (args.summary and (not args.series or args.watch))
         or (args.series and not (args.summary or args.trial))

@@ -1,9 +1,15 @@
-"""Exercise the read-only operator report without a controller or clinic."""
+"""Exercise the operator report and opt-in cleanup without a controller or clinic."""
 
+import contextlib
+import hashlib
+import io
 import json
+import runpy
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from pilot import observe
@@ -96,6 +102,184 @@ class ObservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             trial.sample(
                 {**row, "assigned_login": observe.stamp(106)}, self.initial, 110
+            )
+
+    def test_delayed_login_has_a_separate_bounded_search_window(self):
+        # Login first seen at +10. One second of the original watch remains.
+        for search_watch, expected in ((None, 21), (4, 14)):
+            now = [0]
+
+            def tick(seconds, now=now):
+                now[0] += seconds
+
+            args = SimpleNamespace(
+                trial="warm", watch=11, search_watch=search_watch, cleanup_after=None
+            )
+            login = {"assigned_login": observe.stamp(109)}
+            row = self.baseline()
+            row.pop("assigned_login")
+            with (
+                self.subTest(search_watch=search_watch),
+                patch.object(observe.workspace, "Workspace") as app,
+                patch.object(
+                    observe.workspace.status_view, "healthy", return_value=True
+                ),
+                patch.object(
+                    observe,
+                    "logins",
+                    side_effect=[{"assigned_login": None}, login, login],
+                ),
+                patch.object(observe, "counts", return_value=row),
+                patch.object(observe, "search_timing", return_value=self.initial),
+                patch.object(
+                    observe.time, "monotonic", side_effect=lambda now=now: now[0]
+                ),
+                patch.object(
+                    observe.time, "time", side_effect=lambda now=now: now[0] + 100
+                ),
+                patch.object(observe.time, "sleep", side_effect=tick),
+                patch.object(observe, "arm_cleanup") as guard,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                app.return_value.health.return_value = {"vm": "running"}
+                with self.assertRaisesRegex(
+                    SystemExit, "Login observed but no complete"
+                ):
+                    observe.observe(args, Mock())
+                self.assertEqual(now[0], expected)
+                guard.assert_not_called()
+
+    def test_guard_needs_one_new_approved_grant(self):
+        base = self.baseline()
+        trial = observe.LoginTrial(base, self.initial, 95)
+        cfg = Mock()
+        cfg.fingerprint.return_value = "deployment"
+        row = {**base, "assigned_login": observe.stamp(101)}
+        with patch.object(observe.subprocess, "run") as cmd:
+            trial.sample(row, self.initial, 102)
+            self.assertFalse(observe.arm_cleanup(cfg, trial, row, 90))
+            row.update(mfa_accepted=1, issued=1, consent_posts=1, unrevoked=1)
+            trial.sample(row, self.initial, 104)
+            for changes in ({"unrevoked": 0}, {"issued": 2}, {"consent_posts": 2}):
+                with self.assertRaises(ValueError):
+                    observe.arm_cleanup(cfg, trial, {**row, **changes}, 90)
+            cmd.assert_not_called()
+            self.assertTrue(observe.arm_cleanup(cfg, trial, row, 90))
+            self.assertEqual(cmd.call_args.args[0][-2:], ["--guard", "90"])
+            self.assertEqual(
+                json.loads(cmd.call_args.kwargs["input"]), ["deployment", 1]
+            )
+
+    def test_last_controller_read_catches_login_and_arms_once(self):
+        # The assigned login happens just before the window closes at +19.
+        # The controller may not be sampled again until +20.
+        now = [0]
+
+        def tick(seconds):
+            now[0] += seconds
+
+        args = SimpleNamespace(
+            trial="warm", watch=19, search_watch=10, cleanup_after=120
+        )
+        cfg = Mock()
+        cfg.fingerprint.return_value = "current"
+
+        def snapshot(_cfg):
+            row = self.baseline()
+            row.pop("assigned_login")
+            if now[0] >= 21:
+                row.update(mfa_accepted=1, issued=1, consent_posts=1, unrevoked=1)
+            if now[0] >= 23:
+                row.update(search_requests=1)
+            return row
+
+        def timing():
+            if now[0] < 23:
+                return self.initial
+            return {**self.completed, "completed_ns": 122_880_000_000}
+
+        with (
+            patch.object(observe.workspace, "Workspace") as app,
+            patch.object(observe.workspace.status_view, "healthy", return_value=True),
+            patch.object(
+                observe,
+                "logins",
+                side_effect=[
+                    {"assigned_login": None},
+                    {"assigned_login": None},
+                    {"assigned_login": observe.stamp(118)},
+                ],
+            ),
+            patch.object(observe, "counts", side_effect=snapshot),
+            patch.object(observe, "search_timing", side_effect=timing),
+            patch.object(observe.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(observe.time, "time", side_effect=lambda: now[0] + 100),
+            patch.object(observe.time, "sleep", side_effect=tick),
+            patch.object(observe.subprocess, "run") as guard,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app.return_value.health.return_value = {"vm": "running"}
+            result = observe.observe(args, cfg)
+            self.assertEqual(result["login_to_search_response_s"], 4.88)
+            guard.assert_called_once()
+            self.assertEqual(now[0], 23)
+
+    def test_guard_refuses_stale_or_disappearing_logins_before_search(self):
+        base = self.baseline()
+        trial = observe.LoginTrial(base, self.initial, 95)
+        with self.assertRaisesRegex(ValueError, "Stale login"):
+            trial.sample(
+                {**base, "assigned_login": observe.stamp(92)}, self.initial, 100
+            )
+        trial = observe.LoginTrial(base, self.initial, 95)
+        trial.sample({**base, "assigned_login": observe.stamp(98)}, self.initial, 100)
+        with self.assertRaisesRegex(ValueError, "disappeared"):
+            trial.sample(base, self.initial, 101)
+
+    def test_guard_only_stops_the_original_active_invocation_under_lock(self):
+        fake = Mock()
+        lock = Mock()
+
+        @contextlib.contextmanager
+        def locked():
+            lock.enter()
+            try:
+                yield
+            finally:
+                lock.leave()
+
+        fake.launch_lock = locked
+
+        def stop(*args, **kwargs):
+            self.assertEqual(lock.method_calls[-1][0], "enter")
+
+        script = Path(observe.__file__).with_name("check-session")
+        with (
+            patch.dict(
+                sys.modules,
+                idle=fake,
+                clinic=observe.clinic,
+                workspace=observe.workspace,
+                deployment=observe.deployment,
+            ),
+            patch.object(sys, "path", sys.path.copy()),
+            patch.object(observe.subprocess, "run", side_effect=stop) as run,
+        ):
+            guard = runpy.run_path(str(script))["stop_matching"]
+            expected = hashlib.sha256(b"a" * 32).hexdigest()
+            for state, session in (
+                ("inactive", "a"),
+                ("active", "b"),
+                ("activating", "a"),
+                ("active", "a"),
+            ):
+                fake.output.return_value = (
+                    f"ActiveState={state}\nInvocationID={session * 32}"
+                )
+                guard(expected)
+                self.assertEqual(lock.method_calls[-1][0], "leave")
+            run.assert_called_once_with(
+                ["systemctl", "stop", "dod-kiosk.service"], check=True, timeout=16
             )
 
     def test_counts_cover_access_and_refresh_cleanup(self):
