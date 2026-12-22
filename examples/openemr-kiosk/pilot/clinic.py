@@ -9,7 +9,6 @@ import json
 import os
 import re
 import secrets
-import selectors
 import shutil
 import signal
 import socket
@@ -18,7 +17,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from email.parser import BytesParser
 from http.cookies import SimpleCookie
@@ -760,6 +761,7 @@ class SignIns:
         self.authority = apps[0].cfg.authority("clinic")
         self.origin = apps[0].cfg.origin("clinic")
         self.clients = {}
+        self.locks = {}
         seen = set()
         for app in apps:
             cfg = app.cfg
@@ -779,6 +781,10 @@ class SignIns:
                 require(value and (key, value) not in seen)
                 seen.add((key, value))
             self.clients[cfg.provider_client] = app
+            self.locks[cfg.provider_client] = threading.Lock()
+
+    def lock(self, app):
+        return self.locks[app.cfg.provider_client]
 
     def client(self, fields):
         app = self.clients.get(fields["client_id"])
@@ -793,8 +799,8 @@ class SignIns:
         (app,) = (
             app
             for app in self.clients.values()
-            if app.session
-            and secrets.compare_digest(app.session.get("cookie", ""), cookie)
+            if (session := app.session)
+            and secrets.compare_digest(session.get("cookie", ""), cookie)
         )
         return app
 
@@ -906,8 +912,9 @@ class Handler(BaseHTTPRequestHandler):
         if role == "check":
             app = self.server.desktop
             require(self.command == "GET" and self.path == "/_pilot/clinic")
-            require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
-            app.registration()
+            with site.lock(app):
+                require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
+                app.registration()
             return self.reply(200, app.cfg.fingerprint().encode())
         path, _, raw = self.path.partition("?")
         body = None
@@ -938,7 +945,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == "OPTIONS":
                 require(self.one("Access-Control-Request-Method") == "GET")
                 return self.reply(204, api=True)
-            status, result = app.read(path, query, self.one("Authorization"))
+            with site.lock(app):
+                status, result = app.read(path, query, self.one("Authorization"))
             self.reply(status, result, api=True)
             if path == SEARCH and status == 200:
                 self.server.search_timing.completed()
@@ -946,7 +954,9 @@ class Handler(BaseHTTPRequestHandler):
         if role == "token":
             require(post and path == TOKEN and "Origin" not in self.headers)
             app = site.client(params(body.decode("ascii"), 6))
-            return self.reply(200, app.redeem(body, self.one("X-DOD-Lease")))
+            with site.lock(app):
+                result = app.redeem(body, self.one("X-DOD-Lease"))
+            return self.reply(200, result)
         require(
             role == "browser"
             and self.command in ("GET", "POST")
@@ -962,14 +972,19 @@ class Handler(BaseHTTPRequestHandler):
             args = params(raw, 8)
             app = site.client(args)
             validate_start(app.cfg, app.scope, args)
-            app.verify(raw)
-            return self.reply(
-                303, location=app.authorize(args), cookie=app.session["cookie"]
-            )
-        app = site.browser(self.one("Cookie"))
+            with site.lock(app):
+                app.verify(raw)
+                location = app.authorize(args)
+                cookie = app.session["cookie"]
+            return self.reply(303, location=location, cookie=cookie)
+        header = self.one("Cookie")
+        app = site.browser(header)
         self.callback = app.cfg.callback()
-        app.verify()
-        status, location, data = app.advance(path, raw, body)
+        with site.lock(app):
+            # A private worker may have expired this session during selection.
+            require(site.browser(header) is app)
+            app.verify()
+            status, location, data = app.advance(path, raw, body)
         return self.reply(
             status,
             data,
@@ -1005,7 +1020,7 @@ class Server(socketserver.UnixStreamServer):
 
 @contextmanager
 def listeners(shared, assignments):
-    """Serve one serial state machine across the shared and VM-only sockets.
+    """Serialize one desktop's state while independent desktops can search.
 
     Assignments are (app, private socket path, private timing directory).
     Only a single commissioned VM can reuse the shared socket for its API.
@@ -1019,28 +1034,53 @@ def listeners(shared, assignments):
     require((shared in sockets) == (len(assignments) == 1))
 
     with ExitStack() as stack:
-        selector = stack.enter_context(selectors.DefaultSelector())
 
         def register(path, **kwargs):
             path = Path(path)
             server = Server(path, site, **kwargs)
             stack.callback(path.unlink, missing_ok=True)
             stack.enter_context(server)
-            server.timeout = 0
-            selector.register(server, selectors.EVENT_READ)
+            return server
 
-        if len(assignments) > 1:
-            register(shared)
-        for app, path, folder in assignments:
+        desktops = [
             register(path, desktop=app, timing=SearchTiming(folder))
+            for app, path, folder in assignments
+        ]
+        if len(desktops) == 1:
+            # Retain a single combined listener on the commissioned pilot.
+            server = desktops[0]
+
+            def combined(timeout=1):
+                server.timeout = timeout
+                server.handle_request()
+                server.desktop.sweep()
+
+            yield combined
+            return
+
+        signin = register(shared)
+        stopping = threading.Event()
+
+        def serve_desktop(server):
+            # One worker per configured socket, never one per incoming request.
+            # Even an idle desktop must notice expired or withdrawn access.
+            server.timeout = 0.2
+            while not stopping.is_set():
+                server.handle_request()
+                with site.lock(server.desktop):
+                    server.desktop.sweep()
+
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=len(desktops)))
+        stack.callback(stopping.set)
+        workers = [pool.submit(serve_desktop, server) for server in desktops]
 
         def poll(timeout=1):
-            # Sweep on idle ticks too, including after the last viewer closes.
-            for event in selector.select(timeout) or [None]:
-                if event is not None:
-                    event[0].fileobj.handle_request()
-                for app, _, _ in assignments:
-                    app.sweep()
+            for worker in workers:
+                if worker.done():
+                    worker.result()
+                    raise RuntimeError("Clinic worker stopped unexpectedly")
+            signin.timeout = timeout
+            signin.handle_request()
 
         yield poll
 

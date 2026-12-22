@@ -1,5 +1,25 @@
 # OpenEMR workspace test record
 
+## December 21 parallel clinic searches
+
+The [paired replay](sso/module-tests/README.md#measure-concurrent-sign-in-and-searches) used the retained kit, one temporary empty OpenEMR database, PHP CGI, the workspace SSO module and two synthetic staff accounts. Each search used the fixed empty query. Both grants were active and the audit rows had to identify the correct OpenEMR user for **every** successful measured request.
+
+| Measured interval | Rounds | Median ms | Range ms |
+| --- | ---: | ---: | ---: |
+| Both receipts, local sockets, original serial listener | 6 | 532.1 | 522.1–560.9 |
+| Both receipts, local sockets, independent workers | 6 | 289.1 | 286.7–302.5 |
+| Same local test repeated | 6 | 293.3 | 288.9–334.4 |
+| Both receipts via the Proxmox test driver | 4 | 2081.8 | 2011.4–2211.7 |
+| Same Proxmox test repeated | 4 | 2099.1 | 1990.0–2327.1 |
+
+Local paired completion took about 45% less time across the two trials after giving each private desktop socket its own worker. The shared sign-in listener still handles one request at a time. The two retained guests measured **16 individual HTTPS searches** across eight paired rounds with a median of 373.8 ms and a range of 344.9–395.6 ms. The driver includes starting the remote probes and collecting results. The guest measurements start immediately before the HTTPS request. We did not collect a serial HTTPS baseline.
+
+The local repeat recorded 1405 ms to reach consent, 604 ms to submit, 2 ms to bind the callback and 693 ms to exchange both grants. The repeat through the private edge recorded 1505, 646, 2 and 714 ms respectively. Each value includes both clinicians in that stage. The harness runs the sign-in requests on the Mac and the HTTPS searches in the two VMs. Google, Directory and desktop leases still use fixtures. This small test does not measure the Flutter UI, human prompts, real login time or production capacity.
+
+While the first clinician's successful CGI result was held, the test withdrew that approval, verified immediate broker denial and completed the other clinician's search. Releasing the held result produced a 403 without a Bundle or a success receipt. Reapproval left the previous bearer unusable. The test also checked idle cleanup, suspension, stale broker access after offboarding, local account disablement and removal of both token types. The suite passed 305 tests, including a stalled search, continued checks on the other desktop, callback cookie replacement, worker failure and per-guest timing validation.
+
+Both VM runs closed the temporary proxy, relays, sockets and clinic. The retained test VMs were shut down gracefully. The manager still listed all 17 entries, all stopped, and no leftover test networks. The commissioned pilot stayed on the installed single-desktop release and passed all 19 service checks and five signed-out routes after the tests.
+
 ## December 21 retained disks on external storage
 
 After the operator moved both Lima disk files, verified the links, restored both login agents and confirmed the virtualization process had the external manager disk open. The existing Proxmox inventory showed 17 entries, all stopped. The separate kiosk test instance remained off. The clinic and agent files stayed on the internal drive. The Mac reported 41 GiB free internally and 758 GiB on the external drive. The Proxmox image store had about 13.9 GiB available inside its sparse disk.

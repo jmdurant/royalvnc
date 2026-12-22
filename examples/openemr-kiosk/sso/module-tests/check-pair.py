@@ -38,10 +38,39 @@ def refused(call):
     raise AssertionError("Cross-assignment operation accepted")
 
 
-def together(a, b, action):
+def together(a, b, action, *, pool=None):
+    """Time the slower of two synchronized actions without logging identities."""
+    gate = threading.Barrier(3, timeout=10)
+
+    def execute(employee):
+        gate.wait()
+        value = action(employee)
+        return value, time.monotonic_ns()
+
+    with nullcontext(pool) if pool else ThreadPoolExecutor(2) as executor:
+        left, right = (executor.submit(execute, user) for user in (a, b))
+        start = time.monotonic_ns()
+        gate.wait()
+        first, finish_a = left.result()
+        second, finish_b = right.result()
+    duration = round((max(finish_a, finish_b) - start) / 1e6, 1)
+    return first, second, duration
+
+
+def measure_searches(a, b):
+    """Time the slower of two synchronized searches, including both receipts."""
+    rounds = int(os.environ.get("DOD_PAIR_ROUNDS", "1"))
+    if not 1 <= rounds <= 8:
+        raise ValueError("Choose one to eight search rounds")
+    samples = []
     with ThreadPoolExecutor(2) as pool:
-        left, right = (pool.submit(action, user) for user in (a, b))
-        return left.result(), right.result()
+        for _ in range(rounds):
+            first, second, duration = together(a, b, Employee.search, pool=pool)
+            assert first != second
+            samples.append(duration)
+    for employee in (a, b):
+        assert employee.timing()["total"] == rounds
+    return samples
 
 
 ENTRY = "workspace.example.invalid"
@@ -647,7 +676,7 @@ def exercise(a, b, broker):
         "PASS shared workspace broker, bookmark routing, crossed identities, hosts, VM peers and assets denied",
         flush=True,
     )
-    together(a, b, Employee.begin)
+    _, _, begin_ms = together(a, b, Employee.begin)
     assert a.clinic_cookie != b.clinic_cookie
     assert (
         request(
@@ -658,7 +687,7 @@ def exercise(a, b, broker):
     old_cookie = a.clinic_cookie
     assert a.b.cookies["authserverOpenEMR"] != b.b.cookies["authserverOpenEMR"]
     assert a.b.args["state"] != b.b.args["state"] and a.cookie != b.cookie
-    together(a, b, Employee.consent)
+    _, _, consent_ms = together(a, b, Employee.consent)
     assert request(clinic.CONSENT, headers={"Cookie": old_cookie})[0] == 403
     assert a.clinic_cookie == b.clinic_cookie == clinic.COOKIE + "="
     print(
@@ -680,7 +709,7 @@ def exercise(a, b, broker):
                 )[0]
                 == "403 Forbidden"
             )
-    together(a, b, Employee.complete)
+    _, _, complete_ms = together(a, b, Employee.complete)
     for e, other in ((a, b), (b, a)):
         for header, wrong in (
             ("HTTP_X_DOD_SESSION", other.session),
@@ -709,7 +738,7 @@ def exercise(a, b, broker):
             )
             assert status == 403
     with patch("http.client.HTTPSConnection", LocalHTTP):
-        together(a, b, Employee.redeem)
+        _, _, redeem_ms = together(a, b, Employee.redeem)
     assert a.auth != b.auth and not broker.pending
     for e, other in ((a, b), (b, a)):
         assert e.api(other.auth)[0] == e.api(address=SHARED)[0] == 403
@@ -719,8 +748,18 @@ def exercise(a, b, broker):
         "PASS shared broker exchange, crossed API tokens denied and no API on shared listener",
         flush=True,
     )
-    first, second = together(a, b, Employee.search)
-    assert first != second
+    print(
+        "PASS paired sign-in stages, ms",
+        {
+            "begin": begin_ms,
+            "consent": consent_ms,
+            "callback": complete_ms,
+            "redeem": redeem_ms,
+        },
+        flush=True,
+    )
+    publish(a, b)
+    samples = measure_searches(a, b)
     print(
         "PASS separate completed search receipts after both successful HTTP responses",
         flush=True,
@@ -728,13 +767,21 @@ def exercise(a, b, broker):
     for e, other in ((a, b), (b, a)):
         refused(lambda e=e, other=other: e.adapter.read(clinic.SEARCH, {}, other.auth))
         assert e.tokens() == (1, 1)
-        assert lab.db(
+        users = lab.db(
             f"SELECT user_id FROM api_log WHERE client_id='{e.client}' AND method='GET' AND request_url LIKE '%/fhir/Patient?%'"
-        ) == str(e.record["staff_id"])
+        ).splitlines()
+        assert users == [str(e.record["staff_id"])] * len(samples)
+    print("PASS paired searches through both receipts, ms", samples, flush=True)
+    if LocalHTTP.guests:
+        for number, e in enumerate((a, b), 1):
+            timings = LocalHTTP.guests.search_ms[e.address]
+            assert len(timings) == len(samples)
+            print(f"PASS guest {number} HTTPS search, ms", timings, flush=True)
     print(
         "PASS simultaneous grants, one exchange per client, isolated search results and two audit identities",
         flush=True,
     )
+    publish(a, b)
     # Preserve the background-cleanup case. No requests after the guest exits.
     a.active = False
     wait_for_cleanup(a)
@@ -748,20 +795,35 @@ def exercise(a, b, broker):
         flush=True,
     )
 
-    # Remove only A from the local Directory snapshot after stock OpenEMR
-    # produces its answer, before the clinic handler writes to the desktop.
+    # Hold A's successful result inside the handler. Remove its approval and
+    # require B to finish a new search before A is even allowed to return.
     cgi = a.adapter.cgi
+    held = threading.Event()
+    release = threading.Event()
 
     def withdraw_on_return(path, **kwargs):
         response = cgi(path, **kwargs)
         if path == clinic.SEARCH:
             assert response[0] == 200 and json.loads(response[2])["total"] == 0
-            publish(b)
+            held.set()
+            assert release.wait(8)
         return response
 
     before = a.timing()
-    with patch.object(a.adapter, "cgi", withdraw_on_return):
-        status, _, body = a.api()
+    with (
+        patch.object(a.adapter, "cgi", withdraw_on_return),
+        ThreadPoolExecutor(1) as pool,
+    ):
+        pending = pool.submit(a.api)
+        try:
+            assert held.wait(10)
+            publish(b)
+            assert a.guest_access() == "403 Forbidden"
+            b.search()
+            assert not pending.done()
+        finally:
+            release.set()
+        status, _, body = pending.result()
     assert status == 403, status
     assert body is None or b"Bundle" not in body
     assert a.timing() == before
@@ -772,7 +834,7 @@ def exercise(a, b, broker):
     assert a.api()[0] == 403
     a.resume()
     print(
-        "PASS Directory withdrawal during real CGI search discarded response, reapproval left previous token denied",
+        "PASS second search completed during first withdrawal, first response discarded and previous token denied after reapproval",
         flush=True,
     )
     a.suspend()

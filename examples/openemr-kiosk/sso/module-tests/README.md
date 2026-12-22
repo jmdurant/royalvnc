@@ -15,17 +15,31 @@ The pair test creates its own socket-only database. Two synthetic clinicians rec
 
 Both browsers and the broker use **one shared sign-in socket**. The clinic selects a registered client and exact callback, consumes a one-use manager receipt, then uses the browser cookie for the remaining consent steps. The broker sends its actual HTTP token exchange through the same listener. Duplicate clinic cookies, completed cookies and mixed client/callback pairs must fail.
 
-Each desktop has its own private API socket. The listener determines the desktop before checking its bearer. Both searches must fail on the shared socket and with the other employee's bearer. Concurrent requests on the correct sockets must return an empty Bundle with distinct timing receipts and audit identities. One event loop serializes clinic processing and checks revocation even during idle periods. Measure throughput and employee startup separately.
+Each desktop has its own private API socket. The listener determines the desktop before checking its bearer. Both searches must fail on the shared socket and with the other employee's bearer. Concurrent requests on the correct sockets must return an empty Bundle with distinct timing receipts and audit identities. Each configured API socket has one worker that handles requests and checks for revocation while idle. A per-desktop lock protects grant changes, API work and cleanup from overlapping on the same account. Browser requests and token exchanges still use the shared listener. The commissioned single desktop uses one combined listener.
 
 The protected WSGI broker must resolve the shared bookmark, verify the callback form and refuse guest requests with another VM's source address or asset. The manager repeats the assignment check against two files. Expect two overlapping grants and two distinct API audit identities. Three cases exercise the first employee's access.
 
 1. End a guest lease and wait for cleanup without sending another request. A new session must require new consent. The previous bearer must fail.
-2. Withdraw the Directory approval as the PHP search returns. The broker must deny the guest and the clinic must discard the result. Republish approval and verify that the original token still fails.
+2. Pause the first search after PHP returns its result. Withdraw the first Directory approval and check that the broker denies access. The second employee must complete a new search **while the first is still paused**. Release the first response and require a denial, no new success receipt and both tokens revoked. Republish approval and verify that the original token still fails.
 3. Write a local suspension while the Directory snapshot and guest lease remain valid. Retry immediately with the issued token. Check for denial before accepting any search data and again after renewing the Directory snapshot.
 
 Each time the second clinician must still be able to search. Disabling that OpenEMR account must clear both token types even while its lease is valid. Reactivation must leave the old bearer unusable. The lab then disables the module and discards the database. The release and harness stay in place.
 
 The test uses stock PHP CGI and OpenEMR, the workspace module, two instances of the pilot clinic adapter, and one broker handoff object. Google HTTP responses and guest state are fixtures. The basic pair runs locally over Unix sockets.
+
+### Measure concurrent sign-in and searches
+
+Use Python 3.13 for the replay. For example, run six rounds with two synthetic clinicians on local sockets.
+
+```sh
+DOD_PAIR_ROUNDS=6 sso/module-tests/replay-pilot --pair "$KIT"
+```
+
+Use the same variable with `--pair-edge` or export it before the [paired VM exercise](#search-from-two-isolated-proxmox-guests). The default is one round. Choose one through eight. Keep the reader's approval lifetime unchanged. If the fixture expires during a slow run, keep the failure and retry with fewer rounds.
+
+- The harness releases both employees together for each stage. Timings cover the slower completion in milliseconds. **Begin** includes the simulated Google return through the OpenEMR consent page. **Consent** submits the form. **Callback** completes the broker handoff and binds the lease. **Redeem** exchanges each code exactly once. Exclude human interaction, boot time, Flutter rendering and the separate rejection checks between stages.
+- **Paired searches** end when both employees have received valid empty responses and the harness has seen both completion receipts. Each clinician must have the expected number of matching audit rows. The VM interval also includes SSH, guest-agent execution and result collection.
+- **Guest HTTPS search** measures each guest's connection, verified TLS request and response validation on its own monotonic clock. Compare runs on the same path. Record the sample count, median and range. Never save credentials or raw request or response bodies.
 
 ### Test the private proxy with two clinicians
 

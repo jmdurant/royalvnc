@@ -16,7 +16,7 @@ PREFIX = os.environ.get("DOD_PAIR_PREFIX", "192.0.2.0/30")
 # Only the empty clinic's transient test bearers travel on guest-agent stdin.
 # Check the guest's own machine identity and routing before any TLS request.
 GUEST = r"""
-import http.client,json,os,socket,ssl,subprocess,sys
+import http.client,json,os,socket,ssl,subprocess,sys,time
 from pathlib import Path
 data=json.load(sys.stdin)
 assert os.getuid()!=0 and socket.gethostname()=="dod-clinic-"+data["id"]
@@ -61,7 +61,9 @@ if data["auth"] is None:
     assert request("GET",search)==403
     print("ready")
 else:
-    print(request("GET",search,data["auth"]))
+    start=time.monotonic_ns()
+    status=request("GET",search,data["auth"])
+    print(status,time.monotonic_ns()-start)
 """
 
 # The manager has no address on either guest bridge. Each namespace owns only
@@ -136,7 +138,7 @@ if reply.get("exitcode")!=0 or reply.get("out-truncated"):
     lines=re.findall(r'File "<string>", line ([0-9]+)',reply.get("err-data",""))
     sys.exit("Guest probe failed at "+str(lines[-1:]))
 value=reply["out-data"].strip()
-assert value in ("ready","200","403")
+assert value=="ready" or re.fullmatch(r"(?:200|403) [1-9][0-9]{0,11}",value)
 print(value)
 """
 
@@ -175,6 +177,7 @@ class Guests:
     def __init__(self, employees, cert):
         self.cert = cert
         self.desks = {e.address: e.desk for e in employees}
+        self.search_ms = {address: [] for address in self.desks}
 
     def query(self, address, auth=None):
         desk = self.desks[address]
@@ -199,8 +202,12 @@ class Guests:
         if auth is None:
             assert result == b"ready\n"
         else:
-            assert result in (b"200\n", b"403\n")
-            return int(result)
+            match = re.fullmatch(rb"(200|403) ([1-9][0-9]{0,11})\n", result)
+            assert match
+            status, elapsed_ns = map(int, match.groups())
+            if status == 200:
+                self.search_ms[address].append(round(elapsed_ns / 1e6, 1))
+            return status
 
 
 @contextmanager

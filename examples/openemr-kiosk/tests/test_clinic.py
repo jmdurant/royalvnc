@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -204,6 +205,23 @@ class ClinicTest(unittest.TestCase):
                     cookie if session != self.app.session else clinic.COOKIE + "=first"
                 )
 
+    def test_callback_rechecks_its_cookie_after_waiting_on_the_desktop(self):
+        self.app.session = {"cookie": "first"}
+        site = self.server.signins
+        original = site.lock
+
+        def expire_during_selection(app):
+            self.assertIs(app, self.app)
+            app.session = {"cookie": "replacement"}
+            return original(app)
+
+        with patch.object(site, "lock", side_effect=expire_during_selection):
+            self.assertEqual(
+                self.request(clinic.CONSENT, Cookie=clinic.COOKIE + "=first"), 403
+            )
+        self.app.verify.assert_not_called()
+        self.app.advance.assert_not_called()
+
     def test_listener_checks_binding_before_consuming_exchange(self):
         self.app.redeem.return_value = b"{}"
         valid = {
@@ -243,18 +261,98 @@ class ClinicTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError), clinic.listeners(shared, [one, wrong]):
                 self.fail("Overlapping routes or receipts")
+        first_sweep, second_sweep = threading.Event(), threading.Event()
+        self.app.sweep.side_effect = first_sweep.set
+        other.sweep.side_effect = second_sweep.set
         with clinic.listeners(shared, [one, two]) as poll:
             for path in (shared, first, second):
                 self.assertTrue(path.is_socket())
             poll(0)
-            self.app.sweep.assert_called_once_with()
-            other.sweep.assert_called_once_with()
+            self.assertTrue(first_sweep.wait(2))
+            self.assertTrue(second_sweep.wait(2))
         for path in (shared, first, second):
             self.assertFalse(path.exists())
         with clinic.listeners(first, [one]) as poll:
             poll(0)
             self.assertTrue(first.is_socket())
         self.assertFalse(first.exists())
+
+    def test_slow_search_does_not_block_another_search_or_idle_revocation(self):
+        other = self.colleague()
+        first, second, shared, folder = (
+            self.directory / name for name in ("a", "b", "shared", "other")
+        )
+        folder.mkdir()
+        started, release, swept = (threading.Event() for _ in range(3))
+
+        def slow(*args):
+            started.set()
+            if not release.wait(5):
+                raise ValueError("First request stalled")
+            return 200, b"first"
+
+        def search(path):
+            conn = http.client.HTTPConnection("localhost")
+            try:
+                conn.sock = socket.socket(socket.AF_UNIX)
+                conn.sock.settimeout(3)
+                conn.sock.connect(str(path))
+                conn.request(
+                    "GET",
+                    clinic.SEARCH + "?name=labtest&_count=50",
+                    headers={
+                        "Host": self.cfg.authority("clinic"),
+                        "X-DOD-Authority": self.cfg.authority("clinic"),
+                        "X-DOD-Clinic": "api",
+                        "Origin": clinic.GUEST,
+                        "Authorization": "Bearer fixture",
+                    },
+                )
+                reply = conn.getresponse()
+                return reply.status, reply.read()
+            finally:
+                conn.close()
+
+        self.app.read.side_effect = slow
+        other.read.return_value = (200, b"second")
+        other.sweep.side_effect = swept.set
+        with (
+            clinic.listeners(
+                shared, [(self.app, first, self.directory), (other, second, folder)]
+            ),
+            ThreadPoolExecutor(1) as pool,
+        ):
+            blocked = pool.submit(search, first)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(search(second), (200, b"second"))
+                swept.clear()
+                self.assertTrue(swept.wait(2))
+                self.assertFalse(blocked.done())
+            finally:
+                release.set()
+            self.assertEqual(blocked.result(timeout=2), (200, b"first"))
+        for path in (self.directory, folder):
+            receipt = json.loads((path / "search-timing.json").read_bytes())
+            self.assertEqual(receipt["total"], 1)
+
+    def test_failed_desktop_worker_is_reported_and_sockets_close(self):
+        other = self.colleague()
+        first, second, shared, folder = (
+            self.directory / name for name in ("a", "b", "shared", "other")
+        )
+        folder.mkdir()
+        other.sweep.side_effect = RuntimeError("unexpected sweep failure")
+        with (
+            clinic.listeners(
+                shared, [(self.app, first, self.directory), (other, second, folder)]
+            ) as poll,
+            self.assertRaisesRegex(RuntimeError, "unexpected sweep failure"),
+        ):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                poll(0.05)
+        self.assertFalse(any(path.exists() for path in (first, second, shared)))
 
     def test_mfa_refusal_explains_retry_and_consumes_session(self):
         self.app.advance.side_effect = lambda *args: clinic.Clinic.advance(

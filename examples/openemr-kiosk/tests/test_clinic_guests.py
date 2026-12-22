@@ -6,6 +6,7 @@ import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, patch
 
 import clinic_guests as pair
@@ -118,6 +119,34 @@ class ClinicGuestTests(unittest.TestCase):
             self.assertEqual(
                 close.call_args_list, [call("732", self.net), call("731", self.net)]
             )
+
+    def test_report_only_valid_success_times_on_the_matching_guest(self):
+        module = runpy.run_path(
+            str(Path(__file__).resolve().parents[1] / "sso/module-tests/pair_vms.py")
+        )
+        guests = module["Guests"](
+            [
+                SimpleNamespace(
+                    address=address, desk=SimpleNamespace(vmid=vm, uuid="test")
+                )
+                for address, vm in (("first", 731), ("second", 732))
+            ],
+            "test certificate",
+        )
+        with (
+            patch.dict(guests.query.__globals__, command=lambda _: ["probe"]),
+            patch.object(module["subprocess"], "run") as run,
+        ):
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"403 1000000\n"
+            self.assertEqual(guests.query("first", "fixture"), 403)
+            run.return_value.stdout = b"200 293145000\n"
+            self.assertEqual(guests.query("second", "fixture"), 200)
+            for invalid in (b"200\n", b"200 0\n", b"200 -1\n", b"200 42\nother\n"):
+                run.return_value.stdout = invalid
+                with self.assertRaises(AssertionError):
+                    guests.query("second", "fixture")
+        self.assertEqual(guests.search_ms, {"first": [], "second": [293.1]})
 
     def test_selection_and_remote_programs(self):
         module = runpy.run_path(
