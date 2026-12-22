@@ -1,5 +1,17 @@
 # OpenEMR workspace test record
 
+## December 21 desktop assignment and clinic routing
+
+The first [paired replay](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) failed before authorization. Its partial deployment fixture lacked the manager's new desktop lookup. Inspection also found that using an individual profile for the manager SSH call would send the wrong site fingerprint and look for the wrong pinned key on a second desktop. The paired clinic now uses the deployment reader's profile selection, validates the client and callback, and sends the desktop fingerprint separately. Unit tests check both SSH arguments and rejection of missing and crossed desktop identities. The single-desktop request format is unchanged.
+
+With `DOD_PAIR_ROUNDS=2`, the private controller test passed in 334.5 and 328.6 ms for two searches through both response receipts. The [Proxmox exercise](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) reversed the clinic list relative to the VM inventory. Each guest independently matched the clinic fingerprint over TLS before sending a bearer. The two paired rounds took 2172.1 and 2011.5 ms including guest-agent control. The first guest measured 370.2 and 398.2 ms for HTTPS and the second measured 381.2 and 394.1 ms. These are empty search times on synthetic data. They exclude Flutter startup and employee authentication.
+
+Crossed tokens failed. A completed result held during withdrawal was discarded while the second employee finished a search. Local suspension denied the broker checks in 5.9 ms. The first API retry failed and cleanup was observed after 2.028 s. Removal left the other account working. Access and refresh records were revoked on exit. Both isolated VMs stopped and were retained, with temporary links, namespaces, sockets and controller process removed. The staged manager rehearsal matched one live assignment. All 19 health and five signed-out route checks passed.
+
+Repeated the test with the VM IDs swapped, which assigned each synthetic clinician to the other test machine. Both profile checks passed again. The paired rounds took 2221.1 and 2216.8 ms. Guest HTTPS times ranged from 380.0 to 426.9 ms. Local suspension denied broker access in 4.7 ms and cleanup was observed after 2.004 s. Search, withdrawal and removal again left the other employee working. The local socket replay and 330 unit tests passed.
+
+The deployed pilot still serves one employee. Google responses, Directory changes, the manager clinic call and desktop lease events are supplied in the lab. Live Flutter sessions, enrolled NetBird paths and a second live Google account remain separate acceptance checks.
+
 ## December 21 NetBird route rehearsal
 
 Ran the [read-only route rehearsal](pilot/EMPLOYEES.md#check-netbird-routes-before-a-cutover) against the retained pilot. The candidate service and target checks used the controller's existing NetBird database in a read-only, networkless reader container. The active guest's NetBird address matched the manager assignment. The generated employee routes and proxy pin matched the deployed files byte for byte. The five signed-out checks passed. The controller, DNS, live proxy and edge configuration were unchanged. The manager gained a read-only peer comparison command.

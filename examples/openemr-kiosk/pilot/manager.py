@@ -208,7 +208,12 @@ def clinician(cfg, request):
     desk = directory(CONFIG / "assignments", None).get(request["email"])
     if not desk:
         raise ValueError("Clinic unavailable")
-    cfg = cfg.for_desk(desk)
+    site = cfg
+    cfg = site.for_desk(desk)
+    if (site.additional_desktops or "desktop_profile" in request) and request.get(
+        "desktop_profile"
+    ) != cfg.fingerprint():
+        raise ValueError("Clinic desktop profile mismatch")
     key = asset(desk)
     subject = policy.subject(key)
     if (

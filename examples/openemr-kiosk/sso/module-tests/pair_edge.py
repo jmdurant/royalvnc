@@ -82,38 +82,31 @@ CONFIG = """{
 
 
 class Edge:
-    def __init__(self, root, plan, shared, employees):
-        self.plan = plan
-        self.sockets = {r.listener: root / (r.listener + ".sock") for r in plan}
-        self.upstreams = {"signin": shared}
-        self.guests = {}
-        for e, route in zip(employees, plan[2:]):
-            self.upstreams[route.upstream] = e.address
-            self.guests[e.address] = route.listener
+    def __init__(self, links):
+        self.links = links
 
     def connect(self, address, role, timeout):
-        if address in self.guests:
-            name = self.guests[address]
-        elif address == self.upstreams["signin"]:
+        if address in self.links.guests:
+            name = self.links.guests[address]
+        elif address == self.links.shared:
             name = "broker" if role == "token" else "browser"
         else:
             raise ValueError("Unregistered clinic socket")
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(timeout)
-            sock.connect(str(self.sockets[name]))
+            sock.connect(str(self.links.sockets[name]))
             return self.context.wrap_socket(sock, server_hostname="clinic.invalid")
 
 
 @contextmanager
-def isolated_edge(root, shared, employees):
+def isolated_edge(root, links):
     if not (root / "pair-lab").is_file() or (root / "retained-clinic").exists():
         raise ValueError("Use the disposable clinic only")
-    plan = clinic_routes.routes((e.adapter, e.desk) for e in employees)
-    edge = Edge(root, plan, shared, employees)
+    edge = Edge(links)
     ssh, host = workspace.Workspace(deployment.load()).controller_ssh()
     request = {
-        "config": CONFIG + clinic_routes.render("clinic.invalid", plan),
-        "sockets": [s.name for s in edge.sockets.values()],
+        "config": CONFIG + clinic_routes.render("clinic.invalid", links.plan),
+        "sockets": [s.name for s in links.sockets.values()],
     }
     with subprocess.Popen(
         [*ssh, "-T", host, "python3 -Bu -c " + shlex.quote(REMOTE)],
@@ -135,23 +128,19 @@ def isolated_edge(root, shared, employees):
             edge.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             edge.cert = cert
             edge.context.load_verify_locations(cadata=cert)
-            forwards = []
-            for path in edge.sockets.values():
-                forwards.extend(["-L", f"{path}:{remote}/ingress/{path.name}"])
-            for name, path in edge.upstreams.items():
-                forwards.extend(["-R", f"{remote}/links/{name}.sock:{path}"])
+            forwards = links.controller_forwards(remote)
             with subprocess.Popen(
                 [*ssh, "-N", *forwards, host], stdin=subprocess.DEVNULL
             ) as link:
                 try:
                     until = time.monotonic() + 12
-                    while not all(p.is_socket() for p in edge.sockets.values()):
+                    while not all(p.is_socket() for p in links.sockets.values()):
                         if link.poll() is not None or time.monotonic() > until:
                             raise RuntimeError("Missing private clinic forwards")
                         time.sleep(0.05)
                     # Every listener must terminate TLS for this exact host.
-                    for route in plan:
-                        addr = edge.upstreams[route.upstream]
+                    for route in links.plan:
+                        addr = links.upstreams[route.upstream]
                         with edge.connect(addr, route.role, 6) as sock:
                             assert sock.version() in ("TLSv1.2", "TLSv1.3")
                     print(

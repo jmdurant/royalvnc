@@ -4,8 +4,11 @@ Each listener has a single role and a fixed upstream socket. Only the host's
 private forwarding service can open these listeners. No TCP guest fallback.
 """
 
+import os
 import re
+import stat
 from dataclasses import dataclass
+from pathlib import Path
 
 from maintenance.identity import asset
 
@@ -17,6 +20,10 @@ class Route:
     listener: str
     upstream: str
     role: str
+
+
+def _listener(desk):
+    return "vm-" + asset(desk)[:32]
 
 
 def routes(assignments):
@@ -40,7 +47,7 @@ def routes(assignments):
             or site.clients[cfg.provider_client] is not app
         ):
             raise ValueError("Desk and clinic binding differ")
-        name = "vm-" + asset(desk)[:32]
+        name = _listener(desk)
         for key, value in (
             ("socket", name),
             ("machine", (desk.node, desk.vmid)),
@@ -52,6 +59,77 @@ def routes(assignments):
             seen.add((key, value))
         plan.append(Route(name, name, "api"))
     return tuple(plan)
+
+
+def _socket(path, limit):
+    # OpenSSH parses colons as separators and expands percent tokens.
+    path = Path(path)
+    if (
+        not re.fullmatch(r"/[-a-zA-Z0-9_./ ]+", str(path))
+        or ".." in path.parts
+        or len(os.fsencode(path)) > limit
+    ):
+        raise ValueError("Invalid private socket path")
+    return path
+
+
+class ClinicLinks:
+    """One plan for the clinic, controller and manager. Never match by position."""
+
+    def __init__(self, site, root, assignments):
+        # Each row carries its own verified application, desk and timing folder.
+        root = Path(root)
+        clinic.owned(root, stat.S_ISDIR)
+        if root.resolve() != root:
+            raise ValueError("Use a physical private socket directory")
+        rows = tuple(assignments)
+        members = site.require_assignments({d.email: d for _, d, _ in rows})
+        self.plan = routes((app, d) for app, d, _ in rows)
+        self.sockets = {
+            r.listener: _socket(root / (r.listener + ".sock"), 103) for r in self.plan
+        }
+        self.shared = _socket(root / "signin.sock", 103)
+        self.upstreams = {"signin": self.shared}
+        self.guests = {}
+        self.machines = {}
+        self.listeners = []
+        for app, desk, folder in rows:
+            if app.site != site or app.cfg != members[desk.email]:
+                raise ValueError("Clinic and assigned desktop profiles differ")
+            name = _listener(desk)
+            api = _socket(root / f"api-{desk.vmid}.sock", 103)
+            self.upstreams[name] = api
+            self.guests[api] = name
+            self.machines[desk.vmid] = self.sockets[name]
+            self.listeners.append((app, api, folder))
+
+    def api(self, desk):
+        return self.upstreams[_listener(desk)]
+
+    def controller_forwards(self, remote):
+        remote = Path(remote)
+        flags = []
+        for path in self.sockets.values():
+            target = _socket(remote / "ingress" / path.name, 107)
+            flags.extend(["-L", f"{path}:{target}"])
+        for name, path in self.upstreams.items():
+            upstream = _socket(remote / "links" / (name + ".sock"), 107)
+            flags.extend(["-R", f"{upstream}:{path}"])
+        return flags
+
+    def manager_forwards(self, remote, vmids):
+        vmids = tuple(vmids)
+        if (
+            len(vmids) != len(self.machines)
+            or any(type(vmid) is not int for vmid in vmids)
+            or set(vmids) != self.machines.keys()
+        ):
+            raise ValueError("Expected the complete commissioned VM inventory")
+        flags = []
+        for vmid, path in self.machines.items():
+            target = _socket(Path(remote) / f"{vmid}.sock", 107)
+            flags.extend(["-R", f"{target}:{path}"])
+        return flags
 
 
 def render(authority, plan):

@@ -749,13 +749,13 @@ def check_google_only():
 class ClinicBrowser(Browser):
     """Exercise the retained adapter with the disposable lab's CGI transport."""
 
-    def __init__(self, mode, *, employee=None, clients=None):
+    def __init__(self, mode, *, employee=None, clients=None, cfg=None, site=None):
         record = employee or fixture
         identity = clients[record["client"]] if clients else binding
         super().__init__(mode, identity=identity, clients=clients)
         self.args.update(client_id=record["client"], redirect_uri=record["callback"])
         origin = "https://clinic.invalid" + prefix
-        cfg = SimpleNamespace(
+        cfg = cfg or SimpleNamespace(
             provider_client=record["client"],
             callback=lambda: record["callback"],
             origin=lambda role: origin,
@@ -768,6 +768,7 @@ class ClinicBrowser(Browser):
                 identity["staff_id"],
                 record,
                 identity["google_id"],
+                site=site,
             )
         self.adapter.cgi = self.cgi
         # Directory/SSH are outside the disposable lab. CGI still checks the

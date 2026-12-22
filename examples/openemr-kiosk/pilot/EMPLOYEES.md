@@ -52,6 +52,10 @@ The limit is eight profiles including the primary, matching the scheduled start 
 
 ### Check NetBird routes before a cutover
 
+For multiple desktops the clinic uses the complete site profile for the manager SSH connection. It also sends the individual desktop fingerprint in the request. The manager resolves the employee independently and rejects a missing or different desktop fingerprint, including during preflight. Use matching versions of `deployment.py`, `clinic.py`, `workspace.py` and `manager.py` when staging this feature. A single desktop retains the existing request format.
+
+First [run the paired clinic checks](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated exercise creates one private API path per assignment and checks the destination from each VM. The installed single-desktop supervisor refuses a multiple-desktop profile on its shared relay. Keep the live deployment unchanged until the dedicated relays, broker, guest leases and NetBird routes have all been commissioned.
+
 The shared bookmark uses the broker. For each desktop the controller must send `/workspace` to that broker, `/open` to the assigned guest launcher and `/` to the same guest's viewer. Each desktop needs a separate NetBird group and peer. Compare each generated group, peer and DNS name with the approved inventory. Verify the VM-scoped wake grant and exact OpenEMR callback independently.
 
 Use the [controller assignment procedure](SETUP.md#install-the-private-netbird-reverse-proxy) for the primary, provider and blocked test user. For a multi-desktop controller, also create `private/desktop-users.json` in its private pilot directory as an owner-only regular file, mode 0600. It maps **additional** desktop labels to exact primary Google addresses. Do not include the primary desktop, credentials or secrets. The full check requires one active employee per assigned group, a distinct recovery owner, the expected blocked identity and no extra users. Verify those addresses match the manager roster. The separate NetBird and manager checks do not independently prove that the same person owns both records.

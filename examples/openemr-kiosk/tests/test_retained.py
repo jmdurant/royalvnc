@@ -52,7 +52,7 @@ class LoginAgentTests(unittest.TestCase):
             workspace.agent_python()
 
     def test_installed_agents_and_manual_launcher_use_same_python(self):
-        cfg = Mock(desktop="assigned", manager="host")
+        cfg = Mock(desktop="assigned", manager="host", additional_desktops=())
         cfg.plan.return_value = {"bookmark": "https://example.invalid/"}
         desk = self.base / cfg.desktop
         desk.mkdir(mode=0o700)
@@ -314,9 +314,11 @@ class OperatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.app.ensure()
         disk.write_bytes(b"retained")
-        with patch.object(workspace.os, "access", return_value=False):
-            with self.assertRaises(ValueError):
-                self.app.ensure()
+        with (
+            patch.object(workspace.os, "access", return_value=False),
+            self.assertRaises(ValueError),
+        ):
+            self.app.ensure()
         run.assert_not_called()
         self.app.ensure()
         run.assert_called_once()

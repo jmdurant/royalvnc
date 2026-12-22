@@ -43,6 +43,10 @@ Use the same variable with `--pair-edge` or export it before the [paired VM exer
 
 ### Test the private proxy with two clinicians
 
+All three paired modes load a two-desktop deployment and use the [same connection plan](../../pilot/clinic_routes.py). The manager checks the site fingerprint and looks up the employee's desktop independently. Each clinic sends the desktop fingerprint with the request. The lab replaces the manager SSH call with a local call, supplies the manager hostname and simulates lease events. The controller and VM forwards in the network tests use real SSH.
+
+The lab passes the clinic links in reverse order. Keep that reversal when adding clients. A VM must reach its own API socket even when the order differs between the clinic, controller and manager. In the VM test, expect the assigned clinic profiles check before any bearer goes to a guest. Each guest requests `/_pilot/clinic` over verified HTTPS and compares the reply with its expected desktop fingerprint. Stop on any mismatch.
+
 On the pilot Mac with the same environment, run the command below. The controller must be reachable with the saved Tailscale SSH host key and the private HTTPS edge running. This uses the exact image ID of that process in an isolated temporary container. It never reloads the deployed edge. No live Google account or VM is required.
 
 ```sh
@@ -81,6 +85,8 @@ Only for a new pair, run `clinic_guests create "$TEMPLATE"` once. Record the two
     DOD_PAIR_VMS="$A,$B" sso/module-tests/replay-pilot --pair-vms "$KIT"
 )
 ```
+
+After shutdown, repeat the block with `DOD_PAIR_VMS="$B,$A"` on the replay line. Both machines must again verify their assigned clinic profiles, complete searches under the correct audit users and reject each other's tokens. Swap only these disposable guests. Never exchange enrolled employee assignments for this drill.
 
 Startup waits for the guest agent and cloud-init. The [guest probes](pair_vms.py) check each machine's UUID, network and enrollment state. Each guest has its own private bridge and Linux network namespace with no default route. Both can use the same address because neither link is shared. A temporary relay in each namespace goes to just that assignment's HTTPS API listener. It cannot select an upstream by changing request headers. The probe runs unprivileged, checks the disposable certificate and receives only the synthetic test bearer on guest-agent standard input. It checks the empty response inside the guest. Expect distinct audit users, crossed-token rejection and successful searches by the second clinician after the first loses access.
 

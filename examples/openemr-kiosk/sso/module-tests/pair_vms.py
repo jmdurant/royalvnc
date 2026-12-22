@@ -43,6 +43,9 @@ def request(method,path,auth=None):
             if resp.status==403:
                 assert b"Bundle" not in body and b"access_token" not in body
                 return 403
+            if path=="/_pilot/clinic":
+                assert resp.status==200 and body==data["profile"].encode("ascii")
+                return 200
             assert resp.getheader("Access-Control-Allow-Origin")==headers["Origin"]
             if resp.status==204:
                 assert method=="OPTIONS" and not body
@@ -55,6 +58,7 @@ def request(method,path,auth=None):
         conn.close()
 search="/apis/default/fhir/Patient?name=labtest&_count=50"
 if data["auth"] is None:
+    assert request("GET","/_pilot/clinic")==200
     assert request("GET","/oauth2/default/scope-authorize-confirm")==403
     assert request("POST","/oauth2/default/token")==403
     assert request("OPTIONS",search)==204
@@ -177,6 +181,7 @@ class Guests:
     def __init__(self, employees, cert):
         self.cert = cert
         self.desks = {e.address: e.desk for e in employees}
+        self.profiles = {e.address: e.adapter.cfg.fingerprint() for e in employees}
         self.search_ms = {address: [] for address in self.desks}
 
     def query(self, address, auth=None):
@@ -186,6 +191,7 @@ class Guests:
             "auth": auth,
             "id": str(desk.vmid),
             "uuid": desk.uuid,
+            "profile": self.profiles[address],
             "prefix": PREFIX,
             "program": GUEST,
         }
@@ -224,12 +230,8 @@ def connected(edge, employees):
     folder, uid, gid = info.splitlines()
     assert re.fullmatch("/tmp/dod-clinic-[A-Za-z0-9]{8}", folder)
     vms = selected()
-    forwards = []
-    for e, vm in zip(employees, vms, strict=True):
-        assert str(e.desk.vmid) == vm
-        path = edge.sockets[edge.guests[e.address]]
-        forwards.extend(["-R", f"{folder}/{vm}.sock:{path}"])
     try:
+        forwards = edge.links.manager_forwards(folder, map(int, vms))
         with subprocess.Popen(
             [*app.manager_ssh(), *forwards, app.cfg.node, "echo ready; cat >/dev/null"],
             stdin=subprocess.PIPE,
@@ -259,7 +261,7 @@ def connected(edge, employees):
                         for e in employees:
                             guests.query(e.address)
                         print(
-                            "PASS isolated Proxmox guests, TLS, CORS and refusal of guest browser and token requests",
+                            "PASS isolated Proxmox guests, assigned clinic profiles, TLS, CORS and refusal of guest browser and token requests",
                             flush=True,
                         )
                         yield guests

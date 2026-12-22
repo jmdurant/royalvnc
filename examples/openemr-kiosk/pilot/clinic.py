@@ -276,9 +276,25 @@ def manager_request(fixture, action, digest):
     }
 
 
-def subject(cfg, fixture, action, digest=None):
-    app = workspace.Workspace(cfg)
+def subject(cfg, fixture, action, digest=None, *, site=None):
+    # SSH uses the site's pinned manager key and full deployment fingerprint.
+    # The manager independently selects the member from the employee directory.
+    site = site if site is not None else cfg
     request = manager_request(fixture, action, digest)
+    if site.additional_desktops:
+        require(
+            cfg in site.profiles()
+            and fixture["callback"] == cfg.callback()
+            and fixture["client"] == cfg.provider_client
+        )
+        request["desktop_profile"] = cfg.fingerprint()
+    else:
+        require(cfg == site)
+    return manager_subject(site, request)
+
+
+def manager_subject(cfg, request):
+    app = workspace.Workspace(cfg)
     cmd = (
         "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.manager clinic --profile-id "
         + cfg.fingerprint()
@@ -333,8 +349,9 @@ def validate_start(cfg, scopes, query):
 
 
 class Clinic:
-    def __init__(self, cfg, web, staff, fixture, uid):
+    def __init__(self, cfg, web, staff, fixture, uid, *, site=None):
         self.cfg = cfg
+        self.site = site if site is not None else cfg
         self.web = web
         self.fixture = fixture
         self.db_socket = LAB / "mysql.sock"
@@ -378,7 +395,10 @@ class Clinic:
 
     def lease(self, digest):
         require(self.cfg.assignment == "https" and not self.cleanup_pending)
-        require(subject(self.cfg, self.fixture, "active", digest) == self.uid)
+        require(
+            subject(self.cfg, self.fixture, "active", digest, site=self.site)
+            == self.uid
+        )
 
     def registration(self):
         """Recheck the empty pilot's local assignment even with a healthy VM."""
@@ -472,7 +492,13 @@ class Clinic:
         require(self.cfg.assignment == "https")
         self.registration()
         require(
-            subject(self.cfg, self.fixture, "claim" if raw else "check", digest)
+            subject(
+                self.cfg,
+                self.fixture,
+                "claim" if raw else "check",
+                digest,
+                site=self.site,
+            )
             == self.uid
         )
 
@@ -824,7 +850,8 @@ class Handler(BaseHTTPRequestHandler):
         # Chrome sends Origin: null for form POSTs under no-referrer.
         # Keep the origin check strict. Never forward a referrer to Google.
         self.send_header(
-            "Referrer-Policy", "same-origin" if html and status == 200 else "no-referrer"
+            "Referrer-Policy",
+            "same-origin" if html and status == 200 else "no-referrer",
         )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
@@ -837,7 +864,11 @@ class Handler(BaseHTTPRequestHandler):
         if html:
             action = "'none'"
             if status == 200:
-                target = self.callback if self.path == CONSENT else "https://accounts.google.com"
+                target = (
+                    self.callback
+                    if self.path == CONSENT
+                    else "https://accounts.google.com"
+                )
                 action = "'self' " + target
             self.send_header(
                 "Content-Security-Policy",

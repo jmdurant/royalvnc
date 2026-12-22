@@ -129,6 +129,75 @@ class ClinicTest(unittest.TestCase):
             for n, app in enumerate((self.app, other), 1)
         ]
 
+    def link_inputs(self):
+        desks = self.routed_desks()
+        second = desks[1][0].cfg
+        site = replace(
+            self.cfg,
+            additional_desktops=(
+                deployment.Desktop(
+                    second.desktop,
+                    second.vmid,
+                    str(second.subnet[17]),
+                    second.provider_client,
+                    "Secondary group",
+                ),
+            ),
+        )
+        root = Path(
+            self.enterContext(tempfile.TemporaryDirectory(dir="/tmp"))
+        ).resolve()
+        rows = []
+        for app, desk in desks:
+            app.site = site
+            app.cfg = site.for_desk(desk)
+            rows.append((app, desk, root / str(desk.vmid)))
+        return site, root, rows
+
+    def test_private_links_resolve_reordered_desktops_by_assignment(self):
+        site, root, rows = self.link_inputs()
+        links = clinic_routes.ClinicLinks(site, root, reversed(rows))
+        ids = [d.vmid for _, d, _ in rows]
+        manager = links.manager_forwards("/run/private", ids)
+        controller = links.controller_forwards("/run/edge")
+        self.assertEqual(manager.count("-R"), 2)
+        self.assertEqual(controller.count("-L"), 4)
+        self.assertEqual(controller.count("-R"), 3)
+        self.assertIn(f"/run/edge/links/signin.sock:{links.shared}", controller)
+        for app, desk, folder in rows:
+            name = "vm-" + asset(desk)[:32] + ".sock"
+            self.assertIn((app, links.api(desk), folder), links.listeners)
+            self.assertIn(f"/run/private/{desk.vmid}.sock:{root}/{name}", manager)
+            self.assertIn(f"{root}/{name}:/run/edge/ingress/{name}", controller)
+            self.assertIn(f"/run/edge/links/{name}:{links.api(desk)}", controller)
+        for invalid in (
+            ids[:1],
+            ids * 2,
+            [ids[0], ids[0]],
+            [ids[0], 1],
+            list(map(float, ids)),
+        ):
+            with self.assertRaises(ValueError):
+                links.manager_forwards("/run/private", invalid)
+        for path in ("../run", "/r/../x", "/r:x", "/r%h", "/" + "r" * 104):
+            with self.assertRaises(ValueError):
+                links.controller_forwards(path)
+            with self.assertRaises(ValueError):
+                links.manager_forwards(path, ids)
+
+    def test_private_links_require_the_complete_site_and_private_directory(self):
+        site, root, rows = self.link_inputs()
+        with self.assertRaises(ValueError):
+            clinic_routes.ClinicLinks(site, root, rows[:1])
+        other = replace(site, controller="another")
+        rows[1][0].site = other
+        with self.assertRaises(ValueError):
+            clinic_routes.ClinicLinks(site, root, rows)
+        rows[1][0].site = site
+        root.chmod(0o750)
+        with self.assertRaises(ValueError):
+            clinic_routes.ClinicLinks(site, root, rows)
+
     def test_clinic_routes_use_verified_assignment_sockets(self):
         desks = self.routed_desks()
         routes = clinic_routes.routes(desks)

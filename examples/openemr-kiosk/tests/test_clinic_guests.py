@@ -8,7 +8,7 @@ import unittest
 from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import clinic_guests as pair
 
@@ -243,7 +243,9 @@ class ClinicGuestTests(unittest.TestCase):
         guests = module["Guests"](
             [
                 SimpleNamespace(
-                    address=address, desk=SimpleNamespace(vmid=vm, uuid="test")
+                    address=address,
+                    desk=SimpleNamespace(vmid=vm, uuid="test"),
+                    adapter=Mock(cfg=Mock(fingerprint=Mock(return_value=address))),
                 )
                 for address, vm in (("first", 731), ("second", 732))
             ],
@@ -258,6 +260,12 @@ class ClinicGuestTests(unittest.TestCase):
             self.assertEqual(guests.query("first", "fixture"), 403)
             run.return_value.stdout = b"200 293145000\n"
             self.assertEqual(guests.query("second", "fixture"), 200)
+            for expected, invocation in zip(
+                ("first", "second"), run.call_args_list, strict=True
+            ):
+                self.assertEqual(
+                    json.loads(invocation.kwargs["input"])["profile"], expected
+                )
             for invalid in (b"200\n", b"200 0\n", b"200 -1\n", b"200 42\nother\n"):
                 run.return_value.stdout = invalid
                 with self.assertRaises(AssertionError):

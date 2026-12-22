@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from broker import assignment
 from netbird import pilot
-from pilot import deployment, manager, workspace
+from pilot import clinic, deployment, manager, workspace
 from proxmox.desktop import ProxmoxDesktop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +69,38 @@ class DeploymentTests(unittest.TestCase):
             tester_group="Another assigned group",
         )
         return replace(self.cfg, https_port=19444, additional_desktops=(additional,))
+
+    def test_each_clinic_uses_site_ssh_and_pins_its_own_desktop(self):
+        site = self.pair()
+        primary, secondary = site.profiles()
+        fixture = {
+            "client": secondary.provider_client,
+            "callback": secondary.callback(),
+            "staffEmail": "two@example.invalid",
+            "uuid": "second",
+        }
+        with (
+            patch.object(workspace, "Workspace") as launcher,
+            patch.object(subprocess, "check_output", return_value=b"321\n") as run,
+        ):
+            launcher.return_value.manager_ssh.return_value = ["ssh"]
+            for bad in (primary, site, replace(secondary, vmid=secondary.vmid + 1)):
+                with self.assertRaises(ValueError):
+                    clinic.subject(bad, fixture, "preflight", site=site)
+            run.assert_not_called()
+            self.assertEqual(
+                clinic.subject(secondary, fixture, "preflight", site=site), "321"
+            )
+            launcher.assert_called_once_with(site)
+            self.assertTrue(
+                run.call_args.args[0][-1].endswith("--profile-id " + site.fingerprint())
+            )
+            request = json.loads(run.call_args.kwargs["input"])
+            self.assertEqual(request["desktop_profile"], secondary.fingerprint())
+            clinic.subject(secondary, fixture, "check")
+            self.assertNotIn(
+                "desktop_profile", json.loads(run.call_args.kwargs["input"])
+            )
 
     def test_single_fingerprint_unchanged_and_each_guest_has_a_narrow_profile(self):
         original = self.cfg.settings()
@@ -238,6 +270,7 @@ class DeploymentTests(unittest.TestCase):
         request = {
             "action": "active",
             "email": desk.email,
+            "desktop_profile": member.fingerprint(),
             "uuid": row["uuid"],
             "digest": "a" * 64,
         }
@@ -253,6 +286,14 @@ class DeploymentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     manager.clinician(cfg, request)
                 lease.assert_not_called()
+        for wrong in (None, cfg.fingerprint(), cfg.profiles()[0].fingerprint()):
+            for action in ("preflight", "active"):
+                bad = dict(request, action=action, desktop_profile=wrong)
+                if wrong is None:
+                    del bad["desktop_profile"]
+                with self.assertRaises(ValueError):
+                    manager.clinician(cfg, bad)
+        lease.assert_not_called()
         self.assertEqual(manager.clinician(cfg, request), "321")
         lease.assert_called_once_with(member, desk, asset(desk), request["digest"])
         (folder / "1.json").unlink()
@@ -463,6 +504,19 @@ class DeploymentTests(unittest.TestCase):
                 deployment.load(self.path)
 
     def test_supervisor_uses_only_profile_targets(self):
+        multiple = workspace.Workspace(self.pair())
+        for action in (
+            multiple.install,
+            multiple.install_clinic,
+            multiple.supervise,
+            multiple.supervisor_links,
+            multiple.clinic_link,
+        ):
+            with (
+                self.subTest(action=action.__name__),
+                self.assertRaisesRegex(ValueError, "Separate clinic relays"),
+            ):
+                action()
         app = workspace.Workspace(self.cfg)
         host = "vpn-west.lab.ts.net."
         peers = {

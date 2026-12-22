@@ -378,7 +378,13 @@ class Workspace:
             self.cfg.ssh_user + "@" + host[:-1],
         )
 
+    def require_single_relay(self):
+        if self.cfg.additional_desktops:
+            raise ValueError("Separate clinic relays required for multiple desktops")
+
     def supervisor_links(self):
+        self.require_single_relay()
+
         def forward(port):
             return f"127.0.0.1:{port}:127.0.0.1:{port}"
 
@@ -403,6 +409,7 @@ class Workspace:
         ]
 
     def clinic_link(self):
+        self.require_single_relay()
         # SSH on the controller leaves the socket after disconnect. Only
         # reclaim an inactive socket in the service owner's private directory.
         ssh, host = self.controller_ssh()
@@ -685,6 +692,7 @@ pwd -P""",
         return info
 
     def supervise(self, clinic=False):
+        self.require_single_relay()
         children = []
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
@@ -784,6 +792,7 @@ pwd -P""",
                 child.wait(timeout=35 if clinic else 8)
 
     def install_clinic(self):
+        self.require_single_relay()
         if not (BASE / "clinic/retained-clinic").is_file():
             raise ValueError("Prepare the synthetic clinic first")
         job = plistlib.loads(PLIST.read_bytes())
@@ -817,6 +826,7 @@ pwd -P""",
         print("Installed the retained clinic LaunchAgent.")
 
     def install(self):
+        self.require_single_relay()
         if not self.desk.is_dir() or not (self.desk / "manager_hosts").is_file():
             raise RuntimeError("The retained manager has not been provisioned")
         self.manager_ssh()

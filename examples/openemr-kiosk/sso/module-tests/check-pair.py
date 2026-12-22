@@ -12,9 +12,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
-from functools import partial
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 from uuid import uuid4
 
@@ -25,7 +24,7 @@ from broker.assignment import directory
 from broker.handoff import Handoff
 from broker.workspace import Workspace
 from maintenance.identity import asset
-from pilot import clinic, deployment, manager, roster
+from pilot import clinic, clinic_routes, deployment, manager, roster
 from proxmox import prewarm
 from proxmox.desktop import ProxmoxDesktop
 
@@ -82,6 +81,61 @@ HOST = "clinic.invalid"
 SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
 
 
+class MountedClinic(deployment.Deployment):
+    """The disposable PHP site is mounted under /openemr on a separate domain."""
+
+    __annotations__ = deployment.Deployment.__annotations__
+
+    def host(self, role, loopback=False):
+        if role == "clinic" and not loopback:
+            return HOST
+        return super().host(role, loopback)
+
+    def origin(self, role, loopback=False):
+        base = super().origin(role, loopback)
+        return base + lab.prefix if role == "clinic" and not loopback else base
+
+
+def paired_site(records, machines):
+    base = (
+        deployment.load()
+        if "DOD_PAIR_VMS" in os.environ
+        else deployment.load(
+            Path(deployment.__file__).with_name("deployment.example.json")
+        )
+    )
+    first, second = records
+    ids = [machine[0] if machine else 100 + i for i, machine in enumerate(machines)]
+    address = next(
+        str(ip)
+        for ip in base.subnet.hosts()
+        if str(ip) not in (base.gateway, base.frontend_ip, base.guest_ip)
+    )
+    settings = base.settings()
+    settings.update(
+        zone="example.invalid",
+        domain="example.invalid",
+        https_port=443,
+        assignment="https",
+        workspace=ENTRY.split(".")[0],
+        login="login",
+        clinic="clinic",
+        desktop=urlsplit(first["callback"]).hostname.split(".")[0],
+        provider_client=first["client"],
+        vmid=ids[0],
+        additional_desktops=(
+            deployment.Desktop(
+                urlsplit(second["callback"]).hostname.split(".")[0],
+                ids[1],
+                address,
+                second["client"],
+                "Clinic secondary",
+            ),
+        ),
+    )
+    return MountedClinic(**settings)
+
+
 class LocalHTTP(http.client.HTTPConnection):
     """Use local sockets by default or the isolated TLS edge when requested."""
 
@@ -133,28 +187,36 @@ def request(path, *, headers=None, body=None, role="browser", address=SHARED):
 
 
 @contextmanager
-def gateway(employees):
-    assignments = [(e.adapter, e.address, e.folder) for e in employees]
+def gateway(site, employees):
+    # Exercise the same routing with the clinic and VM inventories reversed.
+    links = clinic_routes.ClinicLinks(
+        site, lab.lab, ((e.adapter, e.desk, e.folder) for e in reversed(employees))
+    )
+    assert links.shared == SHARED
+    for e in employees:
+        e.address = links.api(e.desk)
     stop = threading.Event()
 
     def run(poll):
         while not stop.is_set():
             poll(0.05)
 
-    def subject(cfg, fixture, action, digest=None):
+    def manager_subject(cfg, request):
         # Replace the SSH hop only. Resolve the desk again on the manager.
-        return manager.clinician(cfg, clinic.manager_request(fixture, action, digest))
+        clinic.require(cfg.fingerprint() == site.fingerprint())
+        return manager.clinician(site, request)
 
     def verify_guest(cfg, desk, key, digest):
-        (e,) = (e for e in employees if e.adapter.cfg is cfg)
+        (e,) = (e for e in employees if e.adapter.cfg == cfg)
         clinic.require(
             e.active and e.desk == desk and key == e.key and digest == e.digest
         )
 
     with (
-        patch.object(clinic, "subject", subject),
+        patch.object(clinic, "manager_subject", manager_subject),
+        patch.object(manager.os, "uname", return_value=Mock(nodename=site.node)),
         patch.object(manager, "verify_lease", verify_guest),
-        clinic.listeners(SHARED, assignments) as poll,
+        clinic.listeners(links.shared, links.listeners) as poll,
         ThreadPoolExecutor(1) as pool,
     ):
         thread = pool.submit(run, poll)
@@ -163,7 +225,7 @@ def gateway(employees):
             if os.environ.get("DOD_PAIR_EDGE") == "1":
                 from pair_edge import isolated_edge
 
-                edge = isolated_edge(lab.lab, SHARED, employees)
+                edge = isolated_edge(lab.lab, links)
             with edge as test, patch.object(LocalHTTP, "edge", test):
                 if test and "DOD_PAIR_VMS" in os.environ:
                     from pair_vms import connected
@@ -181,7 +243,7 @@ def gateway(employees):
 
 
 class Employee:
-    def __init__(self, record, number, machine=None):
+    def __init__(self, record, number, site, machine=None):
         self.record = record
         self.client = record["client"]
         self.desk = ProxmoxDesktop(
@@ -189,7 +251,7 @@ class Employee:
             urlsplit(record["callback"]).netloc,
             f"100.80.1.{number + 1}",
             f"100.80.2.{number + 1}",
-            os.uname().nodename,
+            site.node,
             machine[0] if machine else 100 + number,
             machine[1] if machine else str(uuid4()),
         )
@@ -212,22 +274,21 @@ class Employee:
         self.digest = hashlib.sha256(self.session.encode()).hexdigest()
         self.active = True
 
-    def attach(self, clients, workspace):
+    def attach(self, clients, workspace, site):
         self.workspace = workspace
-        self.b = lab.ClinicBrowser("google_only", employee=self.record, clients=clients)
+        self.b = lab.ClinicBrowser(
+            "google_only",
+            employee=self.record,
+            clients=clients,
+            cfg=site.for_desk(self.desk),
+            site=site,
+        )
         self.adapter = self.b.adapter
-        self.adapter.cfg.authority = lambda role: HOST
-        cfg = self.adapter.cfg
-        cfg.assignment = "https"
-        cfg.node, cfg.vmid = self.desk.node, self.desk.vmid
-        cfg.assigned = lambda role: self.desk.host
-        cfg.require_desk = partial(deployment.Deployment.require_desk, cfg)
         # Keep the real lease and registration checks. Only the manager's
         # remote Directory and guest state are supplied by the test.
         del self.adapter.lease
         self.folder = lab.lab / ("timing-" + self.session[:8])
         self.folder.mkdir(mode=0o700)
-        self.address = self.folder / "api"
         self.clinic_cookie = ""
         self.b.send = self.browser
         self.claim = {
@@ -566,7 +627,9 @@ def run():
         from pair_vms import inventory
 
         machines = inventory()
-    a, b = (Employee(row, n, machines[n]) for n, row in enumerate(records.values()))
+    pair = (records["workspace-test"], records["workspace-secondary"])
+    site = paired_site(pair, machines)
+    a, b = (Employee(row, n, site, machines[n]) for n, row in enumerate(pair))
     clients = {e.client: e.binding for e in (a, b)}
     onboard(a, b)
     broker = Handoff(
@@ -584,7 +647,7 @@ def run():
         handoff=broker,
     )
     for e in (a, b):
-        e.attach(clients, workspace)
+        e.attach(clients, workspace, site)
     # A wrong client, staff mapping or extra role must fail only its own
     # registration check. Roll each change back before authorizing anyone.
     for change, restore in (
@@ -625,7 +688,7 @@ def run():
     warmup = lab.Browser(clients=clients)
     assert warmup.send("workspace-authorize", warmup.args)[0] == 303
     assert (lab.root / "sites/default/documents/certificates/oapublic.key").is_file()
-    with gateway((a, b)):
+    with gateway(site, (a, b)):
         exercise(a, b, broker)
 
 
@@ -668,7 +731,7 @@ def exercise(a, b, broker):
         )
         refused(
             lambda e=e, other=other: clinic.subject(
-                e.adapter.cfg, other.record, "check"
+                e.adapter.cfg, other.record, "check", site=e.adapter.site
             )
         )
     assert not broker.pending
