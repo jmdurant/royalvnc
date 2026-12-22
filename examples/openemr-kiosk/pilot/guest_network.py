@@ -194,6 +194,9 @@ def listeners(member, clinic_dir=None):
     return services
 
 
+CLINIC_GROUP = "dod-clinic-link"
+
+
 def relay(namespace, address, port, upstream):
     """Listen inside the stand-alone namespace. Only the outbound socket is on the host."""
     import os
@@ -226,7 +229,9 @@ def relay(namespace, address, port, upstream):
             stdout=subprocess.DEVNULL,
             user="nobody",
             group="nogroup",
-            extra_groups=(),
+            # The relay has no login or broker privileges. Only the clinical
+            # process can traverse the operator's setgid socket directory.
+            extra_groups=(CLINIC_GROUP,) if upstream.startswith("/") else (),
             cwd="/",
             env={"PATH": "/usr/bin:/bin"},
         )

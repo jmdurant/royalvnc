@@ -274,18 +274,68 @@ class BackgroundMonitor:
         return self.report
 
 
-def single_clinic(site):
-    """Only the primary clinical desktop can use the retained shared listener."""
-    if site.application:
-        raise ValueError("Use the manager profile for the retained clinic")
-    if not site.additional_desktops:
-        return site
-    primary, *others = site.profiles()
-    if primary.application or not all(member.application for member in others):
-        raise ValueError(
-            "Separate clinic relays required for multiple clinical desktops"
-        )
-    return primary
+def private_socket(path, limit=103):
+    name = str(path)
+    if (
+        not re.fullmatch(r"/[-A-Za-z0-9_./ ]+", name)
+        or ".." in Path(path).parts
+        or len(os.fsencode(name)) > limit
+    ):
+        raise ValueError("Invalid private socket path")
+    return name
+
+
+def relay_flags(site, root, remote, *, manager=False):
+    """Forward only the clinical subset, with a separate SSH socket per VM."""
+    flags = []
+    for m in site.clinicians():
+        tls = private_socket(root / m.clinic_socket("tls"))
+        if manager:
+            dest = private_socket(remote / f"{m.vmid}.sock", 107)
+            flags.extend(["-R", f"{dest}:{tls}"])
+        else:
+            api = private_socket(root / m.clinic_socket("api"))
+            name = m.clinic_route() + ".sock"
+            incoming = private_socket(remote / "ingress" / name, 107)
+            outgoing = private_socket(remote / "links" / name, 107)
+            flags.extend(["-L", f"{tls}:{incoming}", "-R", f"{outgoing}:{api}"])
+    return flags
+
+
+# Remote forward files survive a dropped SSH session on Linux. Refuse to
+# unlink a listener, link, foreign file or an unexpected entry.
+CLEAN_LINKS = r"""
+import os,stat,subprocess,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+if not root.is_absolute():
+    root=Path.home()/root
+info=root.lstat()
+if (root.resolve()!=root or not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid()
+    or stat.S_IMODE(info.st_mode)!=int(sys.argv[2],8)):
+    sys.exit(1)
+paths=[root/name for name in sys.argv[3:]]
+if set(root.iterdir())-set(paths):
+    sys.exit(1)
+active=subprocess.check_output(["ss","-xlH"],text=True,timeout=4).split()
+for path in paths:
+    if path.is_symlink() or str(path) in active:
+        sys.exit(1)
+    if path.exists():
+        info=path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1:
+            sys.exit(1)
+        path.unlink()
+print(root)
+"""
+
+
+def clean_links(ssh, host, root, mode, files):
+    cmd = shlex.join(["python3", "-IB", "-c", CLEAN_LINKS, str(root), mode, *files])
+    return output([*ssh, host, cmd])
+
+
+MANAGER_LINKS = Path("/run/dod-clinic-guests")
 
 
 class Workspace:
@@ -396,87 +446,118 @@ class Workspace:
             self.cfg.ssh_user + "@" + host[:-1],
         )
 
-    def require_single_relay(self):
-        single_clinic(self.cfg)
+    def private_clinics(self):
+        return len(self.cfg.clinicians()) > 1
 
     def supervisor_links(self):
-        self.require_single_relay()
-
         def forward(port):
             return f"127.0.0.1:{port}:127.0.0.1:{port}"
 
         ssh, host = self.controller_ssh()
+        manager = self.manager_ssh()
+        extra = []
+        if self.private_clinics():
+            self.enable_relays("prepare")
+            names = [f"{m.vmid}.sock" for m in self.cfg.clinicians()]
+            if clean_links(manager, self.cfg.node, MANAGER_LINKS, "2710", names) != str(
+                MANAGER_LINKS
+            ):
+                raise ValueError("Untrusted manager relay directory")
+            extra = relay_flags(self.cfg, BASE, MANAGER_LINKS, manager=True)
         return [
-            ssh
-            + [
-                "-N",
-                "-L",
-                forward(self.cfg.controller_port),
-                host,
-            ],
-            self.manager_ssh()
-            + [
+            [*ssh, "-N", "-L", forward(self.cfg.controller_port), host],
+            [
+                *manager,
                 "-N",
                 "-R",
                 forward(self.cfg.controller_port),
                 "-R",
                 forward(self.cfg.clinic_port),
+                *extra,
                 self.cfg.node,
             ],
         ]
 
     def clinic_link(self):
-        self.require_single_relay()
-        # SSH on the controller leaves the socket after disconnect. Only
-        # reclaim an inactive socket in the service owner's private directory.
         ssh, host = self.controller_ssh()
-        remote = output(
-            ssh
-            + [
-                host,
-                """set -eu
-cd "$HOME/dod-private-edge/private/links"
-test "$(stat -c %u:%a .)" = "$(id -u):700"
-test ! -L clinic.sock
-if test -S clinic.sock; then
-    test -O clinic.sock
-    if ss -xlH | grep -Fq "$(pwd -P)/clinic.sock"; then exit 1; fi
-    unlink clinic.sock
-fi
-test ! -e clinic.sock
-pwd -P""",
-            ]
-        )
+        names = ["clinic.sock"]
+        if self.private_clinics():
+            names.extend(m.clinic_route() + ".sock" for m in self.cfg.clinicians())
+        remote = clean_links(ssh, host, "dod-private-edge/private/links", "700", names)
         if not re.fullmatch(
             r"/[-A-Za-z0-9_./]+/dod-private-edge/private/links", remote
         ):
             raise ValueError("Invalid private edge directory")
-        return ssh + [
+        extra = []
+        if self.private_clinics():
+            extra = relay_flags(self.cfg, BASE, Path(remote).parent)
+            for m in self.cfg.clinicians():
+                path = BASE / m.clinic_socket("tls")
+                if path.exists() or path.is_symlink():
+                    if (
+                        path.is_symlink()
+                        or not path.is_socket()
+                        or path.stat().st_uid != os.getuid()
+                    ):
+                        raise ValueError("Unsafe local socket")
+                    import errno
+
+                    with socket.socket(socket.AF_UNIX) as probe:
+                        if probe.connect_ex(str(path)) != errno.ECONNREFUSED:
+                            raise ValueError("Clinic TLS connection still active")
+                    path.unlink()
+        return [
+            *ssh,
             "-N",
             "-L",
             f"127.0.0.1:{self.cfg.clinic_port}:127.0.0.1:{self.cfg.https_port}",
             "-R",
             f"{remote}/clinic.sock:{BASE / 'clinic.sock'}",
+            *extra,
             host,
         ]
 
     def clinic_check(self):
         cfg = self.cfg
+        args = ["/usr/bin/curl", "-q", "--noproxy", "*", "--max-time", "6", "-fsS"]
+        endpoint = "/_pilot/site" if self.private_clinics() else "/_pilot/clinic"
         reply = output(
             [
-                "/usr/bin/curl",
-                "-q",
-                "--noproxy",
-                "*",
-                "--max-time",
-                "6",
-                "-fsS",
+                *args,
                 "--connect-to",
                 f"{cfg.host('clinic')}:{cfg.https_port}:127.0.0.1:{cfg.clinic_port}",
-                cfg.origin("clinic") + "/_pilot/clinic",
+                cfg.origin("clinic") + endpoint,
             ]
         )
-        return reply == cfg.fingerprint()
+        if reply != cfg.fingerprint():
+            return False
+        if self.private_clinics():
+            for m in cfg.clinicians():
+                if (
+                    output(
+                        [
+                            *args,
+                            "--unix-socket",
+                            str(BASE / m.clinic_socket("tls")),
+                            cfg.origin("clinic") + "/_pilot/clinic",
+                        ]
+                    )
+                    != m.fingerprint()
+                ):
+                    return False
+        return True
+
+    def enable_relays(self, action="connect"):
+        if action not in ("prepare", "connect"):
+            raise ValueError("Unknown relay action")
+        script = (
+            "cd /opt/dod-workspace && sudo -n python3 -B -m pilot.clinic_relay "
+            + action
+            + " "
+            + self.cfg.fingerprint()
+        )
+        if output([*self.manager_ssh(), self.cfg.node, script], timeout=25) != "ready":
+            raise ValueError("Could not verify manager clinic sockets")
 
     def manager_ssh(self):
         known = self.desk / "manager_hosts"
@@ -709,7 +790,7 @@ pwd -P""",
         return info
 
     def supervise(self, clinic=False):
-        self.require_single_relay()
+        self.cfg.clinicians()
         children = []
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
@@ -755,6 +836,8 @@ pwd -P""",
                         stderr=subprocess.DEVNULL,
                     )
                 )
+            if not clinic and self.private_clinics():
+                self.enable_relays()
             while all(child.poll() is None for child in children):
                 if clinic:
                     time.sleep(1)
@@ -809,7 +892,7 @@ pwd -P""",
                 child.wait(timeout=35 if clinic else 8)
 
     def install_clinic(self):
-        self.require_single_relay()
+        self.cfg.clinicians()
         if not (BASE / "clinic/retained-clinic").is_file():
             raise ValueError("Prepare the synthetic clinic first")
         job = plistlib.loads(PLIST.read_bytes())
@@ -843,7 +926,7 @@ pwd -P""",
         print("Installed the retained clinic LaunchAgent.")
 
     def install(self):
-        self.require_single_relay()
+        self.cfg.clinicians()
         if not self.desk.is_dir() or not (self.desk / "manager_hosts").is_file():
             raise RuntimeError("The retained manager has not been provisioned")
         self.manager_ssh()

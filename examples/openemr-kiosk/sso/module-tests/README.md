@@ -44,6 +44,18 @@ run_clinic_pair() {
 run_clinic_pair --pair
 ```
 
+### Rehearse the retained clinic with two registrations
+
+Use the same private kit, search candidate and function above. Run this independently of the guest and edge drills.
+
+```sh
+run_clinic_pair --retained-pair
+```
+
+This creates a new empty temporary database in the retained Mac layout. The [service test](retained-pair.py) uses the installed OpenEMR module and the stock PHP path with two synthetic clinicians. It checks the Google authorization URL, PKCE and one-use account confirmation for each, rejects a crossed registration and revokes the disposable clients' grants. It starts the clinic twice and checks the shared socket rejects API requests, each clinical socket returns its own fingerprint, browser requests fail on those sockets and shutdown leaves no database or clinic listener behind. A named application between the two clinical profiles has no clinic path.
+
+Google client settings are inert and the manager identity replies are synthetic. This exercise stops before real Google authentication. No real two-step account, DNS update, production data or enrolled guest is required. Never copy the test registration generator to a retained clinic.
+
 ### Measure concurrent sign-in and searches
 
 Use Python 3.13 for the replay. For example, run six rounds with two synthetic clinicians on local sockets.
@@ -76,9 +88,9 @@ The single-guest installer still uses one combined socket. Keep these routes sep
 
 ### Search from two isolated Proxmox guests
 
-All three pair modes run the [employee lifecycle check](../../pilot/EMPLOYEES.md#verify-two-employees). The VM list and staff list are deliberately in opposite orders. After suspending the first employee, the lab replaces only the disposable configuration and verifies the first desktop remains denied with an old broker map while the other can still search.
+The `--pair`, `--pair-edge` and `--pair-vms` modes run the [employee lifecycle check](../../pilot/EMPLOYEES.md#verify-two-employees). The VM list and staff list are deliberately in opposite orders. After suspending the first employee, the lab replaces only the disposable configuration and verifies the first desktop remains denied with an old broker map while the other can still search.
 
-Use the same Mac environment as the private proxy test. Work from `examples/openemr-kiosk` with the retained manager running, its unassigned template stopped, at least 3,050,000 KiB available on the manager and space for the temporary Mac clinic. The manager needs `socat`, `iproute2`, the QEMU guest agent on the template and the pinned SSH setup. Keep the [offline browser pair](../../tests/OFFLINE-PAIR.md) separate. Never attach those guests or an enrolled desktop to this test.
+Use the same Mac environment as the private proxy test. Work from `examples/openemr-kiosk` with the retained manager running, its unassigned template stopped, at least 3,050,000 KiB available on the manager and space for the temporary Mac clinic. The manager needs `systemd-socket-proxyd`, `iproute2`, the QEMU guest agent on the template and the pinned SSH setup. Prepare the [empty system group](../../pilot/EMPLOYEES.md#connect-a-second-clinical-desktop) on the manager before starting either guest. Keep the [offline browser pair](../../tests/OFFLINE-PAIR.md) separate. Never attach those guests or an enrolled desktop to this test.
 
 Set up the shell function below. It runs the [management helper](../../tests/clinic_guests.py) on the manager selected by the local deployment profile. If a different test subnet is needed, export `DOD_PAIR_PREFIX` as a /30 inside TEST-NET-1 before creating the pair and use the same value throughout.
 
@@ -106,7 +118,7 @@ Only for a new pair, run `clinic_guests create "$TEMPLATE"` once. Record the two
 
 After shutdown, repeat the block with `DOD_PAIR_VMS="$B,$A"` on the replay line. Both machines must again verify their assigned clinic profiles, complete searches under the correct audit users and reject each other's tokens. Swap only these disposable guests. Never exchange enrolled employee assignments for this drill.
 
-Startup waits for the guest agent and cloud-init. The [guest probes](pair_vms.py) check each machine's UUID, network and enrollment state. Each guest has its own private bridge and Linux network namespace with no default route. Both can use the same address because neither link is shared. A temporary relay in each namespace goes to just that assignment's HTTPS API listener. It cannot select an upstream by changing request headers. The probe runs unprivileged, checks the disposable certificate and receives only the synthetic test bearer on guest-agent standard input. It checks the empty response inside the guest. Expect distinct audit users, crossed-token rejection and successful searches by the second clinician after the first loses access.
+Startup waits for the guest agent and cloud-init. The [guest probes](pair_vms.py) check each machine's UUID, network and enrollment state. Each guest has its own private bridge and Linux network namespace with no default route. Both can use the same address because neither link is shared. Each namespace runs `systemd-socket-proxyd` as `nobody` with the supplementary `dod-clinic-link` group. Its only destination is the assigned HTTPS API listener through a temporary SSH socket under `/run`. Expect directory mode `2710` and socket mode `0620`. It cannot select an upstream by changing request headers. The probe runs unprivileged, checks the disposable certificate and receives only the synthetic test bearer on guest-agent standard input. It checks the empty response inside the guest. Expect distinct audit users, crossed-token rejection and successful searches by the second clinician after the first loses access.
 
 Confirm both relays, temporary proxy and clinic close, and both VMs stop. After an interruption check for active relays first and rerun `clinic_guests stop "$A" "$B"`. It refuses active relays, unexpected bridge peers and forced shutdown. No guest disk is deleted. The test uses synthetic Google responses and simulated lease changes. It does not exercise two Flutter sessions, the deployed NetBird routes or live Directory suspension.
 

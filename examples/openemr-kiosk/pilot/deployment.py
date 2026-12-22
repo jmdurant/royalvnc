@@ -18,6 +18,10 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DNS = rf"{LABEL}(?:\.{LABEL})*\.[a-z]{{2,63}}"
 ROLES = ("workspace", "desktop", "clinic", "login")
 MAX_DESKTOPS = 8
+CLINIC_READ_PATHS = (
+    "/apis/default/fhir/Patient",
+    "/apis/default/fhir/LicenseVerification/access",
+)
 
 
 @dataclass(frozen=True)
@@ -222,6 +226,21 @@ class Deployment:
                 for d in self.additional_desktops
             ),
         )
+
+    def clinicians(self):
+        if self.application:
+            raise ValueError("Expected the manager profile for the clinic")
+        return tuple(m for m in self.profiles() if not m.application)
+
+    def clinic_route(self):
+        self.clinic_socket("api")
+        return "vm-" + self.fingerprint()[:32]
+
+    def clinic_socket(self, role):
+        """Stable names short enough for the Mac's 103-byte Unix socket limit."""
+        if self.application or self.additional_desktops or role not in ("api", "tls"):
+            raise ValueError("Expected one clinical desktop")
+        return f"{role}-{self.vmid}.sock"
 
     def for_desk(self, desk):
         if desk.provider != "proxmox":
@@ -437,6 +456,7 @@ def main():
             "guest-profile",
             "role",
             "network",
+            "primary-network",
             "bridge",
             "edge",
             "controller",
@@ -462,6 +482,23 @@ def main():
         if name != cfg.node and (cfg.additional_desktops or name != cfg.guest):
             raise ValueError("Wrong machine for deployment")
         print("manager" if name == cfg.node else "guest")
+    elif args.action == "primary-network":
+        primary, *others = cfg.clinicians()
+        target = (
+            f"UNIX-CONNECT:/run/dod-clinic-guests/{primary.vmid}.sock"
+            if others
+            else f"TCP4:127.0.0.1:{primary.clinic_port}"
+        )
+        print(
+            primary.bridge,
+            primary.gateway,
+            primary.guest_ip,
+            primary.frontend_ip,
+            primary.subnet,
+            primary.controller_port,
+            primary.clinic_port,
+            target,
+        )
     elif args.action == "network":
         if cfg.additional_desktops:
             parser.error(

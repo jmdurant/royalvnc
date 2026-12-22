@@ -1,5 +1,6 @@
 """Exercise the disposable clinic from two dedicated Proxmox guests."""
 
+import inspect
 import json
 import os
 import re
@@ -8,7 +9,7 @@ import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
-from pilot import deployment, workspace
+from pilot import clinic_relay, deployment, workspace
 
 KIOSK = Path(__file__).resolve().parents[2]
 MANAGER = (
@@ -76,16 +77,27 @@ else:
 """
 
 # The manager has no address on either guest bridge. Each namespace owns only
-# one guest-facing listener and runs the relay as the SSH account, never root.
-RELAY = r"""
-import select, sys, time
+# one listener. Use the same unprivileged proxy and group as the retained manager.
+RELAY = (
+    inspect.getsource(clinic_relay.sockets)
+    + r"""
+import grp,select,stat,sys,time
 from contextlib import ExitStack
 # Read a single record. EOF on this stream is reserved for teardown.
 vms,prefix,folder,uid,gid=json.loads(sys.stdin.readline(1024))
 assert len(vms)==len(set(vms))==2 and uid>0 and gid>0
-assert re.fullmatch(r"/tmp/dod-clinic-[a-zA-Z0-9]{8}",folder)
+assert re.fullmatch(r"/run/dod-clinic-[a-zA-Z0-9]{8}",folder)
 info=Path(folder).lstat()
-assert info.st_uid==uid and info.st_mode&0o777==0o700 and Path(folder).resolve()==Path(folder)
+assert uid==int(os.environ["SUDO_UID"]) and info.st_uid==uid and info.st_gid==gid==grp.getgrnam(CLINIC_GROUP).gr_gid
+assert info.st_mode&0o7777==0o2710 and Path(folder).resolve()==Path(folder)
+sockets(Path(folder),vms,uid,gid,connect=True)
+sockets(Path(folder),vms,uid,gid)
+try:
+    sockets(Path(folder),vms[:1],uid,gid)
+except ValueError:
+    pass
+else:
+    raise RuntimeError("Incomplete VM set accepted")
 gateway,source=subnet(prefix)
 def stop(process):
     if process.poll() is None:
@@ -98,10 +110,7 @@ with ExitStack() as stack:
         _,ns,_=names(vm)
         path=folder+"/"+vm+".sock"
         assert Path(path).is_socket() and Path(path).lstat().st_uid==uid
-        proc=subprocess.Popen(["ip","netns","exec",ns,"setpriv","--reuid="+str(uid),
-            "--regid="+str(gid),"--clear-groups","--no-new-privs","socat",
-            "TCP4-LISTEN:8443,bind="+gateway+",reuseaddr,fork,range="+source+"/32",
-            "UNIX-CONNECT:"+path],stdin=subprocess.DEVNULL)
+        proc=relay(ns,gateway,8443,path)
         stack.callback(stop,proc)
         until=time.monotonic()+4
         while not output("ip","netns","exec",ns,"ss","-Hlt","sport = :8443"):
@@ -113,6 +122,7 @@ with ExitStack() as stack:
         sys.stdin.readline()
 print("closed",flush=True)
 """
+)
 
 INVENTORY = r"""
 import sys
@@ -228,12 +238,23 @@ def connected(edge, employees):
     app = workspace.Workspace(deployment.load())
     ssh = [*app.manager_ssh(), app.cfg.node]
     info = subprocess.check_output(
-        [*ssh, "umask 077; mktemp -d /tmp/dod-clinic-XXXXXXXX; id -u; id -g"],
+        [
+            *ssh,
+            """set -eu
+group=$(getent group dod-clinic-link | cut -d: -f3)
+test -n "$group"
+dir=$(sudo -n mktemp -d /run/dod-clinic-XXXXXXXX)
+sudo -n chown "$(id -u):$group" "$dir"
+sudo -n chmod 2710 "$dir"
+echo "$dir"
+id -u
+echo "$group" """,
+        ],
         text=True,
         timeout=12,
     )
     folder, uid, gid = info.splitlines()
-    assert re.fullmatch("/tmp/dod-clinic-[A-Za-z0-9]{8}", folder)
+    assert re.fullmatch("/run/dod-clinic-[A-Za-z0-9]{8}", folder)
     vms = selected()
     try:
         forwards = edge.links.manager_forwards(folder, map(int, vms))
@@ -283,7 +304,7 @@ def connected(edge, employees):
         subprocess.run(
             [
                 *ssh,
-                f"cd {folder} && rm -f -- {vms[0]}.sock {vms[1]}.sock && rmdir {folder}",
+                f"cd {folder} && rm -f -- {vms[0]}.sock {vms[1]}.sock && sudo -n rmdir {folder}",
             ],
             check=True,
             timeout=12,

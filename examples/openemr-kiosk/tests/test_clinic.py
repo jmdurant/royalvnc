@@ -192,6 +192,21 @@ class ClinicTest(unittest.TestCase):
         self.socket = root / "shared"
         self.server = self.enterContext(clinic.Server(self.socket, signins))
         self.assertEqual(self.request("/_pilot/clinic", route="check"), 403)
+        self.assertEqual(self.request("/_pilot/site", route="site"), 200)
+        self.assertEqual(self.body, site.fingerprint().encode())
+
+    def test_retained_api_routes_exclude_browser_broker_and_named_apps(self):
+        site, _, _ = self.link_inputs()
+        body = clinic_routes.clinical_routes(site)
+        self.assertEqual(body.count("bind unix//run/ingress/"), 2)
+        self.assertNotIn(clinic.TOKEN, body)
+        self.assertNotIn(clinic.START, body)
+        self.assertNotIn("/_pilot/site", body)
+        for m in site.clinicians():
+            self.assertIn("/run/ingress/" + m.clinic_route() + ".sock", body)
+            self.assertIn("/run/links/" + m.clinic_route() + ".sock", body)
+            self.assertNotIn(m.provider_client, body)
+        self.assertEqual(clinic_routes.clinical_routes(site.clinicians()[0]), "")
 
     def test_private_links_resolve_reordered_desktops_by_assignment(self):
         site, root, rows = self.link_inputs()
@@ -204,10 +219,14 @@ class ClinicTest(unittest.TestCase):
         self.assertEqual(controller.count("-R"), 3)
         self.assertIn(f"/run/edge/links/signin.sock:{links.shared}", controller)
         for app, desk, folder in rows:
-            name = "vm-" + asset(desk)[:32] + ".sock"
+            name = app.cfg.clinic_route() + ".sock"
             self.assertIn((app, links.api(desk), folder), links.listeners)
-            self.assertIn(f"/run/private/{desk.vmid}.sock:{root}/{name}", manager)
-            self.assertIn(f"{root}/{name}:/run/edge/ingress/{name}", controller)
+            self.assertIn(
+                f"/run/private/{desk.vmid}.sock:{root}/tls-{desk.vmid}.sock", manager
+            )
+            self.assertIn(
+                f"{root}/tls-{desk.vmid}.sock:/run/edge/ingress/{name}", controller
+            )
             self.assertIn(f"/run/edge/links/{name}:{links.api(desk)}", controller)
         for invalid in (
             ids[:1],
@@ -271,7 +290,7 @@ class ClinicTest(unittest.TestCase):
         for (app, desk), route in zip(desks, routes[2:]):
             self.assertNotIn(desk.email, config)
             self.assertNotIn(app.cfg.provider_client, config)
-            name = "vm-" + asset(desk)[:32]
+            name = app.cfg.clinic_route()
             self.assertEqual(route.listener, name)
             self.assertIn(f"bind unix//run/ingress/{name}.sock", config)
             self.assertIn(f"unix//run/links/{name}.sock", config)

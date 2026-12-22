@@ -15,8 +15,26 @@ if (PHP_SAPI !== 'cli' || $argc !== 1 || getenv('LAB') !== $base
     exit(1);
 }
 $fixture = json_decode(file_get_contents('fixture.json'), true, 8, JSON_THROW_ON_ERROR);
+$expected = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
 if (is_file('retained-clinic')) {
+    if (is_file('pair-lab') || is_file('mounted') || is_file('transport.php')) {
+        exit(1);
+    }
     $settings = json_decode(file_get_contents('assigned-desktop'), true, 8, JSON_THROW_ON_ERROR);
+    if (array_key_exists('vmid', $expected)) {
+        $vmid = $expected['vmid'];
+        if (!is_int($vmid) || $vmid < 100 || $vmid > 999999999) {
+            exit(1);
+        }
+        $folder = "$base/registrations/$vmid";
+        $other = json_decode(file_get_contents("$folder/assigned-desktop"), true, 8, JSON_THROW_ON_ERROR);
+        $fixture = json_decode(file_get_contents("$folder/fixture.json"), true, 8, JSON_THROW_ON_ERROR);
+        if ($other['clinic'] !== $settings['clinic'] || $other['client'] === $settings['client']
+            || $fixture['client'] !== $other['client']) {
+            exit(1);
+        }
+        $settings = $other;
+    }
     // The first retained kit stores its client only in assigned-desktop.
     if (!array_key_exists('client', $fixture)) {
         $fixture['client'] = $settings['client'];
@@ -26,7 +44,6 @@ if (is_file('retained-clinic')) {
         exit(1);
     }
 }
-$expected = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
 if (is_file('pair-lab')) {
     // The pair is created only by the offline CGI harness. Never mix its
     // registrations with the commissioned pilot.
@@ -61,8 +78,8 @@ if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab'
     || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] !== 0) {
     exit(1);
 }
-$username = isset($pairRecords) ? $fixture['username'] : 'labclinician';
-$user = sqlQueryNoLog("SELECT uuid FROM users WHERE username=?", [$username]);
+// Revocation must also work after an employee was disabled or renamed.
+$user = sqlQueryNoLog("SELECT uuid FROM users WHERE LOWER(HEX(uuid))=?", [str_replace('-', '', $fixture['uuid'])]);
 $client = (new ClientRepository())->getRawClientRow($fixture['client']);
 if (!$user || !$client || $client['redirect_uri'] !== $fixture['callback']
     || UuidRegistry::uuidToString($user['uuid']) !== $fixture['uuid']) {

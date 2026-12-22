@@ -318,16 +318,26 @@ def clinician(cfg, request):
     ) != cfg.fingerprint():
         raise ValueError("Clinic desktop profile mismatch")
     key = asset(desk)
-    subject = policy.subject(key)
+    registering = request.get("action") == "registration"
+    if registering:
+        # Resolve the saved identity for startup cleanup even if an employee
+        # has since been suspended. Never use this operation to grant access.
+        saved, loaded = identity_records()
+        grant = saved["bindings"][key]
+        subject = grant["google_id"]
+        if grant != {"google_id": subject, "policy": "google"}:
+            raise ValueError("Unexpected registration")
+    else:
+        subject = policy.subject(key)
     if (
         not subject
         or desk.node != os.uname().nodename
         or not re.fullmatch("[0-9]{1,40}", subject)
         or (
-            request.get("action") not in ("preflight", "check")
+            request.get("action") not in ("preflight", "check", "registration")
             and changing(CONFIG / "maintenance")
         )
-        or (CONFIG / "maintenance" / key).exists()
+        or (not registering and (CONFIG / "maintenance" / key).exists())
     ):
         raise ValueError("Clinic unavailable")
     if request.get("action") != "preflight":
@@ -339,9 +349,16 @@ def clinician(cfg, request):
             or row["google_id"] != subject
             or row["client_id"] != cfg.provider_client
             or row["uuid"] != request["uuid"]
-            or request["action"] not in ("check", "claim", "active")
+            or request["action"] not in ("check", "claim", "active", "registration")
         ):
             raise ValueError("Clinic assignment mismatch")
+        if registering and (
+            binding != loaded
+            or not hmac.compare_digest(
+                request["digest"], hashlib.sha256(row["secret"].encode()).hexdigest()
+            )
+        ):
+            raise ValueError("Unverified clinic credential")
         if request["action"] == "claim":
             claim(key, request["digest"], policy.now())
         if request["action"] == "active":
@@ -388,8 +405,8 @@ def target(cfg):
 def clinic_and_apps(site):
     """Resolve the primary by profile, never by file order or employee address."""
     primary, *apps = site.profiles()
-    if primary.application or not apps or not all(m.application for m in apps):
-        raise ValueError("Expected one clinical desktop and separate applications")
+    if primary.application or not apps:
+        raise ValueError("Expected a primary clinician and additional desktops")
     desks = directory(CONFIG / "assignments", site.assigned("workspace"))
     members = site.require_assignments(desks)
     by_id = {member.vmid: desks[k] for k, member in members.items()}
@@ -407,7 +424,8 @@ def inspect_applications(site, primary, desk, apps, provider):
     expected = {asset(desk), *(asset(d) for _, d in apps)}
     if (
         set(bindings) != expected
-        or set(handoffs["bindings"]) != {asset(desk)}
+        or set(handoffs["bindings"])
+        != {asset(desk), *(asset(d) for m, d in apps if not m.application)}
         or handoffs["server"] != site.origin("clinic")
         or handoffs["bindings"][asset(desk)]["google_id"]
         != bindings[asset(desk)]["google_id"]
@@ -416,7 +434,11 @@ def inspect_applications(site, primary, desk, apps, provider):
     for member, app in apps:
         key = asset(app)
         uid = bindings[key]["google_id"]
-        if not app.matches(uid) or bindings[key] != {
+        if not member.application:
+            row = handoffs["bindings"][key]
+            if row["google_id"] != uid or row["client_id"] != member.provider_client:
+                raise ValueError("Unexpected clinical identity")
+        if (member.application and not app.matches(uid)) or bindings[key] != {
             "google_id": uid,
             "policy": "google",
         }:

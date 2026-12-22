@@ -312,11 +312,7 @@ def main():
         "Check pilot health first",
     )
     if not member.application:
-        require(
-            member == workspace.single_clinic(cfg),
-            "Separate clinic verification required",
-        )
-        counts = observe.counts(member)
+        counts = observe.counts(member, site=cfg)
         require(
             not any(
                 counts[k]

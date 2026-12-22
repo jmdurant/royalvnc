@@ -15,8 +15,10 @@ from workspace import Workspace
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
     "pilot/deployment.py",
+    "pilot/bridge",
     "pilot/guest_network.py",
     "pilot/secondary_network.py",
+    "pilot/clinic_relay.py",
     "proxmox/desktop.py",
     "broker/assignment.py",
     "broker/catalog.py",
@@ -56,15 +58,21 @@ dest=Path.cwd()
 stage=Path(sys.argv[1])
 profile,mode=sys.argv[2:4]
 files=list(map(Path,sys.argv[4:]))
+def target(item):
+    return Path("/usr/local/sbin/dod-bridge") if item==Path("pilot/bridge") else dest/item
 for item in files:
-    if (dest/item).is_symlink() or (stage/item).is_symlink():
+    if target(item).is_symlink() or (stage/item).is_symlink():
         sys.exit("Unexpected link")
     if item.suffix==".py":
         compile((stage/item).read_bytes(),str(item),"exec")
+    elif item==Path("pilot/bridge"):
+        subprocess.run(["bash","-n",stage/item],check=True)
+        if not target(item).is_file() or target(item).stat().st_uid or target(item).stat().st_mode & 0o022:
+            sys.exit("Expected the installed primary bridge script")
     elif item!=Path("launcher/launch.html") or b"dataset.application" not in (stage/item).read_bytes():
         sys.exit("Unexpected launcher")
-    if mode=="install" and (dest/item).exists():
-        shutil.copy2(dest/item,stage/("previous-"+item.name))
+    if mode=="install" and target(item).exists():
+        shutil.copy2(target(item),stage/("previous-"+item.name))
 # Load all candidate modules together before importing any consumers.
 for package, folder in ((pilot,"pilot"), (proxmox,"proxmox"), (broker,"broker"), (access,"access")):
     package.__path__=[str(stage/folder),*package.__path__]
@@ -112,10 +120,10 @@ try:
     if employees.audit(profile)["running"]:
         sys.exit("Desktop started during installation")
     for item in files:
-        if (dest/item).exists() and (dest/item).read_bytes()==(stage/item).read_bytes():
+        if target(item).exists() and target(item).read_bytes()==(stage/item).read_bytes():
             continue
-        (stage/item).chmod(0o644)
-        os.replace(stage/item,dest/item)
+        (stage/item).chmod(0o755 if item==Path("pilot/bridge") else 0o644)
+        os.replace(stage/item,target(item))
         installed.append(item)
     if any(item.parts[0] in ("broker","launcher") or item==Path("proxmox/desktop.py") for item in installed):
         restarted=True
@@ -128,8 +136,8 @@ try:
 except BaseException:
     for item in reversed(installed):
         old=stage/("previous-"+item.name)
-        if old.exists(): os.replace(old,dest/item)
-        else: (dest/item).unlink()
+        if old.exists(): os.replace(old,target(item))
+        else: target(item).unlink()
     if restarted:
         restart()
     raise

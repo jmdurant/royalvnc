@@ -13,7 +13,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from pilot import admin, deployment, observe, workspace
+from pilot import admin, clinic, deployment, observe, workspace
 from pilot.admin import need
 
 
@@ -23,7 +23,9 @@ def changes(review, revision, cfg):
     for item in choices:
         who = people[item["person"]]
         need(item["email"] == who["email"] and item["group"] in who["groups"])
-        need(item["state"] == "Planned" and item["application"] != "OpenEMR")
+        need(item["state"] == "Planned")
+        if item["application"] == "OpenEMR":
+            need(who["clinical"] and item["group"] == "Clinicians")
     return choices
 
 
@@ -46,22 +48,16 @@ def run(args):
     need(bool(args.original) == (action == "rollback"))
     cfg = deployment.load(args.original) if args.original else deployment.load()
     need(cfg.assignment == "https")
-    primary = workspace.single_clinic(cfg)
+    primary = cfg.clinicians()[0]
     app = workspace.Workspace(cfg)
     expected = cfg
     data = b""
     if action != "rollback":
-        counts = observe.counts(primary)
-        need(
-            not any(
-                counts[key]
-                for key in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
-            )
-        )
+        observe.drained(cfg)
     if action in ("load", "plan"):
         expected = deployment.load(args.candidate)
         need(
-            workspace.single_clinic(expected) == primary
+            expected.clinicians()[0] == primary
             and expected.profiles()[: len(cfg.profiles())] == cfg.profiles()
         )
         review = admin.Review(candidate=args.candidate)
@@ -72,6 +68,10 @@ def run(args):
             {"changes": rows, "candidate": expected.fingerprint()}
         ).encode()
     if action in ("check", "release"):
+        if len(cfg.clinicians()) > 1:
+            clinic.retained_apps(
+                cfg, clinic.credentials(primary, clinic.BASE / "google-web.json")
+            )
         data = acceptance(app)
         if action == "release":
             # Recheck role-dependent assignments only when releasing the new set.
@@ -81,7 +81,8 @@ def run(args):
                 need(
                     all(
                         any(
-                            m.vmid == r["vmid"] and m.application == r["application"]
+                            m.vmid == r["vmid"]
+                            and (m.application or "OpenEMR") == r["application"]
                             for m in cfg.profiles()
                         )
                         for r in rows

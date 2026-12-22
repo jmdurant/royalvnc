@@ -17,6 +17,8 @@ services:
       - ./private/data:/data
       - ./private/controller.crt:/run/controller.crt:ro
       - ./private/links:/run/links:ro
+      - ./private/ingress:/run/ingress
+      - ./private/clinical:/run/clinical:ro
       - ./private/routes:/run/routes:ro
       - ${DOD_DNS_FILE:?DNS credential file required}:/run/secrets/dns:ro
     tmpfs:

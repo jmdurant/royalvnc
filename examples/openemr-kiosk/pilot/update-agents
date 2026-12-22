@@ -77,15 +77,8 @@ def validate(app):
             check=True,
             stdout=subprocess.DEVNULL,
         )
-    cfg = workspace.single_clinic(app.cfg)
-    clinic.retained_fixture(cfg)
-    counts = observe.counts(cfg)
-    clinic.require(
-        not any(
-            counts[k]
-            for k in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
-        )
-    )
+    clinic.registrations(app.cfg)
+    observe.drained(app.cfg)
     state = app.employees()
     clinic.require(state["running"] == 0 and state["approved"] == state["assigned"] > 0)
     clinic.require(

@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from clinic_routes import clinical_routes
 from deployment import load
 
 
@@ -55,6 +56,19 @@ reverse_proxy @{matcher} https://127.0.0.1:{port} {{
 def main():
     cfg = load(Path("deployment.json"))
     controller = Path(sys.argv[1])
+    clinical = Path("private/clinical")
+    clinical.mkdir(mode=0o700, exist_ok=True)
+    if (
+        clinical.resolve() != clinical.absolute()
+        or clinical.stat().st_uid != os.getuid()
+        or clinical.stat().st_mode & 0o077
+        or set(clinical.iterdir()) - {clinical / "clinic.caddy"}
+    ):
+        sys.exit("Untrusted clinical route directory")
+    next_file = clinical / "pending"
+    with next_file.open("x") as stream:
+        stream.write(clinical_routes(cfg))
+    next_file.replace(clinical / "clinic.caddy")
     folder = Path("private/routes")
     folder.mkdir(mode=0o700, exist_ok=True)
     if (

@@ -2,7 +2,13 @@
     admin off
     persist_config off
     auto_https disable_redirects
-    acme_ca https://acme-v02.api.letsencrypt.org/directory
+    # One issuer for both the employee site and its private Unix listeners.
+    cert_issuer acme {
+        dir https://acme-v02.api.letsencrypt.org/directory
+        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+        propagation_delay 35s
+        propagation_timeout -1
+    }
     servers {
         protocols h1 h2
         strict_sni_host
@@ -24,14 +30,10 @@
     }
 }
 
+import /run/clinical/*.caddy
+
 {$DOD_SITES} {
     bind {$DOD_PRIVATE_IP} 127.0.0.1
-    # The local resolver caches negative TXT replies. The CA validates DNS-01 directly.
-    tls {
-        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
-        propagation_delay 35s
-        propagation_timeout -1
-    }
     header {
         Cache-Control no-store
         X-Content-Type-Options nosniff
@@ -64,6 +66,13 @@
         expression `{http.request.local.host} == "127.0.0.1"`
         method GET OPTIONS
         path /apis/default/fhir/Patient /apis/default/fhir/LicenseVerification/access
+    }
+    @clinicSite {
+        host {$DOD_CLINIC_HOST}
+        remote_ip 127.0.0.1
+        expression `{http.request.local.host} == "127.0.0.1"`
+        method GET
+        path /_pilot/site
     }
     @clinicCheck {
         host {$DOD_CLINIC_HOST}
@@ -102,6 +111,7 @@
         request_header @clinicToken X-DOD-Clinic token
         request_header @clinicApi X-DOD-Clinic api
         request_header @clinicCheck X-DOD-Clinic check
+        request_header @clinicSite X-DOD-Clinic site
         @clinicRoute {
             host {$DOD_CLINIC_HOST}
             header X-DOD-Clinic *

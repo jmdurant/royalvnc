@@ -10,9 +10,10 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from maintenance.identity import asset
-
-from . import clinic, deployment
+if __package__:
+    from . import deployment, workspace
+else:
+    import deployment
 
 
 @dataclass(frozen=True)
@@ -22,15 +23,13 @@ class Route:
     role: str
 
 
-def _listener(desk):
-    return "vm-" + asset(desk)[:32]
-
-
 def routes(assignments, *, mixed=False):
     """Use the same verified clinic and desk pairs that own the API sockets."""
     assignments = tuple(assignments)
     if len(assignments) < (1 if mixed else 2):
         raise ValueError("Use the commissioned listener for a single desktop")
+    from . import clinic
+
     site = clinic.SignIns(app for app, _ in assignments)
     seen = set()
     plan = [
@@ -47,7 +46,7 @@ def routes(assignments, *, mixed=False):
             or site.clients[cfg.provider_client] is not app
         ):
             raise ValueError("Desk and clinic binding differ")
-        name = _listener(desk)
+        name = cfg.clinic_route()
         for key, value in (
             ("socket", name),
             ("machine", (desk.node, desk.vmid)),
@@ -78,6 +77,8 @@ class ClinicLinks:
 
     def __init__(self, site, root, assignments):
         # Each row carries its own verified application, desk and timing folder.
+        from . import clinic
+
         root = Path(root)
         clinic.owned(root, stat.S_ISDIR)
         if root.resolve() != root:
@@ -97,8 +98,11 @@ class ClinicLinks:
             ((app, d) for app, d, _ in rows),
             mixed=any(m.application for m in site.profiles()),
         )
+        self.site = site
+        self.root = root
         self.sockets = {
-            r.listener: _socket(root / (r.listener + ".sock"), 103) for r in self.plan
+            r.listener: _socket(root / (r.listener + ".sock"), 103)
+            for r in self.plan[:2]
         }
         self.shared = _socket(root / "signin.sock", 103)
         self.upstreams = {"signin": self.shared}
@@ -108,26 +112,25 @@ class ClinicLinks:
         for app, desk, folder in rows:
             if app.site != site or app.cfg != members[desk.email]:
                 raise ValueError("Clinic and assigned desktop profiles differ")
-            name = _listener(desk)
-            api = _socket(root / f"api-{desk.vmid}.sock", 103)
+            name = app.cfg.clinic_route()
+            self.sockets[name] = _socket(root / app.cfg.clinic_socket("tls"), 103)
+            api = _socket(root / app.cfg.clinic_socket("api"), 103)
             self.upstreams[name] = api
             self.guests[api] = name
             self.machines[desk.vmid] = self.sockets[name]
             self.listeners.append((app, api, folder))
 
     def api(self, desk):
-        return self.upstreams[_listener(desk)]
+        return self.upstreams[self.site.for_desk(desk).clinic_route()]
 
     def controller_forwards(self, remote):
         remote = Path(remote)
-        flags = []
-        for path in self.sockets.values():
-            target = _socket(remote / "ingress" / path.name, 107)
-            flags.extend(["-L", f"{path}:{target}"])
-        for name, path in self.upstreams.items():
-            upstream = _socket(remote / "links" / (name + ".sock"), 107)
-            flags.extend(["-R", f"{upstream}:{path}"])
-        return flags
+        flags = workspace.relay_flags(self.site, self.root, remote)
+        for name in ("browser", "broker"):
+            target = _socket(remote / "ingress" / (name + ".sock"), 107)
+            flags.extend(["-L", f"{self.sockets[name]}:{target}"])
+        upstream = _socket(remote / "links" / "signin.sock", 107)
+        return [*flags, "-R", f"{upstream}:{self.shared}"]
 
     def manager_forwards(self, remote, vmids):
         vmids = tuple(vmids)
@@ -137,14 +140,27 @@ class ClinicLinks:
             or set(vmids) != self.machines.keys()
         ):
             raise ValueError("Expected the complete commissioned VM inventory")
-        flags = []
-        for vmid, path in self.machines.items():
-            target = _socket(Path(remote) / f"{vmid}.sock", 107)
-            flags.extend(["-R", f"{target}:{path}"])
-        return flags
+        return workspace.relay_flags(self.site, self.root, Path(remote), manager=True)
+
+
+def clinical_routes(site):
+    """The public site handles browser requests and loopback broker traffic."""
+    members = site.clinicians()
+    if len(members) == 1:
+        return ""
+    return render_api(
+        site.authority("clinic"),
+        [Route(m.clinic_route(), m.clinic_route(), "api") for m in members],
+    )
 
 
 def render(authority, plan):
+    from . import clinic
+
+    return render_api(authority, plan, clinic=clinic)
+
+
+def render_api(authority, plan, *, clinic=None):
     """The caller supplies TLS and storage policy. Both directories are private."""
     if not isinstance(authority, str) or not re.fullmatch(
         rf"{deployment.DNS}(?::[1-9][0-9]{{0,4}})?", authority
@@ -153,29 +169,41 @@ def render(authority, plan):
     if ":" in authority and int(authority.split(":")[1]) > 65535:
         raise ValueError("Invalid clinic port")
     plan = tuple(plan)
+    start = 2 if clinic else 0
     if (
-        len(plan) < 3
-        or plan[:2]
-        != (Route("browser", "signin", "browser"), Route("broker", "signin", "token"))
+        len(plan) <= start
+        or (
+            clinic
+            and plan[:2]
+            != (
+                Route("browser", "signin", "browser"),
+                Route("broker", "signin", "token"),
+            )
+        )
         or len({item.listener for item in plan}) != len(plan)
         or any(
             not re.fullmatch("vm-[0-9a-f]{32}", item.listener)
             or item != Route(item.listener, item.listener, "api")
-            for item in plan[2:]
+            for item in plan[start:]
         )
     ):
         raise ValueError("Invalid private listener plan")
     matches = {
-        "browser": [
-            ("GET", (clinic.START, clinic.RETURN, clinic.CONSENT)),
-            ("POST", (clinic.CONFIRM, clinic.SUBMIT)),
-        ],
-        "token": [("POST", (clinic.TOKEN,))],
         "api": [
-            ("GET OPTIONS", (clinic.SEARCH, clinic.PRIVILEGED)),
+            ("GET OPTIONS", deployment.CLINIC_READ_PATHS),
             ("GET", ("/_pilot/clinic",)),
-        ],
+        ]
     }
+    if clinic:
+        matches.update(
+            {
+                "browser": [
+                    ("GET", (clinic.START, clinic.RETURN, clinic.CONSENT)),
+                    ("POST", (clinic.CONFIRM, clinic.SUBMIT)),
+                ],
+                "token": [("POST", (clinic.TOKEN,))],
+            }
+        )
     blocks = []
     for route in plan:
         rules = []
@@ -195,7 +223,7 @@ def render(authority, plan):
         }}""")
         blocks.append(f"""https://{authority} {{
     bind unix//run/ingress/{route.listener}.sock
-    import clinic_tls
+    {"import clinic_tls" if clinic else ""}
     route {{
         request_header -X-DOD-Clinic
         request_header -X-DOD-Authority

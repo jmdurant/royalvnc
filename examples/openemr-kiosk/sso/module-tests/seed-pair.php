@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 use OpenEMR\Common\Acl\AclExtended;
 use OpenEMR\Common\Auth\AuthUtils;
-use OpenEMR\Common\Auth\OpenIDConnect\Repositories\ClientRepository;
-use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Modules\WorkspaceSso\StaffDirectory;
 
 $base = getcwd();
@@ -46,26 +44,7 @@ new AuthUtils('api');
 $client = 'workspace-secondary';
 $callback = 'https://second.example.invalid/workspace/callback';
 sqlStatementNoLog("UPDATE oauth_clients SET is_enabled=0 WHERE client_id='ordinary-test'");
-function clinician(string $username, string $staffEmail): array
-{
-    sqlStatementNoLog("INSERT INTO users(username, fname, lname, active, authorized, google_signin_email)
-        VALUES (?, 'Synthetic', 'Clinician', 1, 1, ?)", [$username, $staffEmail]);
-    $staff_id = (int) sqlQueryNoLog("SELECT id FROM users WHERE username=?", [$username])['id'];
-    if ($staff_id <= 1) {
-        exit(1);
-    }
-    sqlStatementNoLog("INSERT INTO users_secure(id,username,password,last_update_password) VALUES(?,?,?,NOW())",
-        [$staff_id, $username, password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT)]);
-    sqlStatementNoLog("INSERT INTO `groups` (name,user)
-        SELECT name, ? FROM `groups` WHERE user=?", [$username, 'labclinician']);
-    UuidRegistry::createMissingUuidForRow('users', 'id', $staff_id);
-    $uuid = UuidRegistry::uuidToString(sqlQueryNoLog("SELECT uuid FROM users WHERE id=?", [$staff_id])['uuid']);
-    AclExtended::setUserAro(['Clinicians'], $username, 'Synthetic', '', 'Clinician');
-    if (AclExtended::aclGetGroupTitles($username) !== ['Clinicians']) {
-        throw new RuntimeException('Expected clinician-only ACL');
-    }
-    return compact('staff_id', 'username', 'staffEmail', 'uuid');
-}
+require __DIR__ . '/pair-fixtures.php';
 $primary = clinician('labfirst', 'first@alias.invalid');
 $secondary = clinician('labsecond', 'second@alias.invalid');
 // The retained clinical account is never touched. Only the disposable
@@ -103,19 +82,7 @@ echo "PASS administrator, clinician, multiple groups and inactive exclusion\n";
 $primary['callback'] = $first['callback'];
 $primary['client'] = $first['client'];
 $primary['secret'] = $first['secret'];
-$repo = new ClientRepository();
-$secret = $repo->generateClientSecret();
-$repo->insertNewClient($client, [
-    'client_secret'=>$secret, 'client_role'=>'user', 'client_name'=>'Second synthetic desk',
-    'registration_access_token'=>null, 'registration_client_uri_path'=>null,
-    'contacts'=>'lab@example.invalid', 'redirect_uris'=>[$callback],
-    'grant_types'=>'authorization_code', 'scope'=>$scopes,
-], 'default');
-sqlStatementNoLog('UPDATE oauth_clients SET is_enabled=1 WHERE client_id=?', [$client]);
-if (!$repo->validateClient($client, $secret, 'authorization_code')
-    || (int) sqlQueryNoLog('SELECT COUNT(*) AS n FROM oauth_clients WHERE is_enabled=1')['n'] !== 2) {
-    exit(1);
-}
+$secret = secondClient($client, $callback, $scopes);
 $second = $secondary + compact('client','callback','secret');
 file_put_contents("$base/pair.json", json_encode([$first['client']=>$primary,$client=>$second], JSON_THROW_ON_ERROR));
 echo "PASS two synthetic clinicians and two dedicated registrations on one empty clinic\n";

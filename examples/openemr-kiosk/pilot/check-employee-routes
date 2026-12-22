@@ -44,6 +44,12 @@ DOD_EMPLOYEE_ROUTES=enabled python3 -B render-routes "$stage/controller" >/dev/n
 phase=installed-files
 cmp -s private/routes/employees.caddy "$edge/private/routes/employees.caddy"
 cmp -s private/routes/proxy.crt "$edge/private/routes/proxy.crt"
+if [[ -s private/clinical/clinic.caddy ]]; then
+    cmp -s private/clinical/clinic.caddy "$edge/private/clinical/clinic.caddy"
+    cmp -s Caddyfile "$edge/Caddyfile"
+elif [[ -s "$edge/private/clinical/clinic.caddy" ]]; then
+    exit 1
+fi
 cmp -s deployment.json "$source_dir/deployment.json"
 cmp -s deployment.json "$edge/deployment.json"
 phase=isolated-caddy
@@ -105,6 +111,7 @@ def controller_report(cfg, app, mode="stage"):
         for name in (
             "pilot/deployment.py",
             "pilot/render-routes",
+            "pilot/clinic_routes.py",
             "pilot/Caddyfile",
             "tests/check_employee_edge.py",
             "netbird/pilot.py",

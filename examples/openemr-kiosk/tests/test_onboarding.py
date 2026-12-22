@@ -450,9 +450,6 @@ class OnboardingTests(unittest.TestCase):
         return change, change.prepare(self.site)
 
     def test_named_application_operator_plan_load_and_release(self):
-        command = runpy.run_path(
-            str(Path(activation.__file__).with_name("activate-roster"))
-        )
         self.candidate = replace(
             self.site, additional_desktops=self.candidate.additional_desktops[1:]
         )
@@ -474,7 +471,15 @@ class OnboardingTests(unittest.TestCase):
                 ],
             }
         )
-        revision = proposal["revision"]
+        self.verify_activation(proposal["revision"], 0)
+
+    def test_clinical_and_named_application_operator_plan_load_and_release(self):
+        self.verify_activation(self.save()["revision"], 1)
+
+    def verify_activation(self, revision, index):
+        command = runpy.run_path(
+            str(Path(activation.__file__).with_name("activate-roster"))
+        )
         change, _ = self.transition({"revision": revision})
         layout = change.layout
         roster.save(layout.config / "oauth-client-profiles.json", self.scopes)
@@ -496,7 +501,7 @@ class OnboardingTests(unittest.TestCase):
         services = self.enterContext(patch.object(activation, "Services")).return_value
         rows = command["changes"](self.review, revision, self.site)
         with (
-            patch.dict(self.people[0], {"groups": ["Administrators"]}),
+            patch.dict(self.people[index], {"groups": ["Administrators"]}),
             self.assertRaises(ValueError),
         ):
             command["changes"](self.review, revision, self.candidate)
@@ -512,7 +517,10 @@ class OnboardingTests(unittest.TestCase):
         plan = {"candidate": self.candidate.fingerprint(), "changes": rows}
         self.assertEqual(request("plan", self.site, **plan).site, self.candidate)
         services.stop.assert_not_called()
-        with patch.dict(rows[0], {"warm": True}), self.assertRaises(ValueError):
+        with (
+            patch.dict(rows[0], {"warm": not rows[0]["warm"]}),
+            self.assertRaises(ValueError),
+        ):
             request("load", self.site, **plan)
         self.assertFalse(layout.hold.exists())
         self.assertEqual(request("load", self.site, **plan).site, self.candidate)
@@ -532,8 +540,10 @@ class OnboardingTests(unittest.TestCase):
         self.assertTrue(layout.hold.exists())
         services.confirm.side_effect = None
         result = request("release", self.candidate, outcome="candidate", report=report)
-        self.assertEqual(len(result.desks), 2)
-        self.assertEqual(len(result.clinic["bindings"]), 1)
+        self.assertEqual(len(result.desks), len(self.candidate.profiles()))
+        self.assertEqual(
+            len(result.clinic["bindings"]), len(self.candidate.clinicians())
+        )
         self.assertFalse(layout.hold.exists())
 
     def test_release_requires_approval_again_and_never_replays(self):

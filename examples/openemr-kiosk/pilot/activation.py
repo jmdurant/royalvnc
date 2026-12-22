@@ -491,6 +491,11 @@ class Services:
                 for d in records.desks.values()
             )
         )
+        if len(records.site.clinicians()) > 1:
+            from pilot import clinic_relay
+
+            clinic_relay.verify(records.site)
+            clinic_relay.probe(records.site)
         for member in records.site.profiles()[1:]:
             net = secondary_network.load(str(member.vmid))
             require(net.member == member)
@@ -545,9 +550,6 @@ def dispatch(action, profile, revision, stream):
     require(action in ("plan", "load"))
     prepared = change.prepare(site)
     before, _, after, _ = prepared
-    # The retained Mac has one clinical connection. A second clinical guest
-    # must first have independent API relays in the retained supervisor.
-    require(all(m.application for m in after.site.profiles()[1:]))
     request = decode(stream.read(65537))
     require(request["candidate"] == after.site.fingerprint())
     reviewed_rows = roster.private(
@@ -565,6 +567,7 @@ def dispatch(action, profile, revision, stream):
         uid = after.access["bindings"][asset(desk)]["google_id"]
         require(
             item["vmid"] == desk.vmid
+            and item["application"] == (member.application or "OpenEMR")
             and item["email"] == desk.email
             and item["subject"] == hashlib.sha256(uid.encode("ascii")).hexdigest()
             and item["warm"] is (desk in after.selected)

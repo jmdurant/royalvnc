@@ -371,6 +371,38 @@ class DeploymentTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     manager.clinician(cfg, bad)
         lease.assert_not_called()
+        row["secret"] = "dedicated-test"
+        loaded = {"server": cfg.origin("clinic"), "bindings": {asset(desk): row}}
+        (self.folder / "clinic.json").write_text(json.dumps(loaded))
+        expected = dict(
+            request,
+            action="registration",
+            digest=hashlib.sha256(row["secret"].encode()).hexdigest(),
+        )
+        with (
+            patch.object(
+                manager,
+                "identity_records",
+                return_value=(
+                    {
+                        "bindings": {
+                            asset(desk): {"policy": "google", "google_id": "321"}
+                        }
+                    },
+                    loaded,
+                ),
+            ) as identity,
+            patch.object(policy, "subject", return_value=None),
+        ):
+            self.assertEqual(manager.clinician(cfg, expected), "321")
+            for action in ("claim", "check", "active", "preflight"):
+                with self.assertRaises(ValueError):
+                    manager.clinician(cfg, dict(expected, action=action))
+            with self.assertRaises(ValueError):
+                manager.clinician(cfg, dict(expected, digest="b" * 64))
+            identity.return_value = (identity.return_value[0], {"bindings": {}})
+            with self.assertRaises(ValueError):
+                manager.clinician(cfg, expected)
         self.assertEqual(manager.clinician(cfg, request), "321")
         lease.assert_called_once_with(member, desk, asset(desk), request["digest"])
         (folder / "1.json").unlink()
@@ -580,20 +612,70 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 deployment.load(self.path)
 
-    def test_supervisor_uses_only_profile_targets(self):
-        multiple = workspace.Workspace(self.pair())
-        for action in (
-            multiple.install,
-            multiple.install_clinic,
-            multiple.supervise,
-            multiple.supervisor_links,
-            multiple.clinic_link,
+    def test_profile_selects_both_private_api_paths_and_checks_each_tls_reply(self):
+        site = replace(
+            self.pair(),
+            additional_desktops=(
+                *self.application_site().additional_desktops,
+                *self.pair().additional_desktops,
+            ),
+        )
+        primary, office, secondary = site.profiles()
+        app = workspace.Workspace(site)
+        root = self.folder.resolve()
+        remote = "/home/operator/dod-private-edge/private/links"
+        with (
+            patch.object(workspace, "BASE", root),
+            patch.object(app, "controller_ssh", return_value=(["ssh"], "host")),
+            patch.object(app, "manager_ssh", return_value=["ssh"]),
+            patch.object(
+                workspace,
+                "output",
+                side_effect=["ready", str(workspace.MANAGER_LINKS), remote],
+            ),
         ):
-            with (
-                self.subTest(action=action.__name__),
-                self.assertRaisesRegex(ValueError, "Separate clinic relays"),
-            ):
-                action()
+            _, manager = app.supervisor_links()
+            link = app.clinic_link()
+        self.assertEqual(manager.count("-R"), 4)
+        self.assertEqual(link.count("-L"), 3)
+        self.assertEqual(link.count("-R"), 3)
+        for m in (primary, secondary):
+            self.assertIn(
+                f"/run/dod-clinic-guests/{m.vmid}.sock:{root}/tls-{m.vmid}.sock",
+                manager,
+            )
+            self.assertIn(
+                f"{remote}/{m.clinic_route()}.sock:{root}/api-{m.vmid}.sock", link
+            )
+            self.assertIn(
+                f"{root}/tls-{m.vmid}.sock:{Path(remote).parent}/ingress/{m.clinic_route()}.sock",
+                link,
+            )
+        self.assertNotIn(f"/{office.vmid}.sock", str(manager))
+        with self.assertRaises(ValueError):
+            office.clinic_route()
+        self.path.write_text(json.dumps(site.settings()))
+        self.assertEqual(
+            self.cli("primary-network").split()[-1],
+            f"UNIX-CONNECT:/run/dod-clinic-guests/{primary.vmid}.sock",
+        )
+        self.path.write_text(json.dumps(self.application_site().settings()))
+        self.assertEqual(
+            self.cli("primary-network").split()[-1],
+            f"TCP4:127.0.0.1:{primary.clinic_port}",
+        )
+        replies = [m.fingerprint() for m in (site, primary, secondary)]
+        with patch.object(workspace, "output", side_effect=replies) as out:
+            self.assertTrue(app.clinic_check())
+            self.assertIn("--unix-socket", out.call_args.args[0])
+        with patch.object(
+            workspace, "output", side_effect=[replies[0], replies[2], replies[1]]
+        ):
+            self.assertFalse(app.clinic_check())
+        with self.assertRaises(ValueError):
+            workspace.relay_flags(site, Path("/long" + "a" * 100), root)
+
+    def test_supervisor_uses_only_profile_targets(self):
         app = workspace.Workspace(self.cfg)
         host = "vpn-west.lab.ts.net."
         peers = {
@@ -625,9 +707,9 @@ class DeploymentTests(unittest.TestCase):
         site = self.application_site()
         primary, extra = site.profiles()
         supervisor = workspace.Workspace(site)
-        self.assertEqual(workspace.single_clinic(site), primary)
+        self.assertEqual(site.clinicians(), (primary,))
         with self.assertRaises(ValueError):
-            workspace.single_clinic(extra)
+            extra.clinicians()
         with (
             patch.object(supervisor, "controller_ssh", return_value=(["ssh"], "host")),
             patch.object(supervisor, "manager_ssh", return_value=["ssh"]),

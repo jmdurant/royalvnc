@@ -11,6 +11,15 @@ if [ "$(id -u)" = 0 ]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
 live=0
 retained=0
 pair=0
+retained_pair=0
+if [ "${1:-}" = --retained-pair ]; then
+    shift
+    [[ "$#" -ge 3 && "$1" != --* ]] || exit 2
+    unset PYTHONOPTIMIZE
+    retained_pair=1
+    live=1
+    export DOD_LAB_EMAIL=one@example.invalid
+fi
 unset DOD_PAIR_EDGE
 if [ "${1:-}" = --pair-vms ]; then
     : "${DOD_PAIR_VMS:?Set DOD_PAIR_VMS to two isolated clinic VM numbers, separated by a comma}"
@@ -40,7 +49,7 @@ if [ "${1:-}" = --live-google ]; then
     live=1
     shift
 fi
-flutter=0
+flutter=$retained_pair
 assigned=0
 if [ "${1:-}" = --assigned ]; then
     live=1
@@ -54,7 +63,7 @@ if [ "${1:-}" = --flutter-guest ] || [ "$assigned" = 1 ]; then
     flutter=1
     shift
     [ "$#" -ge 3 ] || { echo 'Expected --flutter-guest ARCHIVE MANIFEST MODULES...' >&2; exit 2; }
-elif [ "$live" = 1 ] && [ "$#" -ne 1 ]; then
+elif [ "$live" = 1 ] && [ "$retained_pair" = 0 ] && [ "$#" -ne 1 ]; then
     echo 'Expected --live-google ARCHIVE' >&2
     exit 2
 fi
@@ -126,7 +135,10 @@ if [ "$assigned" = 1 ]; then
     if [ "$retained" = 1 ]; then touch retained-clinic; fi
 fi
 cp "$here/seed.php" .
-if [ "$retained" = 0 ]; then
+if [ "$retained_pair" = 1 ]; then
+    touch retained-clinic retained-drill
+    python3 -B "$here/retained-pair.py" prepare
+elif [ "$retained" = 0 ]; then
     cp "$here/transport.php" .
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out issuer.pem 2>/dev/null
 fi
@@ -204,6 +216,17 @@ UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id
 JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id
 WHERE a.value='labclinician' AND a.section_value='users';
 SQL
+    if [ "$retained_pair" = 1 ]; then
+        phase=retained-pair
+        lab_php seed.php >seed.log 2>&1
+        touch clinic-ready
+        lab_php "$here/seed-secondary.php"
+        mariadb-admin --no-defaults --protocol=socket --socket="$LAB/mysql.sock" shutdown
+        wait "$db_pid"
+        db_pid=""
+        python3 -B "$here/retained-pair.py" verify
+        exit 0
+    fi
     if [ "$retained" = 1 ]; then
         lab_php seed.php >seed.log 2>&1
         test "$(db -N -e 'SELECT COUNT(*) FROM patient_data')" = 0

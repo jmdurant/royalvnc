@@ -18,7 +18,9 @@ PY
 image=$(docker image inspect "${DOD_CADDY_IMAGE:-practice-local-caddy}" --format '{{.Id}}')
 [[ $image =~ ^sha256:[a-f0-9]{64}$ ]]
 [[ $DOD_DNS_FILE =~ ^/[-A-Za-z0-9_./]+$ ]]
-mkdir -p private/data private/links
+mkdir -p private/data private/links private/ingress
+[[ ! -L private/ingress && -O private/ingress ]]
+chmod 700 private/ingress
 chmod 700 private private/data private/links
 [[ ! -L private/links && -O private/links ]]
 controller="${DOD_CONTROLLER_DIR:-$HOME/dod-netbird-pilot}"

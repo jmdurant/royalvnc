@@ -9,11 +9,23 @@ use OpenEMR\Common\Uuid\UuidRegistry;
 $base = getcwd();
 if (PHP_SAPI !== 'cli' || getenv('LAB') !== $base || !is_file('isolated-lab')
     || !is_file('clinic-ready') || !is_file('retained-clinic')
+    || is_file('pair-lab') || is_file('mounted') || is_file('transport.php')
+    || ini_get('pdo_mysql.default_socket') !== "$base/mysql.sock"
     || ini_get('mysqli.default_socket') !== "$base/mysql.sock") {
     exit(1);
 }
 $settings = json_decode(file_get_contents('assigned-desktop'), true, 8, JSON_THROW_ON_ERROR);
-$fixture = json_decode(file_get_contents('fixture.json'), true, 8, JSON_THROW_ON_ERROR);
+$ids = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+if (!is_array($ids) || !array_is_list($ids) || count($ids) > 7 || count(array_unique($ids)) !== count($ids)) {
+    exit(1);
+}
+$folders = [$base];
+foreach ($ids as $vmid) {
+    if (!is_int($vmid) || $vmid < 100 || $vmid > 999999999) {
+        exit(1);
+    }
+    $folders[] = "$base/registrations/$vmid";
+}
 $root = "$base/openemr";
 $_SERVER['DOCUMENT_ROOT'] = $root;
 $_SERVER['SCRIPT_FILENAME'] = "$root/oauth2/authorize.php";
@@ -31,31 +43,47 @@ if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab') {
     exit(1);
 }
 $repo = new ClientRepository();
-$client = $repo->getRawClientRow($settings['client']);
-$user = sqlQueryNoLog("SELECT id,uuid,google_signin_email FROM users WHERE username='labclinician' AND active=1");
-$checks = [
-    'empty clinic' => (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] === 0,
-    'SSO module enabled' => (int) sqlQueryNoLog("SELECT mod_active FROM modules WHERE mod_directory='oe-module-workspace-sso'")['mod_active'] === 1,
-    'clinic origin' => sqlQueryNoLog("SELECT gl_value FROM globals WHERE gl_name='site_addr_oath'")['gl_value'] === $settings['clinic'],
-    'staff mapping' => $fixture['staffEmail'] === $user['google_signin_email']
-        && $fixture['uuid'] === UuidRegistry::uuidToString($user['uuid']),
-    'assigned client' => $client && $client['client_role'] === 'user' && (int) $client['is_enabled'] === 1
-        && (int) $client['skip_ehr_launch_authorization_flow'] === 0 && (int) $client['is_confidential'] === 1
-        && $client['grant_types'] === 'authorization_code'
-        && (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM oauth_clients WHERE is_enabled=1")['n'] === 1,
-    'registered callback' => $client && $client['redirect_uri'] === $settings['callback'] && $fixture['callback'] === $settings['callback'],
-    'client secret' => $client && $repo->validateClient($settings['client'], $fixture['secret'], 'authorization_code'),
-];
-$expected = explode(' ', trim(file_get_contents("$base/scopes")));
-$actual = explode(' ', $client['scope'] ?? '');
-sort($expected);
-sort($actual);
-$checks['provider scopes'] = $actual === $expected && !in_array('offline_access', $actual, true);
-foreach ($checks as $name => $ok) {
-    echo ($ok ? 'PASS ' : 'FAIL ') . "$name\n";
-}
-if (in_array(false, $checks, true)) {
-    exit(1);
+$staff = [];
+$clients = [];
+foreach ($folders as $folder) {
+    $fixture = json_decode(file_get_contents("$folder/fixture.json"), true, 8, JSON_THROW_ON_ERROR);
+    $assignment = json_decode(file_get_contents("$folder/assigned-desktop"), true, 8, JSON_THROW_ON_ERROR);
+    $client = $repo->getRawClientRow($assignment['client']);
+    $user = sqlQueryNoLog("SELECT id,uuid,google_signin_email,username FROM users
+        WHERE LOWER(HEX(uuid))=? AND active=1 AND authorized=1", [str_replace('-', '', $fixture['uuid'])]);
+    $checks = [
+        'empty clinic' => (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] === 0,
+        'SSO module enabled' => (int) sqlQueryNoLog("SELECT mod_active FROM modules WHERE mod_directory='oe-module-workspace-sso'")['mod_active'] === 1,
+        'clinic origin' => sqlQueryNoLog("SELECT gl_value FROM globals WHERE gl_name='site_addr_oath'")['gl_value'] === $settings['clinic'],
+        'staff mapping' => $user && ($folder !== $base || $user['username'] === 'labclinician')
+            && $assignment['clinic'] === $settings['clinic'] && $assignment['google_return'] === $settings['google_return']
+            && ($fixture['client'] ?? ($folder === $base ? $assignment['client'] : null)) === $assignment['client']
+            && $fixture['staffEmail'] === $user['google_signin_email']
+            && $fixture['uuid'] === UuidRegistry::uuidToString($user['uuid']),
+        'assigned client' => $client && $client['client_role'] === 'user' && (int) $client['is_enabled'] === 1
+            && (int) $client['skip_ehr_launch_authorization_flow'] === 0 && (int) $client['is_confidential'] === 1
+            && $client['grant_types'] === 'authorization_code'
+            && (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM oauth_clients WHERE is_enabled=1")['n'] === count($folders),
+        'registered callback' => $client && $client['redirect_uri'] === $assignment['callback'] && $fixture['callback'] === $assignment['callback'],
+        'client secret' => $client && $repo->validateClient($assignment['client'], $fixture['secret'], 'authorization_code'),
+    ];
+    $expected = explode(' ', trim(file_get_contents("$base/scopes")));
+    $actual = explode(' ', $client['scope'] ?? '');
+    sort($expected);
+    sort($actual);
+    $checks['provider scopes'] = $actual === $expected && !in_array('offline_access', $actual, true);
+    foreach ($checks as $name => $ok) {
+        echo ($ok ? 'PASS ' : 'FAIL ') . "$name\n";
+    }
+    if (in_array(false, $checks, true)) {
+        exit(1);
+    }
+    if ((int)$user['id'] < 1 || in_array($user['id'], $staff, true)
+        || in_array($assignment['client'], $clients, true)) {
+        exit(1);
+    }
+    $staff[] = $user['id'];
+    $clients[] = $assignment['client'];
 }
 if ($argc === 1) {
     exit(0);
@@ -81,7 +109,9 @@ if ($argv[1] === 'configure' && $current() !== $id) {
     }
     sqlStatementNoLog("UPDATE globals SET gl_value=? WHERE gl_name='google_signin_client_id' AND gl_value=?", [$id, $previous]);
 }
-if ($current() !== $id || (int)$user['id'] < 1) {
+if ($current() !== $id) {
     exit(1);
 }
-echo 'STAFF ' . (int)$user['id'] . "\n";
+foreach ($staff as $staffId) {
+    echo 'STAFF ' . (int)$staffId . "\n";
+}

@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import deployment
+from clinic_routes import clinical_routes
 
 
 def output(*args):
@@ -104,6 +105,9 @@ def check():
         ):
             raise ValueError("Incorrect virtual host or upstream TLS name")
     (folder / "employees.caddy").write_text(routes)
+    clinical = folder / "clinical"
+    clinical.mkdir(mode=0o700)
+    (clinical / "clinic.caddy").write_text(clinical_routes(pair))
     root = Path.cwd()
     subprocess.run(
         [
@@ -124,6 +128,8 @@ def check():
             "/tmp:mode=1777,nosuid,nodev,noexec",
             "-v",
             str(folder) + ":/run/routes:ro",
+            "-v",
+            str(clinical) + ":/run/clinical:ro",
             "-v",
             str(cert) + ":/run/controller.crt:ro",
             "-v",

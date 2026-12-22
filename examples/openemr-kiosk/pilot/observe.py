@@ -40,10 +40,11 @@ START TRANSACTION READ ONLY;
 SET @staff = (SELECT id FROM users WHERE uuid=UNHEX('{staff}'));
 SET @username = (SELECT username FROM users WHERE id=@staff);
 SET @uuid = (SELECT LOWER(HEX(uuid)) FROM users WHERE id=@staff);
-SET @client = (SELECT client_id FROM oauth_clients WHERE is_enabled=1);
+SET @client = (SELECT client_id FROM oauth_clients WHERE is_enabled=1 AND BINARY client_id='{client}');
 SELECT
     (SELECT COUNT(*) FROM patient_data),
     @uuid IS NOT NULL AND @client = '{client}' AND
+        (SELECT COUNT(*) FROM oauth_clients WHERE is_enabled=1)={expected} AND
         (SELECT SHA2(scope,256) FROM oauth_clients WHERE client_id=@client) = '{scope_hash}',
     (SELECT COUNT(*) FROM api_log WHERE request_url LIKE '%/workspace-authorize%'),
     (SELECT COUNT(*) FROM log WHERE user=@username
@@ -87,17 +88,15 @@ FIELDS = (
 )
 
 
-def counts(cfg):
+def counts(cfg, *, site=None):
     for name in ("isolated-lab", "retained-clinic", "clinic-ready", "assigned-desktop"):
         clinic.owned(clinic.LAB / name)
-    clinic.require(
-        json.loads((clinic.LAB / "assigned-desktop").read_bytes())
-        == cfg.clinic_settings()
-    )
+    site = site or cfg
+    record = clinic.retained_fixture(cfg, site=site)
     clinic.require(re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,79}", cfg.provider_client))
     path = clinic.LAB / "fixture.json"
     clinic.owned(path)
-    staff = uuid.UUID(json.loads(path.read_bytes())["uuid"]).hex
+    staff = uuid.UUID(record["uuid"]).hex
     registered = clinic.LAB / "scopes"
     clinic.owned(registered)
     scopes = registered.read_bytes().strip()
@@ -117,6 +116,7 @@ def counts(cfg):
         ],
         input=SQL.format(
             client=cfg.provider_client,
+            expected=len(site.clinicians()),
             staff=staff,
             scope_hash=hashlib.sha256(scopes).hexdigest(),
         ).encode(),
@@ -124,6 +124,17 @@ def counts(cfg):
         stderr=subprocess.DEVNULL,
     )
     return parse_counts(row)
+
+
+def drained(site):
+    for member in site.clinicians():
+        row = counts(member, site=site)
+        clinic.require(
+            not any(
+                row[k]
+                for k in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
+            )
+        )
 
 
 def parse_counts(row):

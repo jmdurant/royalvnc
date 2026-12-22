@@ -46,8 +46,7 @@ CONFIRM = OAUTH + "workspace-confirm"
 CONSENT = OAUTH + "scope-authorize-confirm"
 SUBMIT = OAUTH + "device/code"
 TOKEN = OAUTH + "token"
-SEARCH = API + "fhir/Patient"
-PRIVILEGED = API + "fhir/LicenseVerification/access"
+SEARCH, PRIVILEGED = deployment.CLINIC_READ_PATHS
 # This origin is fixed by the guest's loopback-only application server.
 GUEST = "http://127.0.0.1:8765"
 FORM = "application/x-www-form-urlencoded"
@@ -244,14 +243,22 @@ def database(cfg):
             db.wait(timeout=30)
 
 
-def preflight(web=None, configure=False):
+def preflight(web=None, configure=False, *, site=None):
     env = {"LAB": str(LAB), "PATH": os.environ["PATH"]}
     args = ["php", *php_options(), str(HERE / "check-clinic.php")]
     if web:
         env["DOD_CLINIC_CLIENT"] = web["client_id"]
         args.append("configure" if configure else "verify")
+    members = site.clinicians() if site else ()
+    files = [m.vmid for m in members[1:]]
     proc = subprocess.run(
-        args, cwd=LAB, env=env, capture_output=True, timeout=25, check=False
+        args,
+        cwd=LAB,
+        env=env,
+        input=json.dumps(files).encode(),
+        capture_output=True,
+        timeout=25,
+        check=False,
     )
     checks = re.findall(rb"^(?:PASS|FAIL) [a-zA-Z ]+$", proc.stdout, re.MULTILINE)
     (LAB / "preflight.log").write_bytes(b"\n".join(checks) + b"\n")
@@ -259,12 +266,16 @@ def preflight(web=None, configure=False):
         print(line.decode())
     require(
         proc.returncode == 0
-        and len(checks) == 8
+        and len(checks) == 8 * (1 + len(files))
         and all(s.startswith(b"PASS ") for s in checks)
     )
     if web:
-        (staff,) = re.findall(rb"^STAFF ([1-9][0-9]*)$", proc.stdout, re.MULTILINE)
-        return int(staff)
+        ids = [
+            int(x)
+            for x in re.findall(rb"^STAFF ([1-9][0-9]*)$", proc.stdout, re.MULTILINE)
+        ]
+        require(len(set(ids)) == len(ids) == 1 + len(files))
+        return dict(zip(members, ids)) if members else ids[0]
 
 
 def manager_request(fixture, action, digest):
@@ -374,6 +385,15 @@ class Clinic:
         self.cleanup_pending = False
         self.next_check = 0
 
+    def revocation(self):
+        row = {"client": self.cfg.provider_client, "uuid": self.fixture["uuid"]}
+        if (
+            getattr(self.site, "additional_desktops", ())
+            and self.cfg.vmid != self.site.vmid
+        ):
+            row["vmid"] = self.cfg.vmid
+        return row
+
     def revoke(self):
         # One isolated synthetic user/client pair. Drop local authorization
         # first. Do not issue a replacement until OpenEMR confirms cleanup.
@@ -383,9 +403,7 @@ class Clinic:
             ["php", *php_options(), str(HERE / "revoke-clinic.php")],
             cwd=LAB,
             env={"PATH": os.environ["PATH"], "LAB": str(LAB)},
-            input=json.dumps(
-                {"client": self.cfg.provider_client, "uuid": self.fixture["uuid"]}
-            ).encode(),
+            input=json.dumps(self.revocation()).encode(),
             timeout=8,
             capture_output=True,
             check=True,
@@ -940,6 +958,10 @@ class Handler(BaseHTTPRequestHandler):
         )
         role = self.one("X-DOD-Clinic")
         require(role in self.server.roles)
+        if role == "site":
+            require(self.command == "GET" and self.path == "/_pilot/site")
+            (profile,) = {app.site.fingerprint() for app in site.clients.values()}
+            return self.reply(200, profile.encode())
         if role == "check":
             app = self.server.desktop
             require(self.command == "GET" and self.path == "/_pilot/clinic")
@@ -1038,6 +1060,8 @@ class Server(socketserver.UnixStreamServer):
             if desktop is None or len(signins.clients) == 1
             else set()
         )
+        if desktop is None:
+            self.roles.add("site")
         if desktop is not None:
             require(
                 signins.clients.get(desktop.cfg.provider_client) is desktop
@@ -1119,19 +1143,33 @@ def listeners(shared, assignments):
         yield poll
 
 
-def serve(app, db):
-    # Covers process crashes and unclean shutdowns before opening the socket.
-    app.revoke()
-    if SOCKET.exists():
-        owned(SOCKET, stat.S_ISSOCK)
-        SOCKET.unlink()
-    with listeners(SOCKET, [(app, SOCKET, LAB)]) as poll:
-        try:
+def release_socket(path):
+    if path.exists() or path.is_symlink():
+        owned(path, stat.S_ISSOCK)
+        with socket.socket(socket.AF_UNIX) as probe:
+            require(probe.connect_ex(str(path)) == errno.ECONNREFUSED)
+        path.unlink()
+
+
+def serve(apps, db):
+    # Cover crashes before opening any socket. Attempt every cleanup even
+    # when an earlier user has a broken registration or the worker failed.
+    apps = tuple(apps)
+    SignIns(apps)
+    assignments = []
+    with ExitStack() as shutdown:
+        for app in apps:
+            shutdown.callback(lambda a=app: db.poll() is None and a.revoke())
+        for app in apps:
+            app.revoke()
+            path = SOCKET if len(apps) == 1 else BASE / app.cfg.clinic_socket("api")
+            assignments.append((app, path, registration_folder(app.site, app.cfg)))
+        for path in {SOCKET, *(path for _, path, _ in assignments)}:
+            release_socket(path)
+        with listeners(SOCKET, assignments) as poll:
             while db.poll() is None:
                 poll()
-        finally:
-            if db.poll() is None:
-                app.revoke()
+        raise RuntimeError("Clinic database exited")
 
 
 def rehearse(app):
@@ -1169,24 +1207,81 @@ def rehearse(app):
     print("PASS repeated confirmation refused")
 
 
-def retained_fixture(cfg):
+def registration_folder(site, cfg):
+    require(cfg in site.clinicians())
+    if cfg.vmid == site.vmid:
+        return LAB
+    root = LAB / "registrations"
+    folder = root / str(cfg.vmid)
+    for path in (root, folder):
+        owned(path, stat.S_ISDIR)
+    for name in ("fixture.json", "assigned-desktop"):
+        path = folder / name
+        owned(path)
+        require(path.stat().st_nlink == 1 and 0 < path.stat().st_size <= 16384)
+    return folder
+
+
+def retained_fixture(cfg, *, site=None):
     """The original kit stored the client only in its validated assignment."""
+    folder = registration_folder(site or cfg, cfg)
     fixture = json.loads(
-        (LAB / "fixture.json").read_bytes(), object_pairs_hook=deployment.unique
+        (folder / "fixture.json").read_bytes(), object_pairs_hook=deployment.unique
     )
     settings = json.loads(
-        (LAB / "assigned-desktop").read_bytes(), object_pairs_hook=deployment.unique
+        (folder / "assigned-desktop").read_bytes(), object_pairs_hook=deployment.unique
     )
     require(settings == cfg.clinic_settings() and fixture["callback"] == cfg.callback())
-    require(fixture.setdefault("client", settings["client"]) == cfg.provider_client)
+    if folder == LAB:
+        fixture.setdefault("client", settings["client"])
+    require(fixture["client"] == cfg.provider_client)
     return fixture
+
+
+def registrations(site):
+    records = {m: retained_fixture(m, site=site) for m in site.clinicians()}
+    if len(records) > 1:
+        for field in ("secret", "uuid", "staffEmail"):
+            values = [row[field] for row in records.values()]
+            require(all(isinstance(v, str) and v for v in values))
+            require(
+                len({v if field == "secret" else v.casefold() for v in values})
+                == len(records)
+            )
+    return records
+
+
+def retained_apps(site, web, *, configure=False):
+    records = registrations(site)
+    multiple = len(records) > 1
+    staff = preflight(web, configure=configure, site=site if multiple else None)
+    apps = []
+    for cfg, fixture in records.items():
+        uid = subject(
+            cfg,
+            fixture,
+            "registration" if multiple else "preflight",
+            hashlib.sha256(fixture["secret"].encode()).hexdigest()
+            if multiple
+            else None,
+            site=site,
+        )
+        app = Clinic(
+            cfg, web, staff[cfg] if multiple else staff, fixture, uid, site=site
+        )
+        if multiple:
+            app.registration()
+        apps.append(app)
+    if multiple:
+        SignIns(apps)
+    return apps
 
 
 def main(action):
     os.umask(0o077)
     require(action in ("offline", "configure", "rehearse", "serve"))
     site = deployment.load()
-    cfg = workspace.single_clinic(site)
+    cfg = site.clinicians()[0]
 
     def stop(*_):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1195,17 +1290,16 @@ def main(action):
     signal.signal(signal.SIGTERM, stop)
     with database(cfg) as db:
         if action == "offline":
-            preflight()
+            registrations(site)
+            preflight(site=site)
             return
-        fixture = retained_fixture(cfg)
         web = credentials(cfg, BASE / "google-web.json")
-        uid = subject(cfg, fixture, "preflight", site=site)
-        staff = preflight(web, configure=action == "configure")
-        app = Clinic(cfg, web, staff, fixture, uid, site=site)
+        apps = retained_apps(site, web, configure=action == "configure")
         if action == "serve":
-            serve(app, db)
+            serve(apps, db)
         else:
-            rehearse(app)
+            for app in apps:
+                rehearse(app)
 
 
 if __name__ == "__main__":

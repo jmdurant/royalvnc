@@ -106,7 +106,7 @@ def isolated_edge(root, links):
     ssh, host = workspace.Workspace(deployment.load()).controller_ssh()
     request = {
         "config": CONFIG + clinic_routes.render("clinic.invalid", links.plan),
-        "sockets": [s.name for s in links.sockets.values()],
+        "sockets": [r.listener + ".sock" for r in links.plan],
     }
     with subprocess.Popen(
         [*ssh, "-T", host, "python3 -Bu -c " + shlex.quote(REMOTE)],
