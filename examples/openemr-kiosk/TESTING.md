@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 interrupted assignment recovery
+
+[The optional replacement controller](maintenance/README.md#recover-an-interrupted-assignment-switch) now keeps the saved original in the scan inventory during an interrupted broker reload. Local tests exercised the real assignment files, holds, scan receipts and job transitions with simulated SSH and broker restart responses. An interrupted switch restored only the original, preserved an unrelated assignment and left the candidate blocked. A second timeout required an explicit retry. A changed original, missing report coverage, mismatched approval, changed backup, busy desktop, another administrator's hold or a concurrent roster change prevented release. An application owner change was rejected even with the same application name. The local suite passed 611 tests.
+
+The retained single-desktop manager uses advisory monitoring. This test did not install the optional controller, edit live NetBird routes or replace an enrolled VM. An operator still verifies routing and the employee's current approval.
+
 ## December 22 manager recovery copy
 
 The manager lacked room for another independent template at the existing 8,192 MiB reserve. With warm-ups paused, the one assignment held, no pending sign-ins and all 23 VMs stopped, we unloaded the two Mac agents and shut down the manager. We confirmed launchd had actually removed the services after an initial asynchronous stop. The Mac stayed up.

@@ -22,6 +22,7 @@ from broker.workspace import Workspace
 from launcher import capture, idle
 from maintenance import advisories, fleet, guest
 from maintenance.identity import asset
+from proxmox.desktop import ApplicationDesktop
 
 
 def record(status, fixed=None):
@@ -566,6 +567,154 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(read(next(self.root.glob("*.previous"))), LOCAL)
         self.assertEqual(read(self.current), self.new)
         self.assertFalse(self.candidate.exists())
+
+    def interrupted(self):
+        self.schedule()
+        self.busy = False
+        fleet.advance("tick")
+        with (
+            patch.object(os, "fchown"),
+            patch.object(fleet, "reload_broker", side_effect=TimeoutError),
+            self.assertRaises(TimeoutError),
+        ):
+            fleet.advance("switch")
+        self.assertEqual(read(self.current), self.new)
+        self.assertTrue({asset(self.new), asset(LOCAL)} <= set(fleet.inventory()))
+        self.original = self.snapshot | {"asset": asset(LOCAL), "release": "original"}
+        report = self.report | {"snapshot": self.original}
+        self.original_pin = report["fingerprint"] = fleet.fingerprint(report)
+        fleet.save(self.root / (asset(LOCAL) + ".json"), report)
+        self.receipt["scanned"][asset(LOCAL)] = self.original_pin
+        fleet.save(self.root / "refresh.json", self.receipt)
+        self.remote.reset_mock()
+        self.remote.side_effect = lambda d, op, ticket=None: (
+            self.original
+            if d == LOCAL and op == "inventory"
+            else self.answer(d, op, ticket)
+        )
+        self.enterContext(patch.object(os, "fchown"))
+        self.reload = self.enterContext(patch.object(fleet, "reload_broker"))
+        self.other = self.hold.parent / asset(self.new)
+
+    def test_rollback_after_switch_failure_keeps_candidate_quarantined(self):
+        self.interrupted()
+        fleet.rollback("original", self.original_pin)
+        self.reload.assert_called_once_with({LOCAL.email: LOCAL})
+        self.assertEqual(read(self.current), LOCAL)
+        self.assertFalse(self.hold.exists())
+        self.assertEqual(read(self.candidate), self.new)
+        self.assertTrue(self.other.is_file())
+        self.assertFalse(self.job.exists())
+        receipt = fleet.load(self.root / (self.other.read_text() + ".json"))
+        self.assertEqual(receipt["phase"], "restored")
+        self.assertEqual(receipt["rollback_review"], self.original_pin)
+        self.assertEqual(
+            [c.args[0] for c in self.remote.call_args_list if c.args[1] == "release"],
+            [LOCAL],
+        )
+        with self.assertRaisesRegex(fleet.Refusal, "existing maintenance"):
+            self.schedule()
+
+    def test_restore_requires_matching_receipt_live_inventory_and_idle_guests(self):
+        self.interrupted()
+        with self.assertRaisesRegex(fleet.Refusal, "Review inventory"):
+            fleet.rollback("original", self.expected)
+        self.original["reboot"] = True
+        with self.assertRaisesRegex(fleet.Refusal, "Guest changed"):
+            fleet.rollback("original", self.original_pin)
+        self.original["reboot"] = False
+        self.busy = True
+        with self.assertRaisesRegex(fleet.Refusal, "Original guest is busy"):
+            fleet.rollback("original", self.original_pin)
+        self.busy = False
+        self.receipt["scanned"].pop(asset(LOCAL))
+        fleet.save(self.root / "refresh.json", self.receipt)
+        with self.assertRaisesRegex(fleet.Refusal, "fresh live scan"):
+            fleet.rollback("original", self.original_pin)
+        self.reload.assert_not_called()
+        self.assertEqual(read(self.current), self.new)
+        self.assertTrue(self.hold.is_file() and self.other.is_file())
+
+    def test_rollback_retry_never_automatically_releases_guest(self):
+        self.interrupted()
+        self.reload.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            fleet.rollback("original", self.original_pin)
+        self.assertEqual(read(self.current), LOCAL)
+        self.assertEqual(fleet.load(self.job)["phase"], "rolling-back")
+        self.remote.reset_mock()
+        fleet.advance("tick")
+        for action in ("cancel", "switch"):
+            with self.assertRaisesRegex(fleet.Refusal, "Resume rollback"):
+                fleet.advance(action)
+        self.remote.assert_not_called()
+        self.assertTrue(self.hold.is_file() and self.other.is_file())
+        self.reload.side_effect = None
+        fleet.rollback("original", self.original_pin)
+        self.assertFalse(self.job.exists())
+
+    def test_rollback_refuses_changed_backup_or_holds(self):
+        self.interrupted()
+        ticket = self.hold.read_text()
+        self.other.write_text("broken")
+        with self.assertRaisesRegex(fleet.Refusal, "holds"):
+            fleet.rollback("original", self.original_pin)
+        self.other.write_text(ticket)
+        (self.root / (ticket + ".previous")).write_bytes(self.candidate.read_bytes())
+        with self.assertRaisesRegex(fleet.Refusal, "previous assignment"):
+            fleet.rollback("original", self.original_pin)
+        self.remote.assert_not_called()
+        self.reload.assert_not_called()
+
+    def test_rollback_requires_review_of_an_unchanged_guest_after_reload(self):
+        self.interrupted()
+        self.reload.side_effect = lambda _: self.original.update(reboot=True)
+        with self.assertRaisesRegex(fleet.Refusal, "Guest changed"):
+            fleet.rollback("original", self.original_pin)
+        self.assertFalse(
+            any(c.args[1] == "release" for c in self.remote.call_args_list)
+        )
+        self.assertTrue(self.hold.is_file() and self.other.is_file())
+
+    def test_changed_application_subject_is_not_a_replacement(self):
+        original = ApplicationDesktop(
+            **vars(LOCAL), application="Tools", owner="0" * 64
+        )
+        other = ApplicationDesktop(
+            **vars(self.new), application="Tools", owner="1" * 64
+        )
+        with self.assertRaisesRegex(fleet.Refusal, "Assignment scope changed"):
+            fleet.validate(original, other, {original.grant: original})
+
+    def test_rollback_keeps_an_unrelated_desktop(self):
+        write(self.root / "assignments" / "alt.json", CLOUD)
+        self.interrupted()
+        fleet.rollback("original", self.original_pin)
+        self.reload.assert_called_once_with({LOCAL.email: LOCAL, CLOUD.email: CLOUD})
+        self.assertFalse(any(c.args[0] == CLOUD for c in self.remote.call_args_list))
+        self.assertEqual(read(self.root / "assignments" / "alt.json"), CLOUD)
+
+    def test_rollback_refuses_roster_change_during_reload(self):
+        self.interrupted()
+        self.reload.side_effect = lambda _: (
+            self.hold.parent / "roster.pending"
+        ).touch()
+        with self.assertRaisesRegex(fleet.Refusal, "Roster change"):
+            fleet.rollback("original", self.original_pin)
+        self.assertFalse(
+            any(c.args[1] == "release" for c in self.remote.call_args_list)
+        )
+        self.assertTrue(self.hold.is_file() and self.other.is_file())
+
+    def test_cancel_does_not_remove_another_maintenance_hold(self):
+        self.schedule()
+        fleet.advance("tick")
+        self.hold.write_text("another")
+        self.remote.reset_mock()
+        with self.assertRaisesRegex(fleet.Refusal, "Cannot cancel"):
+            fleet.advance("cancel")
+        self.assertEqual(self.hold.read_text(), "another")
+        self.remote.assert_not_called()
 
     def test_changes_after_approval_stop_release(self):
         self.schedule()

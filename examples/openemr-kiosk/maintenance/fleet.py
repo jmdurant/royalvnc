@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from broker.assignment import directory, read
+from broker.assignment import changing, directory, index, read
 from maintenance import advisories
 from maintenance.identity import asset
 
@@ -122,9 +123,62 @@ def fingerprint(report):
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True).encode()).hexdigest()
 
 
+def owns(path, ticket):
+    """A roster change or other administrator can also close admission."""
+    try:
+        info = path.lstat()
+        return (
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o077
+            and re.fullmatch("[0-9a-f]{32}", ticket) is not None
+            and info.st_size == 32
+            and path.read_text() == ticket
+        )
+    except OSError:
+        return False
+
+
+def hold(path, ticket):
+    if not os.path.lexists(path):
+        with path.open("x") as out:
+            os.fchmod(out.fileno(), 0o600)
+            out.write(ticket)
+            out.flush()
+            os.fsync(out.fileno())
+    require(owns(path, ticket), "Maintenance hold belongs to another operation")
+
+
+def unhold(path, ticket):
+    require(owns(path, ticket), "Maintenance hold changed")
+    path.unlink()
+
+
+def previous_assignment(job):
+    ticket = job["ticket"]
+    require(re.fullmatch("[0-9a-f]{32}", ticket), "Unexpected replacement ticket")
+    previous = read(STATE / (ticket + ".previous"))
+    require(asset(previous) == job["old"], "Unexpected previous assignment")
+    return previous
+
+
+def roster_idle():
+    require(not changing(BROKER / "maintenance"), "Roster change in progress")
+
+
 def inventory():
     active = directory(BROKER / "assignments", None)
     candidates = [read(p) for p in (CONFIG / "candidates").glob("*.json")]
+    # The original can disappear from the assignments during a failed reload.
+    # Continue scanning it so recovery can require a current live review too.
+    pending = STATE / "job.json"
+    if pending.exists():
+        job = load(pending)
+        if job["phase"] in ("switching", "rolling-back") and not any(
+            asset(d) == job["old"] for d in active.values()
+        ):
+            candidates.append(previous_assignment(job))
     assets = {asset(d): d for d in [*active.values(), *candidates]}
     return assets
 
@@ -280,7 +334,7 @@ def refresh(collect=None, *, assets=None):
     return 10 if alerts else 0
 
 
-def eligible(desk, release, expected):
+def eligible(desk, release, expected, *, recovery_ticket=None):
     key = asset(desk)
     report = load(STATE / (key + ".json"))
     snap = report["snapshot"]
@@ -310,13 +364,23 @@ def eligible(desk, release, expected):
         "Arm64 EFI files missing or inconsistent with packages",
     )
     require(snap["release"] != "unlabelled", "No commissioned release label")
-    require(
-        not (BROKER / "maintenance" / key).exists()
-        or (STATE / "job.json").exists()
-        and (pending := load(STATE / "job.json"))["phase"] == "switching"
-        and pending["new"] == key,
-        "Candidate has an existing maintenance hold",
-    )
+    marker = BROKER / "maintenance" / key
+    if os.path.lexists(marker) or recovery_ticket is not None:
+        pending = load(STATE / "job.json") if (STATE / "job.json").exists() else None
+        require(
+            pending
+            and owns(marker, pending["ticket"])
+            and (
+                recovery_ticket is None
+                and pending["phase"] == "switching"
+                and pending["new"] == key
+                or recovery_ticket is not None
+                and pending["phase"] in ("switching", "rolling-back")
+                and pending["old"] == key
+                and pending["ticket"] == recovery_ticket
+            ),
+            "Candidate has an existing maintenance hold",
+        )
     require(
         snap["reboot"] is False
         and report["known_exploited"] == 0
@@ -344,7 +408,8 @@ def validate(old, new, desks):
     require(
         (old.provider, old.host, old.email, old.proxy)
         == (new.provider, new.host, new.email, new.proxy)
-        and getattr(old, "application", "") == getattr(new, "application", ""),
+        and getattr(old, "application", "") == getattr(new, "application", "")
+        and getattr(old, "owner", "") == getattr(new, "owner", ""),
         "Assignment scope changed",
     )
     if old.provider == "ec2":
@@ -360,6 +425,7 @@ def validate(old, new, desks):
 
 
 def schedule(name, release, expected, start):
+    roster_idle()
     jobfile = STATE / "job.json"
     require(not jobfile.exists(), "Complete the current replacement first")
     require(re.fullmatch(r"[a-zA-Z0-9_-]+\.json", name), "Invalid assignment filename")
@@ -369,7 +435,7 @@ def schedule(name, release, expected, start):
     desks = directory(BROKER / "assignments", None)
     validate(old, new, desks)
     require(
-        not (BROKER / "maintenance" / asset(old)).exists(),
+        not os.path.lexists(BROKER / "maintenance" / asset(old)),
         "Original is already blocked",
     )
     eligible(new, release, expected)
@@ -430,6 +496,84 @@ def reload_broker(desks):
     raise Refusal("Broker did not acknowledge the new assignments")
 
 
+def rollback(release, expected):
+    """Return from an interrupted switch only, with the original route verified."""
+    job = load(STATE / "job.json")
+    require(
+        job["phase"] in ("switching", "rolling-back"), "Expected an interrupted switch"
+    )
+    ticket = job["ticket"]
+    original = previous_assignment(job)
+    current = BROKER / "assignments" / job["name"]
+    candidate = CONFIG / "candidates" / job["name"]
+    new = read(candidate)
+    require(asset(new) == job["new"], "Candidate changed")
+    marker = BROKER / "maintenance" / job["old"]
+    other = BROKER / "maintenance" / job["new"]
+
+    def check():
+        roster_idle()
+        require(
+            owns(marker, ticket) and owns(other, ticket), "Missing replacement holds"
+        )
+        require(
+            read(candidate) == new and previous_assignment(job) == original,
+            "Rollback inputs changed",
+        )
+        eligible(original, release, expected, recovery_ticket=ticket)
+
+    check()
+    loaded = directory(current.parent, None)
+    active = read(current)
+    require(
+        active in (original, new) and loaded.get(original.grant) == active,
+        "Unexpected active assignment",
+    )
+    restored = dict(loaded)
+    restored[original.grant] = original
+    index(restored.values(), None)
+    validate(original, new, restored)
+    require(remote(new, "drain", ticket) == "idle", "Candidate is busy")
+    require(remote(original, "drain", ticket) == "idle", "Original guest is busy")
+    job["rollback_release"] = release
+    job["rollback_review"] = expected
+    phase(job, "rolling-back")
+    check()
+    require(
+        read(current) == active and directory(current.parent, None) == loaded,
+        "Assignments changed during rollback",
+    )
+    if active != original:
+        save(
+            current,
+            dict(provider=original.provider, **asdict(original)),
+            group=current.stat().st_gid,
+        )
+    require(
+        directory(current.parent, None) == restored, "Original assignment not restored"
+    )
+    reload_broker(restored)
+    require(remote(original, "drain", ticket) == "idle", "Original guest is busy")
+    require(remote(new, "drain", ticket) == "idle", "Candidate is busy")
+    check()
+    require(
+        read(current) == original
+        and directory(current.parent, None) == restored
+        and read(candidate) == new
+        and owns(marker, ticket)
+        and owns(other, ticket),
+        "Assignments or holds changed during rollback",
+    )
+    roster_idle()
+    require(
+        remote(original, "release", ticket) == "available",
+        "Original guest still blocked",
+    )
+    unhold(marker, ticket)
+    finish(job, "restored")
+    # Leave both candidate holds, the candidate file and the receipt for review.
+
+
 def advance(action, reviewed=None):
     jobfile = STATE / "job.json"
     if action == "tick" and not jobfile.exists():
@@ -444,6 +588,10 @@ def advance(action, reviewed=None):
     other = BROKER / "maintenance" / job["new"]
     require(asset(new) == job["new"], "Candidate changed")
     state = job["phase"]
+    if state == "rolling-back":
+        require(action == "tick", "Resume rollback")
+        return
+    roster_idle()
     if state == "switching":
         require(asset(old) in (job["old"], job["new"]), "Unexpected active machine")
     else:
@@ -460,11 +608,12 @@ def advance(action, reviewed=None):
             job["cancel_from"] = state
             phase(job, "cancelling")
         state = job["cancel_from"]
-        if state in ("draining", "awaiting-route"):
+        if state in ("draining", "awaiting-route") and os.path.lexists(marker):
+            require(owns(marker, ticket), "Cannot cancel another maintenance hold")
             require(
                 remote(old, "release", ticket) == "available", "Guest still blocked"
             )
-            marker.unlink(missing_ok=True)
+            unhold(marker, ticket)
         if state != "scheduled":
             require(
                 remote(new, "release", ticket) == "available", "Candidate still blocked"
@@ -488,7 +637,7 @@ def advance(action, reviewed=None):
             phase(job, "draining")
             state = "draining"
         if state == "draining":
-            marker.touch()
+            hold(marker, ticket)
             if remote(old, "drain", ticket) == "idle":
                 phase(job, "awaiting-route")
         return
@@ -497,7 +646,7 @@ def advance(action, reviewed=None):
         action == "switch" and state in ("awaiting-route", "switching"),
         "Wait for the drained desktop and verify the proxy change",
     )
-    require(marker.exists(), "Missing maintenance hold")
+    require(owns(marker, ticket), "Missing maintenance hold")
     if reviewed:
         eligible(new, job["release"], reviewed)
         job["expected"] = reviewed
@@ -507,12 +656,12 @@ def advance(action, reviewed=None):
     if asset(old) == job["old"]:
         validate(old, new, directory(current.parent, None))
         require(remote(old, "drain", ticket) == "idle", "Original guest is busy")
-        other.touch()
         phase(job, "switching")
         require(
             read(current) == old and read(candidate) == new,
             "Assignments changed during switch",
         )
+        hold(other, ticket)
         save(STATE / (ticket + ".previous"), dict(provider=old.provider, **asdict(old)))
         save(
             current,
@@ -521,20 +670,26 @@ def advance(action, reviewed=None):
         )
     desks = directory(current.parent, None)
     require(desks.get(new.grant) == new, "Unexpected replacement")
-    require(other.is_file(), "Missing replacement hold")
+    require(owns(other, ticket), "Missing replacement hold")
+    original = previous_assignment(job)
+    roster_idle()
     reload_broker(desks)
     # Reload can take a minute. Recheck the exact guest and the loaded set
     # before the last action that can admit a session on the replacement.
+    require(remote(original, "drain", ticket) == "idle", "Original guest is busy")
+    require(remote(new, "drain", ticket) == "idle", "Candidate is busy")
     check()
+    roster_idle()
     require(
-        marker.is_file()
-        and other.is_file()
+        owns(marker, ticket)
+        and owns(other, ticket)
+        and previous_assignment(job) == original
         and read(candidate) == new
         and directory(current.parent, None) == desks,
         "Assignment or maintenance state changed during reload",
     )
     require(remote(new, "release", ticket) == "available", "Replacement still blocked")
-    other.unlink(missing_ok=True)
+    unhold(other, ticket)
     finish(job, "switched")
     # Keep the old guest blocked permanently. Never delete either VM.
     candidate.unlink()
@@ -559,6 +714,12 @@ def main():
     switch.add_argument(
         "--reviewed", help="Approve a changed report after a fresh review"
     )
+    restore = commands.add_parser(
+        "rollback", help="Restore the original after an interrupted switch"
+    )
+    restore.add_argument("--original-route", required=True, action="store_true")
+    restore.add_argument("release", help="Reviewed original release")
+    restore.add_argument("expected", help="Reviewed original inventory fingerprint")
     args = cli.parse_args()
     with (STATE / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -610,6 +771,8 @@ def main():
                     "fingerprint",
                     data["fingerprint"],
                 )
+        elif args.command == "rollback":
+            rollback(args.release, args.expected)
         elif args.command == "schedule":
             schedule(args.name, args.release, args.expected, args.start)
         else:

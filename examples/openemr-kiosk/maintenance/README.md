@@ -60,6 +60,26 @@ sudo python3 -B -m maintenance.fleet status
 5. At `awaiting-route`, change only the desktop's NetBird `/open` and `/` targets to the new peer. Keep `/workspace` on management. Verify the correct peer, certificate, authorized identity and denial for other accounts. Both guests must remain blocked. The controller cannot verify this proxy change itself. From the manager run `sudo python3 -B -m maintenance.fleet switch --route-verified`. The switch rechecks the candidate and idle state, backs up the previous assignment, atomically replaces the file and restarts the broker. After the broker acknowledges all assignments for this systemd invocation, the controller reads the candidate inventory again. The live inventory, review, scan receipt, both maintenance holds and assignment set must still match before the controller releases the new guest. On failure keep both routes isolated and follow the recovery instructions below. Other launches can briefly pause during restart.
 6. Verify login, media, isolation and profile removal. The old guest stays blocked. Retire its routes, access and credentials through the provider administration process. No VM is deleted. Preserve the private job receipt and previous assignment. Complete this check before scheduling the next desktop.
 
-**Recovery.** Before switching, restore and verify the original proxy route, isolate the candidate and run `sudo python3 -B -m maintenance.fleet cancel --original-route`. Repeat after a transport error. During `switching`, leave both routes isolated from users and retry the switch after correcting the failure. A fresh scan with changed findings requires review and `--reviewed NEW_REPORT_FINGERPRINT` on the switch command. This never bypasses the hard checks. Recover manually from a verified safe image if the candidate no longer qualifies. Treat any missing file or ambiguous identity as an outage. Do not delete holds to force a launch.
+### Recover an interrupted assignment switch
+
+Install this revision only with no pending job. Earlier revisions left empty broker markers. Resolve those with the matching code first. Each new job binds its two broker holds to the same private ticket as the guest holds. The controller refuses a foreign hold and pauses during a roster change. Do not run another assignment writer during replacement or recovery.
+
+- **Before switching**, isolate the candidate, restore and verify the original proxy route and run `sudo python3 -B -m maintenance.fleet cancel --original-route`. Retry after a transport error.
+- **During switching**, keep both routes isolated from employees. After correcting the fault either verify the candidate route again and retry the switch, or restore the original below. A changed report requires fresh review and `--reviewed NEW_REPORT_FINGERPRINT` for a forward retry. The checks apply on every attempt.
+- **After a completed switch**, use a separately commissioned replacement process. This recovery command is limited to an interrupted switch with a retained original, both holds and the matching private backup. It cannot restore a decommissioned or withdrawn identity.
+
+To return to the original during a failed broker restart, verify the current employee is still approved and the original guest and its pinned SSH identity are intact. Isolate the candidate and put both desktop routes back on the original peer while keeping the employee out. Verify identity, TLS, access policy and both holds using your independent administrator channel. The CLI flag records the operator's confirmation. This utility cannot inspect or modify the NetBird routes.
+
+```sh
+sudo python3 -B -m maintenance.fleet refresh
+sudo python3 -B -m maintenance.fleet status
+# Review the original live report and all findings before using these values.
+sudo python3 -B -m maintenance.fleet rollback --original-route \
+  "$ORIGINAL_RELEASE" "$REVIEWED_ORIGINAL_FINGERPRINT"
+```
+
+The scan includes the saved original even while the candidate occupies the assignment. Recovery verifies the original against the same live release checks, drains both guests, restores the exact previous assignment and requires the broker to acknowledge the restored set. It checks both guests and the assignment again before releasing only the original. The candidate stays blocked for investigation. Verify the original login and session cleanup before reopening access.
+
+If recovery stops in `rolling-back`, the timer cannot switch or release either guest. Recheck the original route and review the original again. Repeat the rollback command. If an identity, marker or receipt is missing, or the original no longer qualifies, keep the routes isolated and investigate manually. Never clear a hold to force a launch. See the [local rollback tests](../TESTING.md#december-22-interrupted-assignment-recovery).
 
 This pilot covers registered Debian guests. It does not build images, patch the hypervisor, manage NetBird routes, inventory unregistered machines, resolve third-party version ranges or certify production readiness. Continue the separate Practice Stack container checks and vendor reviews.
