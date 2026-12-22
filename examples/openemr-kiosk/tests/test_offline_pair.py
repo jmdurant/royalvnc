@@ -11,6 +11,43 @@ import offline_pair as pair
 
 
 class OfflinePairTests(unittest.TestCase):
+    def test_memory_samples_require_the_matching_process_and_complete_counts(self):
+        fields = (
+            "Rss: 10000 kB\nAnonHugePages: 4096 kB\nSwap: 0 kB\nPrivate_Dirty: 0 kB"
+        )
+        args = b"kvm\0-id\x00124\0"
+        with (
+            patch.object(pair.Path, "read_text", side_effect=["123", fields, "123"]),
+            patch.object(pair.Path, "read_bytes", return_value=args),
+        ):
+            self.assertEqual(
+                pair.memory_sample("124"),
+                {"Rss": 10000, "AnonHugePages": 4096, "Swap": 0},
+            )
+        for cmd, stats, pid in (
+            (args, fields, "124"),
+            (b"kvm\0-id\x00125\0", fields, "123"),
+            (args, "Rss: 1 kB", "123"),
+        ):
+            with (
+                self.subTest(cmd=cmd, pid=pid),
+                patch.object(pair.Path, "read_text", side_effect=["123", stats, pid]),
+                patch.object(pair.Path, "read_bytes", return_value=cmd),
+                self.assertRaises(RuntimeError),
+            ):
+                pair.memory_sample("124")
+
+    def test_missing_memory_read_does_not_mask_a_failed_observation(self):
+        with (
+            patch.object(pair, "run", side_effect=RuntimeError("no browser probe")),
+            patch.object(
+                pair, "memory_sample", side_effect=FileNotFoundError
+            ) as sample,
+            self.assertRaisesRegex(RuntimeError, "no browser probe"),
+        ):
+            pair.measure(["124", "125"], "initial", memory=True)
+        self.assertEqual(sample.call_count, 2)
+
     def test_browser_pair_requires_exact_packages_executables_and_distinct_hosts(self):
         def response(version, key):
             return [f"installed {version}-1"] * 3 + [

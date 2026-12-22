@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -404,23 +405,58 @@ stopped
         print(f"VM {vm} stopped and retained", flush=True)
 
 
-def measure(vms, label, changed=None):
+def memory_sample(vm):
+    """Sample the Proxmox QEMU process, independently of the guest agent."""
+    pidfile = Path("/run/qemu-server") / (vm + ".pid")
+    pid = pidfile.read_text().strip()
+    require(re.fullmatch("[1-9][0-9]{0,8}", pid), "Missing QEMU PID")
+    proc = Path("/proc") / pid
+    args = (proc / "cmdline").read_bytes().split(b"\0")
+    require(
+        any(k == b"-id" and v == vm.encode() for k, v in itertools.pairwise(args)),
+        "Unexpected VM process",
+    )
+    values = {}
+    for line in (proc / "smaps_rollup").read_text().splitlines():
+        match = re.fullmatch(r"(Rss|AnonHugePages|Swap):\s+([0-9]+) kB", line)
+        if match:
+            values[match[1]] = int(match[2])
+    require(
+        len(values) == 3 and values["Rss"] > 0 and pidfile.read_text().strip() == pid,
+        "Incomplete QEMU sample",
+    )
+    return values
+
+
+def measure(vms, label, changed=None, *, memory=False):
     def observe(vm):
-        row = run(vm, OBSERVE)
+        try:
+            row = run(vm, OBSERVE)
+        finally:
+            if memory and (changed is None or vm == changed):
+                try:
+                    sample = memory_sample(vm)
+                    print(
+                        f"VM {vm} {label} QEMU KiB resident {sample['Rss']}, "
+                        f"anonymous huge pages {sample['AnonHugePages']}, swap {sample['Swap']}",
+                        flush=True,
+                    )
+                except (OSError, RuntimeError, ValueError):
+                    print(f"VM {vm} {label} QEMU sample unavailable", flush=True)
         require(
             len(row) == 5
             and re.fullmatch(r"[0-9]+-[0-9]+-(canvas|skwasm)", row[2])
             and all(re.fullmatch("[0-9]{1,15}", v) for v in row[3:]),
             f"VM {vm} invalid measurement",
         )
-        token, session, timing, memory, elapsed = row
+        token, session, timing, charged, elapsed = row
         if changed is None or vm == changed:
             ms, saved, renderer = timing.split("-")
             frame, staff = int(ms), int(saved)
             print(
                 f"VM {vm} {label} {renderer} clean state, Flutter first frame {frame} ms, "
                 + (f"synthetic staff saved {staff} ms, " if staff else "")
-                + f"kiosk {int(memory) // 1048576} MiB, service to probe {int(elapsed)} ms",
+                + f"kiosk {int(charged) // 1048576} MiB, service to probe {int(elapsed)} ms",
                 flush=True,
             )
         return token, session
@@ -566,7 +602,7 @@ systemctl daemon-reload
 """.replace("PROBE_JS", repr(PROBE.removeprefix("<script>").removesuffix("</script>")))
 
 
-def check(vms, provider=False, rounds=1):
+def check(vms, provider=False, rounds=1, *, memory=False):
     prepared = []
     try:
         for vm in vms:
@@ -585,7 +621,7 @@ def check(vms, provider=False, rounds=1):
                 identities = list(pool.map(stage_provider, vms))
                 require(len(set(identities)) == 2, "Expected distinct synthetic staff")
         both(vms, START)
-        first = measure(vms, "initial")
+        first = measure(vms, "initial", memory=memory)
         require(all(x != y for x, y in zip(*first)), "Shared live sessions")
         prior = {item for row in first for item in row}
         for index, vm in enumerate(vms):
@@ -595,7 +631,7 @@ def check(vms, provider=False, rounds=1):
                 "Neighbour session changed",
             )
             run(vm, START)
-            current = measure(vms, "restart", changed=vm)
+            current = measure(vms, "restart", changed=vm, memory=memory)
             require(current[1 - index] == first[1 - index], "Neighbour session changed")
             require(
                 prior.isdisjoint(current[index]),
@@ -607,7 +643,7 @@ def check(vms, provider=False, rounds=1):
         for trial in range(2, rounds + 1):
             both(vms, STOP)
             both(vms, START)
-            current = measure(vms, f"parallel {trial}")
+            current = measure(vms, f"parallel {trial}", memory=memory)
             sessions = {item for row in current for item in row}
             require(len(sessions) == 4 and prior.isdisjoint(sessions), "Session reused")
             prior.update(sessions)
@@ -636,6 +672,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", action="store_true")
     parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="Sample QEMU resident memory and huge pages after each observation",
+    )
+    parser.add_argument(
         "--expect-browser",
         nargs=2,
         metavar=("FIRST", "SECOND"),
@@ -658,6 +699,6 @@ if __name__ == "__main__":
     wait_for_pair(args.vms)
     if args.expect_browser:
         check_browsers(args.vms, args.expect_browser)
-    check(args.vms, args.provider, args.rounds)
+    check(args.vms, args.provider, args.rounds, memory=args.memory)
     if args.shutdown:
         shutdown(args.vms)

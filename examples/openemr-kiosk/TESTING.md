@@ -60,6 +60,15 @@ The [timing CSV](proxmox/recovery-5ef22a94.csv) includes only rounds that return
 
 One follow-up is to measure [QEMU memory mapping](proxmox/startup.md#why-the-host-matters) across multiple boots on an otherwise quiet manager. During the slower combined-image retry, a sample showed 876,544 / 1,241,136 KiB and 1,067,008 / 1,319,580 KiB for anonymous huge pages / resident memory. During the successful boot, the corresponding samples were 1,159,168 / 1,194,736 KiB and 1,157,120 / 1,206,732 KiB. These were neither peak readings nor synchronized with a specific Flutter event. The manager kept its existing page policy throughout. The browser archive cache, boot state and diagnostic code changed across attempts. The cause of the stalls remains open.
 
+On the next boot, recovery started before the candidate. Both passed package, machine and credential checks. The new `--memory` option captured QEMU samples for both guests even though only recovery completed. The recovery browser reached its first frame at 28.285 s, saved its synthetic staff ID at 28.800 s and reached the probe at 44.401 s from service start. The candidate's Chromium network service crashed after one HTTP request. It made no claim and never reached the probe. Both cleared the profile, grant, listeners and override. The operator then used the harness shutdown procedure and verified both guests stopped.
+
+| Guest | Resident KiB | Anonymous huge pages KiB | Swap KiB |
+| --- | ---: | ---: | ---: |
+| Combined update | 1,071,520 | 862,208 | 0 |
+| Recovery | 1,190,208 | 931,840 | 0 |
+
+The samples follow each guest's individual observation. They do not establish peak memory, Mac memory pressure or causality. Reversing the boot order did not reproduce the previous eight clean launches. Keep this image out of the employee pilot.
+
 ### Mac and manager storage
 
 The [operator dashboard](pilot/README.md#operator-dashboard) sampled 6,923 MiB free on the Mac volume holding Lima's sparse disk and 14,894 MiB inside Proxmox after the two builds. The new configurable 8,192 MiB warning appeared independently of the 19 successful service checks. The Mac supervisor alone was restarted after confirming no outstanding clinic grants. The saved URL and agent arguments matched the pre-update copies. The installed page passed Chrome checks at five widths, including low and stale capacity, refresh and local-only requests. The five signed-out route checks passed with the assigned VM asleep.
