@@ -381,24 +381,10 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
     return {"roster": dest.name, "count": len(new)}
 
 
-def account_ref(desks, access, email):
-    """Pin all grants, the immutable Directory identity and the current hold."""
-    grants = sorted(asset(d) for d in desks.values() if d.email == email)
-    require(grants)
-    uid = access[grants[0]]["google_id"]
-    require(
-        {key for key, item in access.items() if item["google_id"] == uid} == set(grants)
-    )
-    marker = policy.suspension(uid)
-    try:
-        details = marker.lstat()
-        held = [details.st_dev, details.st_ino, details.st_ctime_ns]
-    except FileNotFoundError:
-        held = None
-    return hashlib.sha256(json.dumps([grants, uid, held]).encode()).hexdigest()
+account_ref = roster.account_ref
 
 
-def apply_access(command, desks, access, clinic, selected):
+def apply_access(command, desks, access, clinic, selected, *, site=None):
     """Serialise with the local suspension tool. No administrator-supplied VM IDs."""
     require(command.keys() == {"account", "action", "operation"})
     action, operation = command["action"], command["operation"]
@@ -447,6 +433,10 @@ def apply_access(command, desks, access, clinic, selected):
                     key=key,
                     profile=scopes,
                     lookup=employees.reader(),
+                    site=site
+                    if site and site.vmid not in {d.vmid for d in targets}
+                    else None,
+                    revision=operation,
                 )
                 result["roster"] = version.name
             require(all(policy.subject(asset(d)) is None for d in targets))
@@ -571,7 +561,9 @@ def report(profile, label, requested=(), comparison=None, command=None):
                 raise
             syslog.syslog(syslog.LOG_NOTICE, log + " result=" + outcome["roster"])
             return outcome
-        return apply_access(command, desks, access, loaded, selected)
+        if command.get("action") == "stage-removal":
+            require(not before.get("roster_pending"))
+        return apply_access(command, desks, access, loaded, selected, site=cfg)
     return result
 
 

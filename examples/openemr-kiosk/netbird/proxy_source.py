@@ -47,12 +47,13 @@ def google_subject(identifier, connector):
     return uid.decode()
 
 
-def ownership(db, account, connector, common, desktops):
+def ownership(db, account, connector, common, desktops, *, retirement=False):
     """Report a fresh comparison value per route, never user IDs or emails."""
     if common in desktops or not desktops:
         raise ValueError("Ambiguous desktop group")
     nonce = secrets.token_hex(16)
     owners = {peer: None for peer in desktops.values()}
+    outstanding = []
     seen = set()
     for identifier, role, service, blocked, pending, groups in db.execute(
         """SELECT id,role,is_service_user,blocked,pending_approval,auto_groups
@@ -65,9 +66,18 @@ def ownership(db, account, connector, common, desktops):
         ):
             raise ValueError("Invalid group membership")
         assigned = set(memberships) & desktops.keys()
+        uid = google_subject(identifier, connector)
+        if retirement:
+            # Independent desktops may still use the shared launcher. Let the
+            # manager compare its pinned subject without sending it to us.
+            if not uid and common in memberships:
+                raise ValueError("Unrecognized workspace member")
+            if uid and (blocked != 1 or memberships):
+                outstanding.append(
+                    hashlib.sha256(f"{nonce}:retirement:{uid}".encode()).hexdigest()
+                )
         if not assigned:
             continue
-        uid = google_subject(identifier, connector)
         for group in assigned:
             peer = desktops[group]
             if (
@@ -83,10 +93,13 @@ def ownership(db, account, connector, common, desktops):
                     f"{nonce}:{peer}:{uid}".encode()
                 ).hexdigest()
             seen.add(group)
-    return {"nonce": nonce, "owners": owners}
+    result = {"nonce": nonce, "owners": owners}
+    if retirement:
+        result["outstanding"] = sorted(outstanding)
+    return result
 
 
-def resolve(db, settings, *, with_peers=False, connector=None):
+def resolve(db, settings, *, with_peers=False, connector=None, retired=()):
     # Ordinary /api/peers omits embedded clients. Do not read login or session keys.
     domain, workspace, desktop, group, prefix, token_id, *extra = settings
     (peer,) = db.execute(
@@ -128,6 +141,26 @@ def resolve(db, settings, *, with_peers=False, connector=None):
             name,
             {("/workspace", broker, 8445), ("/open", guest, 8444), ("/", guest, 8443)},
         )
+    if retired:
+        if (
+            not with_peers
+            or not connector
+            or len(set(retired)) != len(retired)
+            or any(
+                name in seen_peers
+                or not re.fullmatch(
+                    re.escape(prefix) + r"-[1-9][0-9]{2,8}-guests", name
+                )
+                for name in retired
+            )
+        ):
+            raise ValueError("Invalid retired peer set")
+        for peer_name in retired:
+            if db.execute(
+                "SELECT 1 FROM peers WHERE account_id=? AND name=?",
+                (account, peer_name),
+            ).fetchone():
+                raise ValueError("Retired guest peer remains")
     addresses = {}
     for name in seen_peers:
         records = db.execute(
@@ -198,8 +231,11 @@ def resolve(db, settings, *, with_peers=False, connector=None):
                     connector,
                     groups[workspace],
                     {groups[host]: peer for host, peer in guests.items()},
+                    retirement=bool(retired),
                 )
             )
+        if retired:
+            report["absent"] = sorted(retired)
         return report
     return str(source)
 
@@ -327,7 +363,7 @@ def helper(identity, image, profile, *, running=True):
     return identity
 
 
-def query(image, args, timing, identity=None):
+def query(image, args, timing, identity=None, *, retired=()):
     # Execute the checked-out reader afresh. No host source directory, tokens,
     # identity records or database connections persist in the idle process.
     prefix = (
@@ -341,7 +377,11 @@ def query(image, args, timing, identity=None):
             "/usr/local/bin/python",
             "-IB",
             "-",
-            "times" if timing else "routes",
+            *(
+                ["removed", json.dumps(retired)]
+                if retired
+                else ["times" if timing else "routes"]
+            ),
             *args,
         ],
         input=Path(__file__).read_bytes(),
@@ -426,7 +466,7 @@ def validate_report(cfg, report):
         raise ValueError("Incomplete controller report")
 
 
-def lookup(timing=False):
+def lookup(timing=False, *, retired=()):
     import demo
     import retained_proxy
 
@@ -440,12 +480,18 @@ def lookup(timing=False):
         identity = helper(
             pilot.check_private(path)["id"], demo.PYTHON, cfg.fingerprint()
         )
-    source = query(demo.PYTHON, args, timing, identity)
+    source = query(demo.PYTHON, args, timing, identity, retired=retired)
     if timing:
         print(json.dumps(json.loads(source)))
         return
     report = json.loads(source)
+    if retired:
+        outstanding = report.pop("outstanding")
+        if report.pop("absent") != sorted(retired) or not isinstance(outstanding, list):
+            raise ValueError("Incomplete retirement check")
     validate_report(cfg, report)
+    if retired:
+        report.update(absent=sorted(retired), outstanding=outstanding)
     print(json.dumps({"profile": cfg.fingerprint(), **report}))
 
 
@@ -456,13 +502,16 @@ if __name__ == "__main__":
         lookup()
     elif sys.argv[1:] == ["logins"]:
         lookup(timing=True)
-    elif sys.argv[1] in ("read", "times", "routes"):
+    elif sys.argv[1] == "after-removal" and 3 <= len(sys.argv) <= 9:
+        lookup(retired=sys.argv[2:])
+    elif sys.argv[1] in ("read", "times", "routes", "removed"):
         with closing(sqlite3.connect("file:/data/store.db?mode=ro", uri=True)) as conn:
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
             if sys.argv[1] == "times":
                 print(json.dumps(logins(conn, sys.argv[2:])))
-            elif sys.argv[1] == "routes":
+            elif sys.argv[1] in ("routes", "removed"):
+                retired = json.loads(sys.argv[2]) if sys.argv[1] == "removed" else []
                 with closing(
                     sqlite3.connect("file:/data/idp.db?mode=ro", uri=True)
                 ) as idp:
@@ -471,9 +520,10 @@ if __name__ == "__main__":
                         json.dumps(
                             resolve(
                                 conn,
-                                sys.argv[2:],
+                                sys.argv[3:] if retired else sys.argv[2:],
                                 with_peers=True,
                                 connector=google_connector(idp),
+                                retired=retired,
                             )
                         )
                     )

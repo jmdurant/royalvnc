@@ -197,6 +197,103 @@ def switch(initial):
     )
 
 
+def remove_second(initial):
+    """The second clinician leaves after both sessions have ended."""
+    folder = ROOT / "removal"
+    folder.mkdir(mode=0o700)
+    remaining = site.without([second.vmid])
+    revision, account = "9" * 24, "b" * 64
+    expected = {second.desktop: registration.pin(initial[second.desktop])}
+    args = SimpleNamespace(revision=revision, action="plan-removal")
+    paths = admin.removal_files(folder, revision)
+    receipt = {
+        "original": site.fingerprint(),
+        "candidate": remaining.fingerprint(),
+        "revision": revision,
+        "account": account,
+    }
+    for path, data in zip(paths, (site.settings(), remaining.settings(), receipt)):
+        registration.save(folder, path.name, data)
+    run = runpy.run_path(str(Path(admin.__file__).with_name("activate-roster")))[
+        "remove"
+    ]
+    calls = []
+
+    def load(path=None):
+        if path:
+            return deployment.parse(json.loads(path.read_bytes()))
+        return remaining if args.action == "release-removal" else site
+
+    def confirm(app, action, result, data, loaded):
+        fields = json.loads(data)
+        assert fields["removal"] == account and fields["registrations"] == expected
+        assert initial[second.desktop]["secret"].encode() not in data
+        assert fields["candidate"] == remaining.fingerprint()
+        assert loaded == remaining and result == revision
+        calls.append(action)
+
+    with (
+        patch.object(deployment, "load", side_effect=load),
+        patch.dict(
+            run.__globals__,
+            confirm=confirm,
+            acceptance=lambda app, removed: json.dumps({"absent": removed}).encode(),
+        ),
+    ):
+        with clinic.database(primary):
+            run(args, folder)
+            args.action = "release-removal"
+            try:
+                run(args, folder)
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise AssertionError("Released while second client enabled")
+            observe.drained(site)
+            # Retiring access must also work if staff have already been deactivated.
+            subprocess.run(
+                [
+                    "mariadb",
+                    "--no-defaults",
+                    "--protocol=socket",
+                    "--socket=" + str(ROOT / "mysql.sock"),
+                    "workslab",
+                    "-e",
+                    "UPDATE users SET active=0 WHERE username='labsecond'",
+                ],
+                check=True,
+                timeout=5,
+            )
+            assert len(admin.staff(site)) == 1
+        args.action = "disable-removed"
+        with patch.dict(run.__globals__, confirm=Mock(side_effect=ValueError)):
+            try:
+                run(args, folder)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Retirement without manager confirmation")
+        with clinic.database(primary):
+            observe.drained(site)
+        run(args, folder)
+        run(args, folder)
+        with clinic.database(primary):
+            observe.drained(remaining)
+        args.action = "retry-removal"
+        args.outcome = args.candidate = args.original = None
+        with patch.object(admin, "BASE", folder):
+            run.__globals__["run"](args)
+        with clinic.database(primary):
+            args.action = "release-removal"
+            run(args, folder)
+    assert calls == ["plan-removal", "clients", "clients", "retry-removal", "release"]
+    assert not any((ROOT / name).exists() for name in ("db.pid", "mysql.sock"))
+    print(
+        "PASS removal after staff deactivation, enabled client refused, private DB retry, remaining client verified",
+        flush=True,
+    )
+
+
 def failed_batch(who):
     """A valid first insert must disappear if the next clinician is missing."""
     valid = {
@@ -381,6 +478,8 @@ def verify():
             iteration + 1,
             flush=True,
         )
+
+    remove_second(initial)
 
 
 if __name__ == "__main__":

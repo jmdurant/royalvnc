@@ -806,6 +806,12 @@ def request(employee,host,path):
                "HTTP_X_NETBIRD_USER":employee,"PATH_INFO":path},
               lambda code,headers:reply.append((int(code.split()[0]),dict(headers))))
     return (*reply[0],body)
+if "DOD_RETIRED_TEST_HOST" in os.environ:
+    target = os.environ["DOD_RETIRED_TEST_HOST"]
+    assert all(d.host != target and d.email != "employee2@example.invalid" for d in app.desks.values())
+    assert request("employee2@example.invalid",app.entry,"/")[0]==403
+    assert request("employee2@example.invalid",target,"/signin")[0]==403
+    assert request("employee2@example.invalid",next(iter(app.desks.values())).host,"/signin")[0]==403
 results=set()
 for d in app.desks.values():
     code,headers,body=request(d.email,app.entry,"/")
@@ -917,7 +923,7 @@ def activation_trial(vms, prefix, *, clinical=False):
             version.rename(root / ("roster-" + revision))
             return activation.Transition(layout, root, revision, proxy, scopes)
 
-        def probe(records, status):
+        def probe(records, status, *, retired=False):
             # A fresh broker process receives only synthetic credentials and isolated files.
             for path, values in (
                 (
@@ -962,6 +968,10 @@ def activation_trial(vms, prefix, *, clinical=False):
                 "DOD_EMBEDDED_PROXY=1",
                 "DOD_CLINIC_RECEIPTS=1",
             ]
+            if retired:
+                env.append(
+                    "DOD_RETIRED_TEST_HOST=" + site.profiles()[1].assigned("desktop")
+                )
             answer = output(
                 "systemd-run",
                 "--quiet",
@@ -1039,7 +1049,7 @@ def activation_trial(vms, prefix, *, clinical=False):
             def stop(self):
                 check(layout.hold.is_file(), "Missing hold")
 
-            def drained(self, records):
+            def drained(self, records, remaining=None):
                 idle_manager()
                 for d in records.desks.values():
                     check(clinic_uuid(str(d.vmid), prefix) == d.uuid, "Changed guest")
@@ -1076,8 +1086,78 @@ def activation_trial(vms, prefix, *, clinical=False):
             change = stage()
             change.load(change.prepare(base), trial)
             match_clients(change, site, "candidate")
-            probe(change.release(site, verify_records), 302 if clinical else 200)
-        check(len(seen) == (11 if clinical else 8), "Missing systemd invocation")
+            live = change.release(site, verify_records)
+            probe(live, 302 if clinical else 200)
+            if clinical:
+                revision = os.urandom(12).hex()
+                target = next(d for d in live.desks.values() if d.vmid == int(vms[1]))
+                marker = policy.suspension("2")
+                roster.save(
+                    marker,
+                    {
+                        "asset": asset(target),
+                        "boot": Path("/proc/sys/kernel/random/boot_id")
+                        .read_text()
+                        .strip(),
+                        "since": policy.now(),
+                    },
+                )
+                users["2"]["suspended"] = True
+                account = roster.account_ref(
+                    live.desks, live.access["bindings"], target.email
+                )
+                roster.stage_removal(
+                    root,
+                    live.desks,
+                    live.access,
+                    live.clinic,
+                    live.selected,
+                    entry=entry,
+                    proxy=proxy,
+                    key=asset(target),
+                    profile=scopes,
+                    lookup=users.get,
+                    site=site,
+                    revision=revision,
+                )
+                change = activation.Transition(layout, root, revision, proxy, scopes)
+                prior = layout.read(site)
+                change.load(change.prepare(site), trial, removal=account)
+                change.rollback(trial)
+                check(
+                    prior == layout.read(site) and marker.exists(),
+                    "Removal rollback drift",
+                )
+                try:
+                    change.release(site, lambda _: None)
+                except ValueError:
+                    pass
+                else:
+                    raise RuntimeError("Attempted to release suspended roster")
+                change.load(
+                    change.prepare(site, retry=True), trial, removal=account, retry=True
+                )
+                body = {
+                    "original": site.fingerprint(),
+                    "candidate": base.fingerprint(),
+                    "outcome": "candidate",
+                    "registrations": live.client_pins(base),
+                    "removal": account,
+                }
+                change.clients(base, body, trial, lambda: users.get)
+                current = change.release(base, verify_records)
+                check(
+                    current.fingerprint() == old.fingerprint() and marker.is_file(),
+                    "Incomplete retirement",
+                )
+                # Re-present the old identity. No guest lookup or handoff should remain.
+                users["2"]["suspended"] = False
+                probe(current, 302, retired=True)
+                print(
+                    "PASS held removal, exact rollback, denied original release, retry and retired identity refusal",
+                    flush=True,
+                )
+        check(len(seen) == (17 if clinical else 8), "Missing systemd invocation")
     idle_manager()
     check(
         baseline
@@ -1092,7 +1172,7 @@ def activation_trial(vms, prefix, *, clinical=False):
         "Live broker changed",
     )
     print(
-        "PASS eleven private brokers, client verification during hold and rollback, separate redirects, crossed accounts denied"
+        "PASS seventeen private brokers, held registration and removal, separate redirects, crossed accounts denied"
         if clinical
         else "PASS eight private broker invocations, loaded receipts, two released tiles, retained service unchanged"
     )

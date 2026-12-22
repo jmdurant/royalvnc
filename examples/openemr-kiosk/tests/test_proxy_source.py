@@ -257,6 +257,67 @@ class ProxySourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             proxy_source.google_connector(self.db)
 
+    def test_removal_reports_only_salted_outstanding_google_subjects_and_checks_peers(
+        self,
+    ):
+        args = self.second_service()
+        retired = args[-1]
+        self.db.executescript("""
+            CREATE TABLE users(id,account_id,role,is_service_user,blocked,pending_approval,auto_groups);
+            UPDATE peers SET ip='"100.72.1.5"' WHERE id=3;
+            UPDATE peers SET ip='"100.72.1.6"' WHERE id=4;
+        """)
+        for uid, groups in ((b"123", "[1,2]"), (b"456", "[1,3]")):
+            ident = (
+                base64.urlsafe_b64encode(b"\x0a\x03" + uid + b"\x12\x0bgoogle-test")
+                .decode()
+                .rstrip("=")
+            )
+            self.db.execute(
+                "INSERT INTO users VALUES(?,1,'user',0,0,0,?)", (ident, groups)
+            )
+
+        def read(peer=retired):
+            return proxy_source.resolve(
+                self.db,
+                self.settings,
+                with_peers=True,
+                connector="google-test",
+                retired=[peer],
+            )
+
+        self.db.execute("DELETE FROM services WHERE id=3")
+        self.db.execute("DELETE FROM targets WHERE service_id=3")
+        with self.assertRaisesRegex(ValueError, "guest peer remains"):
+            read()
+        self.db.execute("DELETE FROM peers WHERE id=4")
+        for groups, blocked, expected in [
+            ("[1,3]", 0, True),
+            ("[1,3]", 1, True),
+            ("[]", 0, True),
+            ("[]", 1, False),
+        ]:
+            self.db.execute(
+                "UPDATE users SET auto_groups=?,blocked=? WHERE rowid=2",
+                (groups, blocked),
+            )
+            report = read()
+            nonce = report["nonce"]
+
+            def ref(uid, nonce=nonce):
+                return hashlib.sha256(f"{nonce}:retirement:{uid}".encode()).hexdigest()
+
+            self.assertIn(ref("123"), report["outstanding"])
+            self.assertEqual(ref("456") in report["outstanding"], expected)
+        self.db.execute("DELETE FROM users WHERE rowid=2")
+        report = read()
+        self.assertEqual(len(report["outstanding"]), 1)
+        self.assertEqual(report["absent"], [retired])
+        self.assertTrue(all(report["owners"].values()))
+        for bad in ("practice-guests", "practice-3-guests", "wrong-123-guests"):
+            with self.assertRaises(ValueError):
+                read(bad)
+
     def test_membership_is_per_route_with_independent_removal_and_no_raw_ids(self):
         args = self.second_service()
         self.db.executescript("""

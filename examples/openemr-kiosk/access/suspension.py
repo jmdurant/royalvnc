@@ -10,9 +10,10 @@ import stat
 import subprocess
 import sys
 import syslog
+from contextlib import ExitStack
 from pathlib import Path
 
-from broker.assignment import directory
+from broker.assignment import changing, directory
 from maintenance.identity import asset
 
 from . import policy
@@ -101,6 +102,7 @@ def apply(action, email, folder):
         return "suspended"
     require(
         action == "restore"
+        and not changing(ASSIGNMENTS.parent / "maintenance")
         and saved is not None
         and stat.S_ISREG(saved.st_mode)
         and saved.st_uid == policy.OWNER
@@ -116,6 +118,7 @@ def apply(action, email, folder):
     require(find(email) == (key, uid, marker) and policy.directory_subject(key) == uid)
     require(
         marker.lstat() == saved
+        and not changing(ASSIGNMENTS.parent / "maintenance")
         and os.path.samestat(os.fstat(folder), marker.parent.lstat())
     )
     marker.unlink()
@@ -130,8 +133,14 @@ def main():
     os.umask(0o077)
     require(os.geteuid() == 0 and sys.stdin.isatty())
     email = getpass.getpass("Exact assigned Google address (hidden): ")
-    fd = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
+    with ExitStack() as stack:
+        # Restoration must not race a reviewed removal. Emergency suspensions
+        # stay available even when a deployment is in progress.
+        if args.action == "restore":
+            lock = stack.enter_context(open("/run/dod-install-employees.lock", "a"))
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fd = os.open(policy.SUSPENSIONS, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
         key, _, _ = find(email)
         result = apply(args.action, email, fd)
@@ -140,8 +149,6 @@ def main():
             syslog.LOG_NOTICE, f"action={args.action} asset={key[:12]} result={result}"
         )
         print("Workspace access:", result)
-    finally:
-        os.close(fd)
 
 
 if __name__ == "__main__":

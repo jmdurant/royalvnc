@@ -72,10 +72,17 @@ def prepare(before, after, changes, linked):
 
 
 def clients(before, after, action, creating=None, *, expected=None):
-    members = additions(before, after)
-    require(members and action in ("prepare", "check", "enable", "disable"))
+    if action in ("check-removal", "retire", "retired"):
+        members = [m for m in before.removed(after) if not m.application]
+        before, after = after, before
+    else:
+        members = additions(before, after)
+        require(action in ("prepare", "check", "enable", "disable"))
+    require(members)
     require((action == "prepare") == bool(creating))
-    require((action in ("enable", "disable")) == (expected is not None))
+    require(
+        (action in ("enable", "disable", "retire", "retired")) == (expected is not None)
+    )
     root = clinic.LAB
     clinic.owned(root, stat.S_ISDIR)
     require(root.resolve() == root)

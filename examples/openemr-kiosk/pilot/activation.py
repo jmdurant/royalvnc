@@ -43,7 +43,9 @@ class Records:
     def client_pins(self, before):
         """Compare a Mac registration with the reviewed manager row without exporting it."""
         pins = {}
-        for member in self.site.clinicians()[len(before.clinicians()) :]:
+        for member in self.site.clinicians():
+            if member in before.clinicians():
+                continue
             (desk,) = [d for d in self.desks.values() if d.vmid == member.vmid]
             row = self.clinic["bindings"][asset(desk)]
             fixture = {
@@ -92,6 +94,36 @@ class Records:
             require(
                 api.request("GET", d.path + "/status/current")["status"] == "stopped"
             )
+
+
+def retirement(before, remaining, account):
+    """Only an entire, currently suspended account can leave through this path."""
+    members = before.site.removed(remaining)
+    targets = [d for d in before.desks.values() if before.site.for_desk(d) in members]
+    (email,) = {d.email for d in targets}
+    bindings = before.access["bindings"]
+    require(
+        roster.account_ref(before.desks, bindings, email) == account
+        and {d for d in before.desks.values() if d.email == email} == set(targets)
+    )
+    (uid,) = {bindings[asset(d)]["google_id"] for d in targets}
+    details = {
+        "account": account,
+        "uid": uid,
+        "guests": {asset(d): [d.vmid, d.uuid] for d in targets},
+    }
+    suspended(details)
+    return details
+
+
+def suspended(details):
+    keys = sorted(details["guests"])
+    uid = details["uid"]
+    require(
+        roster.private(policy.suspension(uid))["asset"] in keys
+        and roster.suspension_ref(keys, uid) == details["account"]
+        and all(policy.subject(k) is None for k in keys)
+    )
 
 
 def check(site, desks, access, clinic, warm, scopes, proxy):
@@ -231,6 +263,54 @@ class Layout:
         for folder in (self.config / "assignments", self.access, self.config):
             sync(folder)
 
+    def network_pins(self, before, after, *, restore=False, apply=False):
+        """Change just the site digest on retained secondary networks under the hold."""
+        old, new = before.site, after
+        members = [m for m in old.profiles()[1:] if m in new.profiles()[1:]]
+        if not members:
+            return
+        folder = self.config / "networks"
+        trusted(folder, 0o700, os.getegid())
+        ids = {d.vmid: d.uuid for d in before.desks.values()}
+        changes = {}
+        for member in members:
+            path = folder / f"{member.vmid}.json"
+            raw = checked_file(path, 0o600, os.getegid())
+            pin = decode(raw)
+            expected = {
+                "site": old.fingerprint(),
+                "member": member.fingerprint(),
+                "label": member.desktop,
+                "uuid": ids[member.vmid],
+                "lab": False,
+            }
+            updated = dict(expected, site=new.fingerprint())
+            # A crash can leave a mix of the two known values during rollback.
+            require(
+                pin["lab"] is False
+                and (pin == expected or (restore and pin == updated))
+            )
+            target = expected if restore else updated
+            if target != pin:
+                origin = pin["site"].encode()
+                require(raw.count(origin) == 1)
+                replacement = raw.replace(origin, target["site"].encode())
+                require(decode(replacement) == target)
+                changes[path] = replacement
+        if apply:
+            require(self.hold.is_file())
+            for path, data in changes.items():
+                with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
+                    try:
+                        tmp.write(data)
+                        tmp.flush()
+                        os.fchmod(tmp.fileno(), 0o600)
+                        os.fsync(tmp.fileno())
+                        os.replace(tmp.name, path)
+                    finally:
+                        Path(tmp.name).unlink(missing_ok=True)
+            sync(folder)
+
     def active(self, site, scopes, proxy):
         files = self.read(site)
         require(deployment.parse(decode(files["deployment.json"])) == site)
@@ -270,7 +350,11 @@ def reviewed(root, revision, old, proxy):
     site = deployment.parse(receipt["candidate"])
     members = site.profiles()
     n = len(old.desks)
-    require(len(members) > n and members[:n] == old.site.profiles())
+    removing = "removal" in receipt
+    if removing:
+        retirement(old, site, receipt["removal"])
+    else:
+        require(len(members) > n and members[:n] == old.site.profiles())
     clinical, application = roster.candidate_types(site)
     files = {
         "deployment.json": (json.dumps(site.settings(), sort_keys=True) + "\n").encode()
@@ -308,6 +392,8 @@ def reviewed(root, revision, old, proxy):
     )
     require(new.fingerprint() == receipt["contents"])
     for grant, d in old.desks.items():
+        if removing and old.site.for_desk(d) not in members:
+            continue
         key = asset(d)
         require(
             key == asset(desks[grant])
@@ -316,10 +402,13 @@ def reviewed(root, revision, old, proxy):
         )
     warm = [asset(d) for d in new.selected]
     previous = [asset(d) for d in old.selected]
-    require(
-        warm[: len(previous)] == previous
-        and [key for key in warm if key in old.access["bindings"]] == previous
-    )
+    if removing:
+        require(warm == [k for k in previous if k in new.access["bindings"]])
+    else:
+        require(
+            warm[: len(previous)] == previous
+            and [key for key in warm if key in old.access["bindings"]] == previous
+        )
     return new, files
 
 
@@ -341,14 +430,19 @@ class Transition:
         self.scopes = scopes
         self.backup = root / ("before-" + revision)
 
-    def prepare(self, current):
+    def prepare(self, current, *, retry=False):
         before, originals = self.layout.active(current, self.scopes, self.proxy)
         after, files = reviewed(self.root, self.revision, before, self.proxy)
-        require(not any(self.layout.hold.parent.iterdir()))
-        require(not self.backup.exists() and not self.backup.is_symlink())
+        self.layout.network_pins(before, after.site)
+        if retry:
+            old, new, record = self.pending()
+            require("removal" in record and current == old and after.site == new)
+        else:
+            require(not any(self.layout.hold.parent.iterdir()))
+            require(not self.backup.exists() and not self.backup.is_symlink())
         return before, originals, after, files
 
-    def hold(self, before, originals, after):
+    def hold(self, before, originals, after, removal=None):
         require(self.layout.read(before.site) == originals)
         self.backup.mkdir(mode=0o700)
         sync(self.root)
@@ -362,6 +456,10 @@ class Transition:
             "base": before.site.settings(),
             "files": {key: value.decode() for key, value in originals.items()},
         }
+        require((removal is not None) == (len(before.desks) > len(after.desks)))
+        if removal is not None:
+            record["removal"] = retirement(before, after.site, removal)
+            record["registrations"] = before.client_pins(after.site)
         persist(self.backup / "rollback.json", record)
         require(not any(self.layout.hold.parent.iterdir()))
         persist(self.layout.hold, {"revision": self.revision})
@@ -373,10 +471,18 @@ class Transition:
         require(record["revision"] == self.revision)
         old = deployment.parse(record["base"])
         new = deployment.parse(record["candidate"])
-        require(
-            len(new.profiles()) > len(old.profiles())
-            and new.profiles()[: len(old.profiles())] == old.profiles()
-        )
+        if "removal" in record:
+            members = old.removed(new)
+            require(
+                {m.vmid for m in members}
+                == {r[0] for r in record["removal"]["guests"].values()}
+            )
+            suspended(record["removal"])
+        else:
+            require(
+                len(new.profiles()) > len(old.profiles())
+                and new.profiles()[: len(old.profiles())] == old.profiles()
+            )
         return old, new, record
 
     def verify(self, site, expected):
@@ -393,24 +499,47 @@ class Transition:
             <= self.layout.paths(old).keys()
         )
         services.stop()
-        self.layout.replace(new, files)
+        self.layout.replace(old if "removal" in record else new, files)
         restored = self.verify(old, record["previous"])
+        self.layout.network_pins(restored, new, restore=True, apply=True)
         services.start(restored)
         require(self.layout.read(old) == files)
         self.pending()
         return restored
 
-    def load(self, prepared, services):
+    def load(self, prepared, services, *, removal=None, retry=False):
         before, originals, after, files = prepared
-        self.hold(before, originals, after)
+        require((removal is not None) == (len(before.desks) > len(after.desks)))
+        if retry:
+            old, new, record = self.pending()
+            require(
+                removal
+                and old == before.site
+                and new == after.site
+                and record["removal"] == retirement(before, new, removal)
+                and record["previous"] == before.fingerprint()
+                and record["contents"] == after.fingerprint()
+                and record["registrations"] == before.client_pins(new)
+                and originals == {k: v.encode() for k, v in record["files"].items()}
+            )
+        else:
+            self.hold(before, originals, after, removal)
         # Do not automatically open either revision. External routes and the
         # broker's loaded copy must agree, even after a successful recovery.
         try:
             services.stop()
             require(self.layout.read(before.site) == originals)
-            services.drained(after)
-            self.layout.replace(after.site, files)
+            if removal:
+                services.drained(before, after)
+                require(
+                    retirement(before, after.site, removal)
+                    == self.pending()[2]["removal"]
+                )
+            else:
+                services.drained(after)
+            self.layout.replace(before.site if removal else after.site, files)
             loaded = self.verify(after.site, after.fingerprint())
+            self.layout.network_pins(before, after.site, apply=True)
             services.start(loaded)
             require(self.layout.read(after.site) == files)
             self.pending()
@@ -423,6 +552,10 @@ class Transition:
         """Let the offline clinic match only the client set in a held transition."""
         old, new, record = self.pending()
         enabling = data["outcome"] == "candidate"
+        if "removal" in record:
+            require(enabling and data.get("removal") == record["removal"]["account"])
+        else:
+            require("removal" not in data)
         require(
             {"original": old, "candidate": new}[data["outcome"]] == site
             and data["original"] == old.fingerprint()
@@ -434,7 +567,8 @@ class Transition:
         services.loaded(current)
         services.drained(current)
         if enabling:
-            require(current.client_pins(old) == record["registrations"])
+            if "removal" not in record:
+                require(current.client_pins(old) == record["registrations"])
             current.eligible(lookup())
         require(self.pending() == (old, new, record))
         return current
@@ -442,6 +576,8 @@ class Transition:
     def release(self, site, verify):
         old, new, record = self.pending()
         require(site in (old, new))
+        if "removal" in record:
+            require(site == new)
         expected = record["previous" if site == old else "contents"]
         current = self.verify(site, expected)
         verify(current)
@@ -464,14 +600,21 @@ class Services:
     def __init__(self):
         self.api = employees.provider().api
 
-    def drained(self, records):
+    def drained(self, records, remaining=None):
         for name in (
             "dod-prewarm@plan.service",
             "dod-prewarm@run.service",
             "dod-prewarm.timer",
         ):
             require(system("show", "-p", "ActiveState", "--value", name) == "inactive")
-        records.stopped(self.api)
+        if remaining is None:
+            records.stopped(self.api)
+            return
+        # A retry must never require granting VM power back to the broker.
+        remaining.stopped(self.api)
+        uuids = {d.vmid: d.uuid for d in records.desks.values()}
+        for member in records.site.removed(remaining.site):
+            self.stopped_guest(member, uuids[member.vmid])
 
     def stop(self):
         system(
@@ -515,6 +658,67 @@ class Services:
                 now - p.lstat().st_mtime > 310 for p in manager.RUNTIME.glob("*.signin")
             )
         )
+
+    @staticmethod
+    def stopped_guest(member, uuid):
+        from pilot import guest_network
+
+        vm = str(member.vmid)
+        require(guest_network.output("qm", "status", vm) == "status: stopped")
+        fields = deployment.unique(
+            [
+                line.split(": ", 1)
+                for line in guest_network.output("qm", "config", vm).splitlines()
+            ]
+        )
+        identity = deployment.unique(
+            [pair.split("=", 1) for pair in fields["smbios1"].split(",")]
+        )
+        require(
+            identity["uuid"] == uuid
+            and fields["name"] == member.guest
+            and fields.get("onboot", "0") == "0"
+            and not {"template", "lock", "pending"}.intersection(fields)
+        )
+
+    def retired(self, original, remaining, removal):
+        """The suspended identity, stopped clones and revoked wake rights must agree."""
+        from pilot import guest_network
+
+        suspended(removal)
+        uid = removal["uid"]
+        user = employees.reader()(uid)
+        require(
+            user is None
+            or (
+                user["id"] == uid
+                and (user["suspended"] is True or user["archived"] is True)
+            )
+        )
+        guests = dict(removal["guests"].values())
+        for member in original.removed(remaining):
+            vm = str(member.vmid)
+            path = "/vms/" + vm
+            rights = self.api.request("GET", "/access/permissions?path=" + path)
+            require(rights == {path: {}})
+            self.stopped_guest(member, guests[member.vmid])
+            net = guest_network.GuestNetwork(original, member.desktop)
+            for role in ("bridge", "relay"):
+                unit = f"dod-secondary-{role}@{vm}.service"
+                require(
+                    system("show", "-p", "ActiveState", "--value", unit) == "inactive"
+                )
+                require(
+                    system("show", "-p", "UnitFileState", "--value", unit)
+                    in ("static", "disabled")
+                )
+            for path in (
+                guest_network.devices() / member.bridge,
+                guest_network.devices() / net.args[2],
+                guest_network.devices() / ("tap" + vm + "i0"),
+                Path("/run/netns") / net.ns,
+            ):
+                require(not os.path.lexists(path))
 
     def confirm(self, records, report):
         from pilot import secondary_network
@@ -583,21 +787,76 @@ def dispatch(action, profile, revision, stream):
         return change.clients(site, data, services, employees.reader)
     if action == "release":
         data = decode(stream.read(65537))
-        old, new, _ = change.pending()
+        old, new, record = change.pending()
         require({"original": old, "candidate": new}[data["outcome"]] == site)
+        if "removal" in record:
+            require(
+                new == site
+                and data["removal"] == record["removal"]["account"]
+                and data["registrations"] == record["registrations"]
+            )
+            require(
+                data["candidate"] == new.fingerprint()
+                and data["report"].pop("absent", None)
+                == sorted(m.peer_prefix + "-guests" for m in old.removed(new))
+            )
+            outstanding = data["report"].pop("outstanding", None)
+            nonce = data["report"]["nonce"]
+
+            def subject_ref(uid):
+                return hashlib.sha256(f"{nonce}:retirement:{uid}".encode()).hexdigest()
+
+            # Check every remaining account as a positive control. An empty
+            # response or a report from another read cannot authorize release.
+            current = change.verify(site, record["contents"])
+            require(
+                isinstance(outstanding, list)
+                and all(
+                    isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v)
+                    for v in outstanding
+                )
+                and all(
+                    subject_ref(row["google_id"]) in outstanding
+                    for row in current.access["bindings"].values()
+                )
+                and subject_ref(record["removal"]["uid"]) not in outstanding
+            )
+            services.retired(old, new, record["removal"])
+        else:
+            require("removal" not in data)
         report = manager.controller_report(
             io.BytesIO(json.dumps(data["report"]).encode())
         )
         return change.release(site, lambda records: services.confirm(records, report))
-    require(action in ("plan", "load"))
-    prepared = change.prepare(site)
+    retry = action == "retry-removal"
+    require(action in ("plan", "load", "plan-removal", "load-removal", "retry-removal"))
+    prepared = change.prepare(site, retry=retry)
     before, _, after, _ = prepared
     request = decode(stream.read(65537))
     require(request["candidate"] == after.site.fingerprint())
-    require(request.get("registrations", {}) == after.client_pins(before.site))
     reviewed_rows = roster.private(
         employees.STAGING / ("roster-" + revision) / "review.json"
     )
+    if action.endswith("-removal"):
+        account = reviewed_rows["removal"]
+        require(
+            request
+            == {
+                "candidate": after.site.fingerprint(),
+                "removal": account,
+                "registrations": before.client_pins(after.site),
+            }
+        )
+        services.loaded(before)
+        services.drained(before, after)
+        after.eligible(employees.reader())
+        retirement(before, after.site, account)
+        if action == "plan-removal":
+            return after
+        services.idle()
+        return change.load(prepared, services, removal=account, retry=retry)
+    require("removal" not in reviewed_rows)
+    require(request.get("registrations", {}) == after.client_pins(before.site))
     changes = request["changes"]
     require(
         hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
@@ -629,7 +888,18 @@ def main():
     require(os.geteuid() == 0 and len(sys.argv) == 4)
     action, profile, revision = sys.argv[1:]
     require(
-        action in ("check", "plan", "load", "rollback", "clients", "release")
+        action
+        in (
+            "check",
+            "plan",
+            "load",
+            "rollback",
+            "clients",
+            "release",
+            "plan-removal",
+            "load-removal",
+            "retry-removal",
+        )
         and re.fullmatch("[a-f0-9]{64}", profile)
     )
     require(re.fullmatch("[a-f0-9]{24}|-", revision))

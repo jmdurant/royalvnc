@@ -316,8 +316,41 @@ def retire(current, *, entry, proxy, key, profile, lookup):
     )
 
 
+def account_ref(desks, access, email):
+    """Pin all grants, the immutable Directory identity and the current hold."""
+    grants = sorted(asset(d) for d in desks.values() if d.email == email)
+    require(grants)
+    uid = access[grants[0]]["google_id"]
+    require(
+        {key for key, item in access.items() if item["google_id"] == uid} == set(grants)
+    )
+    return suspension_ref(grants, uid)
+
+
+def suspension_ref(grants, uid):
+    marker = policy.suspension(uid)
+    try:
+        details = marker.lstat()
+        held = [details.st_dev, details.st_ino, details.st_ctime_ns]
+    except FileNotFoundError:
+        held = None
+    return hashlib.sha256(json.dumps([grants, uid, held]).encode()).hexdigest()
+
+
 def stage_removal(
-    root, desks, access, clinic, selected, *, entry, proxy, key, profile, lookup
+    root,
+    desks,
+    access,
+    clinic,
+    selected,
+    *,
+    entry,
+    proxy,
+    key,
+    profile,
+    lookup,
+    site=None,
+    revision=None,
 ):
     """Rebuild from the exact reviewed records without modifying the active set."""
     check_file(root, folder=True)
@@ -346,7 +379,21 @@ def stage_removal(
             },
         }
 
-    return write_version(
+    candidate = review = None
+    if site is not None:
+        site.require_assignments(desks)
+        require(
+            re.fullmatch("[a-f0-9]{24}", revision)
+            and entry == site.assigned("workspace")
+        )
+        candidate = site.without([indexed[k].vmid for k in retiring])
+        review = {
+            "revision": revision,
+            "base": site.fingerprint(),
+            "previous": fingerprint(site, desks, access, clinic, selected, profile),
+            "removal": account_ref(desks, access["bindings"], indexed[key].email),
+        }
+    version = write_version(
         root,
         entry,
         proxy,
@@ -356,4 +403,16 @@ def stage_removal(
         [desk for desk in selected if asset(desk) not in retiring],
         profile,
         lookup,
+        candidate=candidate,
+        review=review,
     )
+    if review:
+        require(
+            account_ref(desks, access["bindings"], indexed[key].email)
+            == review["removal"]
+        )
+        dest = root / ("roster-" + revision)
+        require(not dest.exists() and not dest.is_symlink())
+        version.rename(dest)
+        return dest
+    return version

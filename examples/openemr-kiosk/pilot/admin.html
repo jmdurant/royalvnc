@@ -254,7 +254,7 @@ async function prepare(account,action) {
    pending=await call('/prepare',{version,account,action});
    const held=pending.action==='stage-removal';
    $('question').textContent=held?'Stage removal from these desktops?':'Suspend access to these desktops?';
-   $('impact').textContent=held?'This prepares a private roster without this employee. The suspension stays in force. No route or VM will be deleted.':'This blocks access on the next workspace check. Unsaved work may be lost. Google, NetBird and OpenEMR accounts stay unchanged.';
+   $('impact').textContent=pending.migration?'This employee has the primary clinical desktop. You can save a proposed roster, but applying it requires a separate clinic migration. The suspension stays in force.':held?'This prepares a private roster without this employee. The suspension stays in force. No route or VM will be deleted.':'This blocks access on the next workspace check. Unsaved work may be lost. Google, NetBird and OpenEMR accounts stay unchanged.';
    $('who').textContent=pending.email;
    for(const d of pending.desktops)$('targets').append(el('li',d.title+' · VM '+d.vmid));
    $('apply').textContent=held?'Stage removal':'Suspend access';
@@ -265,11 +265,11 @@ $('match').oninput=()=>{$('apply').disabled=!pending || $('match').value!==pendi
 $('cancel').onclick=()=>load();
 $('apply').onclick=async()=>{
  if(!pending || $('match').value!==pending.email)return;
- const {operation,email}=pending;
+ const {operation,email,migration}=pending;
  clear();note('Rechecking the assignments and recording the action…');
  try{
    const result=await call('/confirm',{operation,email});
-   note(result.roster?'Removal staged · '+result.roster+'. The live roster is unchanged.':'Access suspended for '+result.count+(result.count===1?' desktop.':' desktops.')+' Verify session and token cleanup separately.');
+   note(result.roster?'Removal staged · '+result.roster+(migration?'. A separate primary clinic migration is required.':'. The live roster is unchanged. Verify the removal plan before deployment.'):'Access suspended for '+result.count+(result.count===1?' desktop.':' desktops.')+' Verify session and token cleanup separately.');
  }catch{note('Action unconfirmed. Refresh the records and check the manager audit before trying again.');}
  finally{$('refresh').disabled=false;}
 };

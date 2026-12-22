@@ -369,6 +369,35 @@ def install(review):
     print("Installed", target)
 
 
+def removal_files(folder, revision):
+    need(re.fullmatch("[a-f0-9]{24}", revision))
+    return tuple(
+        folder / (prefix + revision + ".json")
+        for prefix in ("before-", "remaining-", "removal-")
+    )
+
+
+def removal(folder, revision):
+    original, remaining, receipt = removal_files(folder, revision)
+    for path in (original, remaining, receipt):
+        clinic.owned(path)
+        need(path.stat().st_nlink == 1 and 0 < path.stat().st_size <= 8192)
+    old, new = deployment.load(original), deployment.load(remaining)
+    old.removed(new)
+    data = json.loads(receipt.read_bytes(), object_pairs_hook=deployment.unique)
+    need(
+        data
+        == {
+            "original": old.fingerprint(),
+            "candidate": new.fingerprint(),
+            "revision": revision,
+            "account": data["account"],
+        }
+        and re.fullmatch("[a-f0-9]{64}", data["account"])
+    )
+    return old, new, data["account"]
+
+
 class Review:
     def __init__(
         self, label="", candidate=None, folder=BASE, *, manage=False, enrollment=None
@@ -476,6 +505,7 @@ class Review:
         return {
             "operation": operation,
             "action": action,
+            "migration": action == "stage-removal" and model["machines"][0] in targets,
             "email": targets[0]["email"],
             "desktops": [{"title": m["title"], "vmid": m["vmid"]} for m in targets],
         }
@@ -500,6 +530,30 @@ class Review:
             need(result["count"] == len(targets))
             if action == "stage-removal":
                 need(re.fullmatch("roster-[a-f0-9]{24}", result["roster"]))
+                vmids = [m["vmid"] for m in targets]
+                if cfg.vmid not in vmids:
+                    need(
+                        result["roster"] == "roster-" + operation
+                        and deployment.load() == cfg
+                    )
+                    candidate = cfg.without(vmids)
+                    original, remaining, receipt = removal_files(self.folder, operation)
+                    registration.save(self.folder, original.name, cfg.settings())
+                    registration.save(self.folder, remaining.name, candidate.settings())
+                    registration.save(
+                        self.folder,
+                        receipt.name,
+                        {
+                            "original": cfg.fingerprint(),
+                            "candidate": candidate.fingerprint(),
+                            "revision": operation,
+                            "account": plan["account"],
+                        },
+                    )
+                    need(
+                        removal(self.folder, operation)
+                        == (cfg, candidate, plan["account"])
+                    )
             else:
                 need(result.keys() == {"count"})
         except Exception:

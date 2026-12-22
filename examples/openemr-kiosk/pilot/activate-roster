@@ -34,7 +34,7 @@ class PreflightFailure(Exception):
     """A fixed diagnostic for a failed check before manager confirmation."""
 
 
-def acceptance(app):
+def acceptance(app, *, removed=()):
     checks = app.health()
     if not workspace.status_view.healthy(checks):
         raise PreflightFailure(
@@ -47,7 +47,7 @@ def acceptance(app):
         raise PreflightFailure("Signed-out route acceptance failed.")
     reader = runpy.run_path(str(HERE / "check-employee-routes"))
     try:
-        return reader["controller_report"](app.cfg, app, "current")
+        return reader["controller_report"](app.cfg, app, "current", removed=removed)
     except reader["RouteCheckFailure"] as error:
         raise PreflightFailure(str(error)) from None
     except subprocess.TimeoutExpired:
@@ -90,6 +90,84 @@ def switch_clients(args):
     )
 
 
+REMOVAL = (
+    "plan-removal",
+    "load-removal",
+    "retry-removal",
+    "disable-removed",
+    "release-removal",
+)
+
+
+def remove(args, folder):
+    """Use the two private profiles saved by the reviewed operator action."""
+    revision, action = args.revision, args.action
+    before, after, account = admin.removal(folder, revision)
+    removed = before.removed(after)
+    clinics = [m for m in removed if not m.application]
+    target = action in ("release-removal", "disable-removed")
+    cfg = after if target else before
+    app = workspace.Workspace(cfg)
+    pins = {}
+    if clinics:
+        fixtures = clinic.registrations(before)
+        pins = {m.desktop: registration.pin(fixtures[m]) for m in clinics}
+    data = {"candidate": after.fingerprint(), "removal": account, "registrations": pins}
+    if action == "disable-removed":
+        need(pins)
+        with clinic.database(before.clinicians()[0]):
+            data.update(original=before.fingerprint(), outcome="candidate")
+            confirm(app, "clients", revision, json.dumps(data).encode(), after)
+            need(admin.removal(folder, revision) == (before, after, account))
+            registration.clients(before, after, "retire", expected=pins)
+            observe.drained(after)
+        print("Verified disabled OpenEMR client. Sign-ins remain closed.")
+        return
+    need(deployment.load() == cfg)
+    if action == "release-removal":
+        if pins:
+            registration.clients(before, after, "retired", expected=pins)
+        observe.drained(after)
+        if len(after.clinicians()) > 1:
+            clinic.retained_apps(
+                after,
+                clinic.credentials(
+                    after.clinicians()[0], clinic.BASE / "google-web.json"
+                ),
+            )
+        peers = sorted(m.peer_prefix + "-guests" for m in removed)
+        report = json.loads(
+            acceptance(app, removed=peers), object_pairs_hook=deployment.unique
+        )
+        need(report.get("absent") == peers)
+        data.update(report=report, outcome="candidate")
+        action = "release"
+    else:
+        # A suspension deliberately fails the ordinary all-employee health
+        # check. The manager separately checks every remaining assignment.
+        if pins:
+            verified = registration.clients(before, after, "check-removal")
+            need(pins == {key: registration.pin(row) for key, row in verified.items()})
+        try:
+            observe.drained(before)
+        except ValueError:
+            # The client's enabled count changes if already disabled. The
+            # PHP check above inspects all of its grants even after disable.
+            need(pins)
+            registration.clients(before, after, "retired", expected=pins)
+            observe.drained(after)
+    need(
+        deployment.load() == cfg
+        and admin.removal(folder, revision) == (before, after, account)
+    )
+    confirm(app, action, revision, json.dumps(data).encode(), after)
+    print(
+        f"Verified {args.action} for {len(removed)} retired and {len(after.profiles())} remaining desktop(s)."
+    )
+    if args.action in ("load-removal", "retry-removal"):
+        print("Sign-ins remain closed. Verify the remaining deployment before release.")
+
+
 def run(args):
     action, revision = args.action, args.revision
     need(
@@ -98,6 +176,15 @@ def run(args):
     )
     need(bool(args.candidate) == (action in ("plan", "load", "clients")))
     need(bool(args.original) == (action in ("rollback", "clients")))
+    if action in REMOVAL:
+        need(not args.outcome)
+        if action == "retry-removal":
+            # A disabled registration can prevent an old site from starting.
+            # Work under the private DB lock until the remaining site is loaded.
+            before, _, _ = admin.removal(admin.BASE, revision)
+            with clinic.database(before.clinicians()[0]):
+                return remove(args, admin.BASE)
+        return remove(args, admin.BASE)
     if action == "clients":
         return switch_clients(args)
     cfg = deployment.load(args.original) if args.original else deployment.load()
@@ -193,7 +280,8 @@ def confirm(app, action, revision, data, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("check", "plan", "load", "rollback", "clients", "release")
+        "action",
+        choices=("check", "plan", "load", "rollback", "clients", "release", *REMOVAL),
     )
     parser.add_argument("revision", nargs="?", default="-")
     parser.add_argument("--candidate", type=Path)

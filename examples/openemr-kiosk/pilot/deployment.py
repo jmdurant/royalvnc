@@ -227,6 +227,30 @@ class Deployment:
             ),
         )
 
+    def without(self, vmids):
+        """Remove only secondary desktops, preserving the primary and all site settings."""
+        if (
+            self.assignment != "https"
+            or self.application
+            or not vmids
+            or any(type(vm) is not int for vm in vmids)
+            or len(set(vmids)) != len(vmids)
+            or not set(vmids) <= {m.vmid for m in self.additional_desktops}
+        ):
+            raise ValueError("Expected a selection of secondary desktops")
+        return replace(
+            self,
+            additional_desktops=tuple(
+                m for m in self.additional_desktops if m.vmid not in vmids
+            ),
+        )
+
+    def removed(self, remaining):
+        members = tuple(m for m in self.profiles() if m not in remaining.profiles())
+        if self.without([m.vmid for m in members]) != remaining:
+            raise ValueError("Unexpected change to the remaining desktops")
+        return members
+
     def clinicians(self):
         if self.application:
             raise ValueError("Expected the manager profile for the clinic")

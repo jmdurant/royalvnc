@@ -59,10 +59,13 @@ cd controller
 python3 -B proxy_source.py source >"$stage/report"
 if [[ $2 == stage ]]; then cat "$stage/report"; exit 0; fi
 phase=reader-check
-python3 -B - "$source_dir" "$2" <<'PY'
+python3 -B - "$source_dir" "$2" "${@:3}" <<'PY'
 import json,os,shutil,stat,subprocess,sys,tempfile
 from pathlib import Path
 root,mode=Path(sys.argv[1]),sys.argv[2]
+removed=sys.argv[3:]
+if removed and mode!="current":
+    sys.exit("Removal requires installed reader")
 if mode not in ("current","install") or root.resolve()!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077:
     sys.exit("Unexpected controller")
 files=("deployment.py","pilot.py","proxy_check.py","retained_proxy.py","demo.py",
@@ -91,7 +94,8 @@ try:
         Path(name).chmod(0o600)
         os.replace(name,root/name)
         installed.append(name)
-    result=subprocess.check_output([sys.executable,"-B","proxy_source.py","source"],cwd=root,timeout=18)
+    args=["after-removal", *removed] if removed else ["source"]
+    result=subprocess.check_output([sys.executable,"-B","proxy_source.py",*args],cwd=root,timeout=18)
     verified=json.loads(result)
     if not verified.get("owners") or not all(verified["owners"].values()):
         sys.exit("Missing Google membership")
@@ -108,7 +112,7 @@ class RouteCheckFailure(SystemExit):
     """Only fixed messages, suitable for the operator preflight."""
 
 
-def controller_report(cfg, app, mode="stage"):
+def controller_report(cfg, app, mode="stage", *, removed=()):
     ssh, host = app.controller_ssh()
     payload = io.BytesIO()
     with tarfile.open(mode="w", fileobj=payload) as archive:
@@ -130,7 +134,9 @@ def controller_report(cfg, app, mode="stage"):
                 raise SystemExit("Expected plain source files")
             prefix = "controller/" if name.startswith("netbird/") else ""
             archive.add(path, arcname=prefix + path.name, recursive=False)
-    command = shlex.join(["bash", "-c", VERIFY, "--", cfg.fingerprint(), mode])
+    command = shlex.join(
+        ["bash", "-c", VERIFY, "--", cfg.fingerprint(), mode, *removed]
+    )
     result = subprocess.run(
         [*ssh, host, command],
         input=payload.getvalue(),

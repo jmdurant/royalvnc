@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import quote
 from uuid import uuid4
 
-from access import policy, renewable
+from access import policy, renewable, suspension
 from broker import assignment
 from maintenance.identity import asset
 from pilot import (
@@ -511,6 +511,344 @@ class OnboardingTests(unittest.TestCase):
             layout, self.output, revision["revision"], self.proxy, self.scopes
         )
         return change, change.prepare(self.site)
+
+    def offboarding(self):
+        """Run the actual operator and manager readers over disposable assignment files."""
+        change, prepared = self.transition()
+        layout = change.layout
+        live = change.load(prepared, Mock())
+        change.release(live.site, lambda records: records.eligible(self.users.get))
+        roster.save(layout.config / "oauth-client-profiles.json", self.scopes)
+        self.installed.write_bytes((layout.config / "deployment.json").read_bytes())
+        self.enterContext(
+            patch.object(deployment, "MANAGER", layout.config / "deployment.json")
+        )
+        self.enterContext(patch.object(activation.manager, "CONFIG", layout.config))
+        self.enterContext(patch.object(renewable, "CONFIG", layout.access))
+        self.enterContext(
+            patch.object(
+                activation.grp, "getgrnam", return_value=Mock(gr_gid=layout.group)
+            )
+        )
+        self.enterContext(
+            patch.object(
+                activation.os, "uname", return_value=Mock(nodename=self.site.node)
+            )
+        )
+        self.enterContext(
+            patch.multiple(
+                employees,
+                CONFIG=layout.config,
+                read_loaded=lambda name, _: roster.private(layout.config / name),
+            )
+        )
+        boot = self.root / "boot"
+        boot.write_text(str(uuid4()))
+        self.enterContext(
+            patch.multiple(
+                suspension,
+                ASSIGNMENTS=layout.config / "assignments",
+                BINDINGS=layout.access / "access.json",
+                BOOT=boot,
+            )
+        )
+
+        def subject(key):
+            uid = live.access["bindings"][key]["google_id"]
+            return None if policy.suspension(uid).exists() else uid
+
+        self.enterContext(patch.multiple(policy, subject=subject, now=lambda: 700))
+        operator = admin.Review(folder=self.review.folder, manage=True)
+
+        def act(action):
+            model = operator.show()
+            auth = operator.prepare(
+                {
+                    "version": model["version"],
+                    "account": model["machines"][1]["account"],
+                    "action": action,
+                }
+            )
+            self.assertEqual([d["vmid"] for d in auth["desktops"]], [341, 342])
+            self.assertFalse(auth["migration"])
+            response = operator.commit_access(
+                {"email": auth["email"], "operation": auth["operation"]}
+            )
+            self.assertEqual(response["count"], 2)
+            return auth["operation"]
+
+        act("suspend")
+        self.users["211"]["suspended"] = True
+        self.people.pop(1)
+        revision = act("stage-removal")
+        original, reduced, account = admin.removal(operator.folder, revision)
+        self.assertEqual((original, reduced), (self.candidate, self.site))
+        self.assertNotIn("@", (operator.folder / "audit.jsonl").read_text())
+        for path in admin.removal_files(operator.folder, revision):
+            self.assertNotIn("@", path.read_text())
+            self.assertNotIn("test-private-", path.read_text())
+        pins = {"next": registration.pin(self.registrations[1])}
+        return (
+            layout,
+            live,
+            revision,
+            {
+                "candidate": self.site.fingerprint(),
+                "removal": account,
+                "registrations": pins,
+            },
+        )
+
+    def test_offboard_through_manager_after_interrupted_reload(self):
+        layout, live, revision, plan = self.offboarding()
+        services = self.enterContext(patch.object(activation, "Services")).return_value
+
+        def request(action, cfg, **body):
+            return activation.dispatch(
+                action,
+                cfg.fingerprint(),
+                revision,
+                io.BytesIO(json.dumps(body).encode()),
+            )
+
+        before = layout.read(self.candidate)
+        for wrong in (
+            {"candidate": "a" * 64},
+            {"removal": "c" * 64},
+            {"registrations": {}},
+        ):
+            with self.assertRaises(ValueError):
+                request("load-removal", self.candidate, **{**plan, **wrong})
+        with (
+            patch.dict(self.users["210"], isEnforcedIn2Sv=False),
+            self.assertRaises(ValueError),
+        ):
+            request("plan-removal", self.candidate, **plan)
+        with self.assertRaises(ValueError):
+            request("load", self.candidate, **plan)
+        with self.assertRaises(ValueError):
+            activation.retirement(live, self.candidate.without([341]), plan["removal"])
+        self.assertFalse(layout.hold.exists())
+        request("plan-removal", self.candidate, **plan)
+        services.stop.assert_not_called()
+        services.start.side_effect = [RuntimeError("reload failed"), None]
+        with self.assertRaisesRegex(RuntimeError, "reload failed"):
+            request("load-removal", self.candidate, **plan)
+        self.assertTrue(layout.hold.is_file())
+        self.assertEqual(layout.read(self.candidate), before)
+        services.start.side_effect = None
+        report = {
+            "ip": "100.64.7.1",
+            "profile": self.site.fingerprint(),
+            "nonce": "a" * 32,
+            "owners": {},
+            "peers": {},
+        }
+        removed_peers = sorted(
+            m.peer_prefix + "-guests" for m in self.candidate.removed(self.site)
+        )
+        release = {
+            **plan,
+            "report": {
+                **report,
+                "absent": removed_peers,
+                "outstanding": [
+                    hashlib.sha256(f"{'a' * 32}:retirement:210".encode()).hexdigest()
+                ],
+            },
+            "outcome": "candidate",
+        }
+        with self.assertRaises(ValueError):
+            request("release", self.candidate, **{**release, "outcome": "original"})
+        changed = request("retry-removal", self.candidate, **plan)
+        self.assertEqual(changed.site, self.site)
+        self.assertEqual(services.drained.call_args.args[0].site, self.candidate)
+        self.assertEqual([m.vmid for m in changed.selected], [340])
+        self.assertEqual(set(changed.desks), set(self.base))
+        self.assertEqual(
+            set(changed.access["bindings"]), {asset(next(iter(self.base.values())))}
+        )
+        self.assertEqual(
+            set(changed.clinic["bindings"]), set(changed.access["bindings"])
+        )
+        self.assertEqual(
+            [f.name for f in (layout.config / "assignments").iterdir()], ["340.json"]
+        )
+        clients = {
+            **plan,
+            "outcome": "candidate",
+            "original": self.candidate.fingerprint(),
+        }
+        request("clients", self.site, **clients)
+        with self.assertRaises(ValueError):
+            request(
+                "clients", self.site, **{**clients, "registrations": {"next": "0" * 64}}
+            )
+        request("rollback", self.candidate)
+        self.assertEqual(layout.read(self.candidate), before)
+        self.assertTrue(policy.suspension("211").is_file())
+        request("retry-removal", self.candidate, **plan)
+        with self.assertRaises(ValueError):
+            request("release", self.site, **{**release, "report": report})
+        for outstanding in (
+            None,
+            [],
+            ["invalid"],
+            [hashlib.sha256(f"{'a' * 32}:retirement:211".encode()).hexdigest()],
+        ):
+            with self.assertRaises(ValueError):
+                request(
+                    "release",
+                    self.site,
+                    **{
+                        **release,
+                        "report": {**release["report"], "outstanding": outstanding},
+                    },
+                )
+        active = release["report"]["outstanding"]
+        departed = hashlib.sha256(f"{'a' * 32}:retirement:211".encode()).hexdigest()
+        with self.assertRaises(ValueError):
+            request(
+                "release",
+                self.site,
+                **{
+                    **release,
+                    "report": {**release["report"], "outstanding": [*active, departed]},
+                },
+            )
+        services.retired.assert_not_called()
+        services.retired.side_effect = ValueError
+        with self.assertRaises(ValueError):
+            request("release", self.site, **release)
+        self.assertTrue(layout.hold.is_file())
+        services.retired.side_effect = None
+        self.assertEqual(request("release", self.site, **release).site, self.site)
+        self.assertFalse(layout.hold.exists())
+        self.assertTrue(policy.suspension("211").is_file())
+        with self.assertRaises(FileNotFoundError):
+            request("release", self.site, **release)
+
+    def test_retained_network_survives_other_desktops_being_added_or_removed(self):
+        change, prepared = self.transition()
+        layout, full = change.layout, prepared[2]
+        smaller = full.site.without([341])
+        retained = smaller.profiles()[1]
+        partial = replace(
+            full,
+            site=smaller,
+            desks={k: d for k, d in full.desks.items() if d.vmid != 341},
+        )
+        folder = layout.config / "networks"
+        folder.mkdir(mode=0o700)
+        path = folder / "342.json"
+        pin = {
+            "site": full.site.fingerprint(),
+            "member": retained.fingerprint(),
+            "label": retained.desktop,
+            "uuid": self.hardware[342]["uuid"],
+            "lab": False,
+        }
+        roster.save(path, pin)
+        original = path.read_bytes()
+        layout.network_pins(full, smaller)
+        with self.assertRaises(ValueError):
+            layout.network_pins(full, smaller, apply=True)
+        self.assertEqual(path.read_bytes(), original)
+        layout.hold.touch()
+        for invalid in (
+            {"uuid": str(uuid4())},
+            {"site": "a" * 64},
+            {"lab": True},
+            {"member": "b" * 64},
+            {"label": "changed"},
+        ):
+            path.write_text(json.dumps({**pin, **invalid}))
+            with self.assertRaises(ValueError):
+                layout.network_pins(full, smaller, apply=True)
+        path.write_bytes(original)
+        layout.network_pins(full, smaller, apply=True)
+        self.assertEqual(roster.private(path), dict(pin, site=smaller.fingerprint()))
+        layout.network_pins(full, smaller, restore=True, apply=True)
+        layout.network_pins(full, smaller, restore=True, apply=True)
+        self.assertEqual(path.read_bytes(), original)
+        layout.network_pins(full, smaller, apply=True)
+        layout.network_pins(partial, full.site, apply=True)
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_offboarding_checks_retired_grants_and_vm_power(self):
+        from pilot import guest_network
+
+        _, live, revision, plan = self.offboarding()
+        details = activation.retirement(live, self.site, plan["removal"])
+        service = activation.Services()
+        api = service.api
+        state = {"status": "stopped", "power": False, "boot": "0", "unit": "inactive"}
+
+        def query(method, path):
+            self.assertEqual(method, "GET")
+            key = path.split("=")[1]
+            self.assertIn(key, ("/vms/341", "/vms/342"))
+            return {key: {"VM.PowerMgmt": 1} if state["power"] else {}}
+
+        def command(command, action, vm):
+            self.assertEqual(command, "qm")
+            if action == "status":
+                return "status: " + state["status"]
+            return f"name: dod-{vm}\nsmbios1: uuid={self.hardware[int(vm)]['uuid']}\nonboot: {state['boot']}"
+
+        def system(*args):
+            return state["unit"] if "ActiveState" in args else "disabled"
+
+        api.request.side_effect = query
+        self.enterContext(patch.object(guest_network, "output", side_effect=command))
+        self.enterContext(patch.object(activation, "system", side_effect=system))
+        self.enterContext(
+            patch.object(guest_network, "devices", return_value=self.root)
+        )
+
+        def check():
+            service.retired(self.candidate, self.site, details)
+
+        check()
+        remaining = Mock(site=self.site)
+        api.request.reset_mock()
+        service.drained(live, remaining)
+        remaining.stopped.assert_called_once_with(api)
+        api.request.assert_not_called()
+        with patch.dict(state, status="running"), self.assertRaises(ValueError):
+            service.drained(live, remaining)
+        with (
+            patch.dict(self.users["211"], suspended=False),
+            self.assertRaises(ValueError),
+        ):
+            check()
+        for key, val in (
+            ("power", True),
+            ("boot", "1"),
+            ("status", "running"),
+            ("unit", "active"),
+        ):
+            with patch.dict(state, {key: val}), self.assertRaises(ValueError):
+                check()
+        with (
+            patch.dict(self.hardware[341], uuid=str(uuid4())),
+            self.assertRaises(ValueError),
+        ):
+            check()
+        (self.root / "vmbr341").mkdir()
+        with self.assertRaises(ValueError):
+            check()
+        receipt = policy.suspension("211")
+        backup = receipt.read_bytes()
+        receipt.rename(self.root / "previous")
+        receipt.write_bytes(backup)
+        receipt.chmod(0o600)
+        with self.assertRaises(ValueError):
+            activation.retirement(live, self.site, plan["removal"])
+        original, remaining, _ = admin.removal_files(self.review.folder, revision)
+        remaining.write_bytes(original.read_bytes())
+        with self.assertRaises(ValueError):
+            admin.removal(self.review.folder, revision)
 
     def test_named_application_operator_plan_load_and_release(self):
         self.candidate = replace(

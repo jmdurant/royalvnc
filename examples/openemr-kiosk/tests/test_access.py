@@ -21,7 +21,10 @@ from maintenance.identity import asset
 
 class AccessTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = (
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "assignments"
+        )
+        self.root.mkdir()
         self.enterContext(patch.object(policy, "SNAPSHOT", self.root / "allowed"))
         self.enterContext(
             patch.object(policy, "SUSPENSIONS", self.root / "suspensions")
@@ -175,6 +178,13 @@ class AccessTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 change("restore")
             marker.write_bytes(original)
+            hold = suspension.ASSIGNMENTS.parent / "maintenance" / "roster.pending"
+            hold.parent.mkdir(exist_ok=True)
+            hold.touch()
+            with self.assertRaises(ValueError):
+                change("restore")
+            self.assertTrue(marker.exists())
+            hold.unlink()
             self.assertEqual(change("restore"), "local suspension lifted")
             self.assertEqual(change("status"), "approved")
             self.assertEqual(self.guest(), 204)

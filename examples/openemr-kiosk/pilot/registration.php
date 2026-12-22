@@ -44,7 +44,7 @@ function changeClients(array $request): void
     $primary = $request['primary'];
     $scope = trim(file_get_contents('scopes'));
     expectRegistration($scope === 'openid api:oemr api:port api:fhir user/Patient.read'
-        && in_array($action, ['prepare', 'check', 'enable', 'disable'], true)
+        && in_array($action, ['prepare', 'check', 'enable', 'disable', 'check-removal', 'retire', 'retired'], true)
         && is_array($rows) && array_is_list($rows) && $rows
         && is_array($current) && array_is_list($current) && $current
         && $current[0] === $primary['client'] && count($current) + count($rows) <= 8);
@@ -53,17 +53,18 @@ function changeClients(array $request): void
     sort($all, SORT_STRING);
     sort($current, SORT_STRING);
     $enabled = enabledClients();
-    $on = $action === 'enable';
-    $switch = $on || $action === 'disable';
-    expectRegistration($enabled === $current || ($switch && $enabled === $all));
-    $identities = $action === 'disable' ? [] : StaffDirectory::linked();
+    $switch = in_array($action, ['enable', 'disable', 'retire'], true);
+    $on = $action === 'enable' || ($action === 'check-removal' && $enabled === $all);
+    expectRegistration($enabled === $current || (($switch || $action === 'check-removal') && $enabled === $all));
+    $staffRequired = in_array($action, ['prepare', 'check', 'enable'], true);
+    $identities = $staffRequired ? StaffDirectory::linked() : [];
     $repo = new ClientRepository();
     foreach ($rows as $row) {
         $id = $row['client'];
         expectRegistration(preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/D', $id) === 1
             && $id !== 'ordinary-test' && $row['callback'] !== $primary['callback']
             && preg_match('~^https://[a-z0-9.-]+(:[0-9]+)?/workspace/callback$~D', $row['callback']) === 1);
-        if ($action !== 'disable') {
+        if ($staffRequired) {
             $matches = array_filter($identities, static fn ($who) =>
                 $who['authorized'] === true && $who['groups'] === ['Clinicians']
                 && $who['email'] === $row['staffEmail'] && $who['uuid'] === $row['uuid']);

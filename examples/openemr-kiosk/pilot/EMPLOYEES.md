@@ -57,7 +57,7 @@ Use this after commissioning the new VMs. Keep the existing profile installed. S
 
 ### Load, verify and release an application assignment
 
-Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles manager changes for clinical desktops and named applications. The operator commissions the actual VM, network, controller, edge and Mac. For clinical additions, also follow [the registration and relay steps](#connect-a-second-clinical-desktop) throughout this procedure. A removal or changed existing grant needs its own reviewed transition.
+Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles manager changes for clinical desktops and named applications. The operator commissions the actual VM, network, controller, edge and Mac. For clinical additions, also follow [the registration and relay steps](#connect-a-second-clinical-desktop) throughout this procedure. For an employee leaving the organization, use the [removal procedure](#apply-a-secondary-employee-removal). Changing a grant for a current employee requires a separate migration.
 
 1. Install matching [manager tools](#install-or-update) and [Mac agents](#refresh-the-retained-mac-agents). Reinstall the admin launchers after updating the checkout. Set up PHP and MariaDB on the operator's PATH. Save a private copy of the original Mac deployment file as `ORIGINAL` and preserve the existing controller, edge, agent and VM network settings. Set `CANDIDATE` to the new profile. Use a fresh [operator review](#stage-additions-from-the-operator-screen) and keep its 24-character `REVISION` without the roster prefix. Older receipts lack the current file fingerprints.
 2. Complete staging with each new VM online for the tunnel check. Then sign out of the desktops, check that tokens and saved approvals are clear, pause scheduled warm-ups and shut down the assigned and proposed VMs. Verify the operator can restore the previous configuration. Check the current site and plan the change without loading it.
@@ -175,6 +175,36 @@ To repeat the Chrome check, set `CHROME_BIN` to the Chrome executable and make `
 4. With at least one other employee remaining, choose **Review removal** for a suspended employee. Confirm the address again. This stages a private `/root/dod-rosters/roster-*` revision on the manager from the current records. It excludes all of that employee's desktops, Directory bindings, clinic handoffs and scheduled starts. The remaining accounts must still pass Directory checks. This does not activate a new configuration, erase a VM or lift a suspension. Retain the revision name for cutover.
 
 The manager compares the commissioned identities, assignment files and current suspension before acting. A change requires a fresh review. Check the private Mac `administration/audit.jsonl` and `sudo journalctl -t dod-access-admin` on the manager. Match the Mac revision to the manager operation ID. The entries record the action and count without the employee email. Use the manager's sudo logs for operator attribution. Close the Terminal server with Control-C when finished.
+
+### Apply a secondary employee removal
+
+Use this for an employee leaving the organization who has only secondary desktops. The primary clinical VM anchors the shared clinic. Removing its owner requires a separate migration. The operator can save that proposal but cannot apply it here. Do not use employee removal to withdraw one app from someone keeping other assignments.
+
+1. [Install matching tools](#install-or-update) before suspension. Keep a backup of each host's settings. Suspend the employee, drain their sessions and grants, and stage removal as above. Record the operation ID as `REVISION` (24 hex characters, without `roster-`). The Mac saves `before-`, `remaining-` and `removal-` files under its private `administration` folder. Check the manager journal against the same ID. Do not edit these files.
+2. Pause scheduled starts. Sign everyone out, revoke saved approvals, check both token types and shut down the assigned VMs. Keep the clinic running for the plan and initial load. From the kiosk checkout, use the assigned desktop label for each retiring VM. Run the network stop once per retiring label while the old profile is still installed. The stop leaves its VM and pin in place. For a secondary VM staying in the roster, the manager compares the installed network record against the original site, desktop label, member profile, assigned clone UUID and network mode. During a held addition or removal it updates only the site fingerprint for that VM. Recovery accepts either reviewed fingerprint and restores the previous one. A missing or changed pin requires investigation.
+
+   ```sh
+   ADMIN="$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/administration"
+   ORIGINAL="$ADMIN/before-$REVISION.json"
+   REMAINING="$ADMIN/remaining-$REVISION.json"
+   python3 -B pilot/activate-roster plan-removal "$REVISION"
+   python3 -B pilot/install-secondary-network stop "$LABEL"
+   ```
+
+3. After 310 seconds without sign-in activity, run `python3 -B pilot/activate-roster load-removal "$REVISION"`. This takes the manager backup, closes sign-ins for the site and loads the smaller roster. The checks cover the exact suspension, all of that employee's VMs, current registrations and the remaining employees' Directory eligibility. The retiring clones must still match their names and UUIDs and have automatic boot off. Leave the suspension in force.
+4. Stop both Mac agents with the [clinical change commands](#connect-a-second-clinical-desktop). For a clinical departure run `python3 -B pilot/activate-roster disable-removed "$REVISION"`. The Mac starts its private database under a lock and confirms the held revision with the manager. The command checks the retiring client's registration and outstanding grants, disables that client and checks the remaining client count. It is safe to repeat under the same hold. Skip this command for an application-only departure.
+5. Complete the external changes with the responsible administrators. Suspend, archive or delete the departing Google user. Block the corresponding NetBird user and remove all group assignments, or remove the user. Retire their guest peers and services, remove the old routes, and revoke all broker permissions on each retired VM. Verify the dedicated OpenEMR staff account has been offboarded separately. The commands do not disable staff or directory accounts or destroy disks.
+6. Apply `$REMAINING` to the Mac, controller and edge using the [deployment guide](SETUP.md). Refresh the clinic bridge and check each surviving network, API socket and private route. Start both Mac agents, then run the following from the checkout.
+
+   ```sh
+   python3 -B pilot/check-employee-routes --installed
+   python3 -B pilot/activate-roster release-removal "$REVISION"
+   python3 -B pilot/activate-roster check
+   ```
+
+   Release requires a fresh controller report. The manager checks every remaining Google account against that report and refuses a departed account that remains unblocked or has group memberships. It also checks for retired guest peers, VM permissions, active relays, leftover devices, enabled clients and mismatched registrations. A failed check keeps access paused. Verify denial for the former employee and an independent sign-in and search for each remaining employee before resuming warm-ups. Quarantine retired disks and registration files until approved disposal.
+
+**Recovery before release.** For an external check failure, correct the affected service and retry release under the hold. If the manager files need recovery, stop both Mac agents and run `python3 -B pilot/activate-roster rollback "$REVISION" --original "$ORIGINAL"`. Verify the previous manager files and the sign-in hold. Restore the original Mac profile and leave both agents stopped. Run `python3 -B pilot/activate-roster retry-removal "$REVISION"`, then repeat steps 4–6. The retry uses the private database lock and can inspect a stopped clone locally after its broker permissions are gone. Do not re-enable clients or restore accounts, networks or VM rights. The old roster cannot be reopened through this removal. A completed release needs a fresh review for any further change.
 
 ## Verify the live assignment
 
@@ -389,7 +419,7 @@ Match each registration's callback to the exact desktop authority. Input order i
 
 1. Apply the existing [local suspension](../access/README.md#suspend-an-assigned-employee) first. Verify the broker denies access, the session and browser profile have ended, and both token types have been revoked. Remove external access through the identity administrator, NetBird policy and dedicated OpenEMR account and client.
 2. For a multi-employee revision, use the specific reviewed assignment's asset digest on standard input and the source revision name as the only argument following `retire`. The tool requires a matching local suspension marker. It removes every grant for that account, builds a new version for the remaining employees and rematches their warm-up selections. It refuses to empty the roster. Closing the last desktop requires shutting down that deployment.
-3. Verify and drain the old deployment before any cutover. Keep the local suspension in force, remove old routes and VM power grants, and verify stale access is denied. Rebuild before reassigning a retired VM. External account changes, activating revisions and retiring VM disks remain operator steps. Retiring a revision does not revoke a live session by itself.
+3. Verify and drain the old deployment before any cutover. Keep the local suspension in force, remove old routes and VM power grants, and verify stale access is denied. Rebuild before reassigning a retired VM. For a reviewed secondary departure, follow [the held transition](#apply-a-secondary-employee-removal). External account changes and disk retirement remain operator steps. Retiring a revision does not revoke a live session by itself.
 
 ## Verify two employees
 

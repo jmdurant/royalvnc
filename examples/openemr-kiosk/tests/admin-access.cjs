@@ -34,6 +34,9 @@ async function run() {
             await page.click(button);
             await page.waitForSelector('#confirm:not([hidden])');
             assert.equal(await page.$eval('#who',n=>n.textContent), emails[0]);
+            if (action==='stage-removal') {
+                assert.match(await page.$eval('#impact', n=>n.textContent), /separate clinic migration/);
+            }
             assert.equal(await page.$$eval('#targets li',n=>n.length), 1);
             assert(await page.$eval('#apply',n=>n.disabled));
             return emails;
@@ -56,6 +59,9 @@ async function run() {
         await page.waitForFunction(text=>document.querySelector('#notice').textContent.startsWith(text),
             {timeout:9000},expected);
         assert(await page.$eval('#match', n=>!n.value));
+        if (action==='stage-removal') {
+            assert.match(await page.$eval('#notice', n=>n.textContent), /primary clinic migration/);
+        }
         await page.click('#refresh');
         await loaded();
         assert.deepEqual(await page.$$eval('#cards .pill', nodes=>nodes.map(n=>n.textContent)),
