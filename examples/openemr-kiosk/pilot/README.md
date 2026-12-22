@@ -8,7 +8,7 @@ The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints,
 
 **Where things run.** This bookmark uses the Mac for the clinic, desktop and operator tools and Alienware for NetBird and the HTTPS gateway. The [one-Mac controller lab](LOCAL-CONTROLLER.md) exercises the same networking and enrollment code in a separate VM without changing employee access. It has its own credentials and no Google connector.
 
-**HTTPS deployment options.** Keep the direct private gateway or [put it behind platform Caddy](CADDY.md). The guide includes the import generator, a repeatable Arm64 build, validation on both HTTPS hops and rollback. Adding the platform listener is optional.
+**HTTPS deployment options.** Keep the direct private gateway or [put it behind platform Caddy](CADDY.md). For practice-stack, use [the separate private Compose service](CADDY.md#run-beside-practice-stack). The guide includes the import generator, a repeatable Arm64 build, validation on both HTTPS hops and rollback. Adding the platform listener is optional.
 
 ## Use the existing setup
 

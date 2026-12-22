@@ -1,5 +1,17 @@
 # OpenEMR workspace test record
 
+## December 22 dedicated platform listener
+
+Checked the practice-stack master tree at `84508c1`. Its public Caddy mounts a snippets directory without importing it, and the standard public port bindings can occupy 443 on every address. The [dedicated private project](pilot/CADDY.md#run-beside-practice-stack) keeps employee configuration, TLS storage and reloads separate. No change was made in practice-stack.
+
+Ran the guide's installation and validation commands as the unprivileged Linux lab account with the retained Arm64 image, a synthetic profile on 19876 and Docker networking disabled. The profile check rejected a first example that reused a service port. A script piped over SSH also exposed Compose consuming trailing shell input. Redirecting validation input from `/dev/null` allowed the file and permission checks after it to run.
+
+Checked the real Compose service definition, then replaced host networking with an offline namespace and disabled restart for the disposable run. Used a temporary test certificate for a loopback-only 443 listener. The client verified the hostname, expected management denial and closed alternate HTTPS, HTTP and admin ports. Replacing the import and signaling the running service changed the test denial from 403 to 404, then back to 403. Both changes kept the same container with zero restarts. The disposable project was removed. Both Caddy startup commands rejected malformed synthetic DNS credentials without echoing them.
+
+Repeated the [offline service check](pilot/CADDY.md#test-a-platform-release-image-offline) with the exact Linux amd64 image used by both running Alienware Caddy containers, `sha256:2112ff4e8f4f5b1fa6380bc4af5ce683dc48d557c25b107cc420421035e77a05`. The private service passed on that build and the retained Mac Arm64 build. Both original Alienware containers kept the same IDs and start times. The temporary project and staging directory were gone afterward. The final Mac run used the documented offline test block. All 507 Python tests, 19 live service checks and five signed-out employee routes passed. The single assignment was unchanged and its guest was stopped.
+
+Production acceptance still requires the deployed private IP binding and firewall, ACME issuance and renewal, Google callbacks, the interactive user flow, and a rollback drill on the intended network. The distributed employee pilot still has its original DNS, issuer, assignments and direct HTTPS layout.
+
 ## December 22 platform reload and rollback
 
 Replayed the [two-proxy test from the retained image](pilot/CADDY.md#repeat-with-the-saved-image) on the local controller with networking disabled. The cached image matched the recorded ID, expected base, binary digest and module versions. Both 443 and 19444 passed the documented import, five synthetic hostnames, two verified TLS connections, callback handling, header filtering and untrusted upstream rejection.

@@ -30,10 +30,14 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=60).strip()
 
 
-def check_credential_guard(image, site):
+def check_credential_guard(image, site, *, platform=False):
     """Exercise the rendered service command in the real image, offline."""
     env = dict(
         os.environ,
+        DOD_PLATFORM_IMAGE=image,
+        DOD_PLATFORM_UID=str(os.getuid()),
+        DOD_PLATFORM_GID=str(os.getgid()),
+        DOD_PLATFORM_DNS_FILE="/tmp/synthetic",
         DOD_CADDY_IMAGE=image,
         DOD_UID=str(os.getuid()),
         DOD_GID=str(os.getgid()),
@@ -52,7 +56,7 @@ def check_credential_guard(image, site):
                 "docker",
                 "compose",
                 "-f",
-                "edge-compose.yaml",
+                "platform-compose.yaml" if platform else "edge-compose.yaml",
                 "config",
                 "--format",
                 "json",
@@ -62,11 +66,45 @@ def check_credential_guard(image, site):
             timeout=15,
         )
     )
-    service = project["services"]["tls"]
+    service = project["services"]["workspace" if platform else "tls"]
+    if platform:
+        assert service["network_mode"] == "host" and "ports" not in service
+        assert service["read_only"] and service["pull_policy"] == "never"
+        assert (
+            service["image"] == image
+            and service["user"] == f"{os.getuid()}:{os.getgid()}"
+        )
+        assert project["name"] == "dod-platform-caddy"
+        assert set(service["environment"]) == {"XDG_CONFIG_HOME", "XDG_DATA_HOME"}
+        mounts = service["volumes"]
+        assert len(mounts) == 3
+        assert all(
+            m["type"] == "bind" and not m.get("bind", {}).get("create_host_path", False)
+            for m in mounts
+        )
+        assert {
+            m["target"]: (m["source"], m.get("read_only", False)) for m in mounts
+        } == {
+            "/etc/caddy": (str(Path.cwd() / "sites"), True),
+            "/data": (str(Path.cwd() / "private/data"), False),
+            "/run/secrets/dns": (env["DOD_PLATFORM_DNS_FILE"], True),
+        }
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
         key = Path(folder) / "dns"
         config = Path(folder) / "Caddyfile"
-        config.write_text(":8080 {\n    respond 204\n}\n")
+        if platform:
+            config = Path(folder) / "sites"
+            config.mkdir()
+            (config / "platform.Caddyfile").write_bytes(
+                Path("platform.Caddyfile").read_bytes()
+            )
+            (config / "workspace.caddy").write_text(
+                platform_caddy.render(site, "100.64.0.12")
+            )
+            mount = f"{config}:/etc/caddy:ro"
+        else:
+            config.write_text(":8080 {\n    respond 204\n}\n")
+            mount = f"{config}:/etc/caddy/Caddyfile:ro"
         for token, valid in (
             ("test" * 10, True),
             ("cfut_" + "a" * 75, True),
@@ -86,6 +124,7 @@ def check_credential_guard(image, site):
                     "--read-only",
                     "--pull=never",
                     "--cap-drop=ALL",
+                    "--cap-add=NET_BIND_SERVICE",
                     "--security-opt=no-new-privileges",
                     "--user",
                     service["user"],
@@ -100,7 +139,7 @@ def check_credential_guard(image, site):
                     "-v",
                     str(key) + ":/run/secrets/dns:ro",
                     "-v",
-                    str(config) + ":/etc/caddy/Caddyfile:ro",
+                    mount,
                     "--entrypoint",
                     "/usr/bin/timeout",
                     image,
@@ -124,8 +163,190 @@ def check_credential_guard(image, site):
                     and result.strip() == "Check DNS credential format"
                 ), result
     print(
-        "PASS credential validation accepts supported forms and rejects malformed input without disclosure"
+        "PASS",
+        "platform" if platform else "gateway",
+        "credential validation accepts supported forms and rejects malformed input without disclosure",
     )
+
+
+def check_platform_service(image, helper, site):
+    """Start the Compose service on loopback in a disposable network namespace."""
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        stage = Path(folder)
+        sites = stage / "sites"
+        sites.mkdir()
+        (stage / "private/data").mkdir(parents=True)
+        key = stage / "dns"
+        key.write_text("test" * 10)
+        (stage / "platform-compose.yaml").write_bytes(
+            Path("platform-compose.yaml").read_bytes()
+        )
+        (stage / "offline.yaml").write_text(
+            'services:\n  workspace:\n    network_mode: none\n    restart: "no"\n'
+        )
+        (sites / "platform.Caddyfile").write_bytes(
+            Path("platform.Caddyfile").read_bytes()
+        )
+        site = replace(site, https_port=443)
+        with contextlib.chdir(sites):
+            certificate(site)
+        rendered = platform_caddy.render(site, "100.64.0.12")
+        (sites / "workspace.caddy").write_text(
+            rendered.replace(
+                f"    bind {site.platform_ip}\n",
+                "    bind 127.0.0.2\n    tls /etc/caddy/test.crt /etc/caddy/test.key\n",
+            )
+        )
+        env = dict(
+            os.environ,
+            DOD_PLATFORM_IMAGE=image,
+            DOD_PLATFORM_DNS_FILE=str(key),
+            DOD_PLATFORM_UID=str(os.getuid()),
+            DOD_PLATFORM_GID=str(os.getgid()),
+        )
+        project = "dod-caddy-test-" + os.urandom(8).hex()
+
+        def compose(*args):
+            return subprocess.check_output(
+                [
+                    "docker",
+                    "compose",
+                    "-p",
+                    project,
+                    "-f",
+                    "platform-compose.yaml",
+                    "-f",
+                    "offline.yaml",
+                    *args,
+                ],
+                cwd=stage,
+                env=env,
+                text=True,
+                timeout=30,
+            ).strip()
+
+        fixture = json.loads(compose("config", "--format", "json"))
+        service = fixture["services"]["workspace"]
+        assert fixture["name"] == project and set(fixture["services"]) == {"workspace"}
+        assert (
+            service["network_mode"] == "none"
+            and service["restart"] == "no"
+            and not service.get("ports")
+        )
+        assert "Valid configuration" in compose(
+            "run", "--rm", "-T", "--no-deps", "-e", "DOD_VALIDATE_ONLY=yes", "workspace"
+        )
+        try:
+            compose("up", "-d", "--no-build", "--pull", "never")
+            cid = compose("ps", "-q", "workspace")
+            assert re.fullmatch("[0-9a-f]{12,64}", cid)
+            (info,) = json.loads(run("docker", "inspect", cid))
+            assert (
+                info["Image"] == image and info["HostConfig"]["NetworkMode"] == "none"
+            )
+            assert (
+                info["HostConfig"]["ReadonlyRootfs"]
+                and not info["NetworkSettings"]["Ports"]
+            )
+            assert not any(
+                s.startswith("CLOUDFLARE_API_TOKEN=") for s in info["Config"]["Env"]
+            )
+
+            def probe(expected):
+                # Only mount the test certificate in the client. Verify the
+                # expected private denial and check alternate listeners are shut.
+                run(
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    "--network=container:" + cid,
+                    "--read-only",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    "--user",
+                    service["user"],
+                    "-v",
+                    str(sites / "test.crt") + ":/tmp/test.crt:ro",
+                    helper,
+                    "timeout",
+                    "10",
+                    "python3",
+                    "-Bc",
+                    r"""
+import http.client, socket, ssl, sys, time
+ctx = ssl.create_default_context(cafile="/tmp/test.crt")
+for _ in range(60):
+    try:
+        raw = socket.create_connection(("127.0.0.2",443),2)
+    except ConnectionRefusedError:
+        time.sleep(0.04)
+        continue
+    with ctx.wrap_socket(raw, server_hostname=sys.argv[1]) as client:
+        client.sendall(("GET /api/users HTTP/1.1\r\nHost: "+sys.argv[1]+"\r\nConnection: close\r\n\r\n").encode())
+        resp = http.client.HTTPResponse(client)
+        resp.begin()
+        status = resp.status
+        resp.close()
+    if status == int(sys.argv[2]):
+        break
+    if status not in (403, 404):
+        raise SystemExit("Unexpected admin response")
+    time.sleep(0.04)
+else:
+    raise SystemExit("Expected private denial was not loaded")
+for addr in (("127.0.0.1",443),("127.0.0.1",2019),("127.0.0.2",80)):
+    try:
+        socket.create_connection(addr,1).close()
+    except ConnectionRefusedError:
+        continue
+    raise SystemExit("Unexpected additional listener")
+""",
+                    site.host("login"),
+                    str(expected),
+                )
+
+            probe(403)
+            # Change only the denial status on the offline fixture. Confirm a
+            # file reload on the same container and restore the original route.
+            active = sites / "workspace.caddy"
+            original = active.read_text()
+            for code in (404, 403):
+                update = sites / "next"
+                update.write_text(original.replace("respond 403", f"respond {code}"))
+                update.replace(active)
+                compose("kill", "-s", "SIGUSR1", "workspace")
+                probe(code)
+                assert compose("ps", "-q", "workspace") == cid
+                assert run("docker", "inspect", "-f", "{{.RestartCount}}", cid) == "0"
+        finally:
+            compose("down", "--timeout", "4")
+        assert not compose("ps", "-aq")
+    print(
+        "PASS platform Compose start, private TLS bind, no HTTP or admin listener, signal reload, rollback and shutdown"
+    )
+
+
+def platform_image(image, helper):
+    """Test an operator-selected release image without any deployed site files."""
+    if not (
+        re.fullmatch("sha256:[0-9a-f]{64}", image)
+        and re.fullmatch("python@sha256:[0-9a-f]{64}", helper)
+        and os.getuid() != 0
+        and run("docker", "image", "inspect", "--format", "{{.Id}}", image) == image
+    ):
+        raise ValueError(
+            "Select a local image ID and pinned Python helper as the service owner"
+        )
+    site = replace(
+        deployment.load(Path("deployment.example.json")),
+        assignment="https",
+        zone="example.invalid",
+        domain="platform.example.invalid",
+        platform_ip="100.64.0.11",
+    )
+    check_credential_guard(image, site, platform=True)
+    check_platform_service(image, helper, site)
 
 
 def isolated(image, helper):
@@ -136,6 +357,8 @@ def isolated(image, helper):
 
     site = replace(deployment.load(Path("pair/site.json")), platform_ip="100.64.0.11")
     check_credential_guard(image, site)
+    check_credential_guard(image, site, platform=True)
+    check_platform_service(image, helper, site)
     Path("compose.platform.yaml").write_text(
         pilot.platform_override(site, "100.64.0.12")
     )
@@ -211,6 +434,7 @@ def isolated(image, helper):
             "deployment.py",
             "platform_caddy.py",
             "CADDY.md",
+            "platform.Caddyfile",
             "check_platform_caddy.py",
             "Caddyfile",
             "render-routes",
@@ -318,7 +542,7 @@ class Echo(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def fixture(site, stack):
+def certificate(site):
     names = site.plan()["dns"]
     subprocess.run(
         [
@@ -348,6 +572,10 @@ def fixture(site, stack):
         check=True,
         stderr=subprocess.DEVNULL,
     )
+
+
+def fixture(site, stack):
+    certificate(site)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("test.crt", "test.key")
     server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
@@ -437,6 +665,7 @@ def exercise(https_port):
         (example,) = re.findall(
             r"(?ms)^```caddyfile\n(.*?)^```$", (base / "CADDY.md").read_text()
         )
+        assert example == (base / "platform.Caddyfile").read_text()
         rendered = platform_caddy.render(site, "100.64.0.12")
         Path("workspace.caddy").write_text(rendered)
         Path("Caddyfile").write_text(example)
@@ -462,15 +691,13 @@ def exercise(https_port):
             "    bind ", "    tls /tmp/test.crt /tmp/test.key\n    bind "
         )
         Path("platform.caddy").write_text(platform)
-        config = """{
-    admin off
-    auto_https off
-    servers {
-        strict_sni_host
-    }
-}
-import /tmp/platform.caddy
-"""
+        config = (
+            example[: example.index("\tcert_issuer")]
+            + example[example.index("\tlog default") :]
+        )
+        config = config.replace(
+            "auto_https disable_redirects", "auto_https off"
+        ).replace("import workspace.caddy", "import /tmp/platform.caddy")
         outer = start(
             "outer",
             config,
@@ -689,7 +916,10 @@ import /tmp/platform.caddy
 if __name__ == "__main__":
     if not __debug__:
         sys.exit("Require checks enabled")
-    if sys.argv[1:] == ["--inside"]:
+    if len(sys.argv) == 4 and sys.argv[1] == "--platform-image":
+        os.umask(0o077)
+        platform_image(*sys.argv[2:])
+    elif sys.argv[1:] == ["--inside"]:
         for port in (19444, 443):
             exercise(port)
             Path("clinic.sock").unlink()

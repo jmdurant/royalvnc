@@ -1,6 +1,6 @@
 # Run the workspace directly or behind platform Caddy
 
-The same OpenEMR workspace can use its own private HTTPS gateway or sit behind an existing platform Caddy. Keep the workspace gateway in both cases. It connects the NetBird proxy, private controller and per-desktop clinic sockets. The optional platform layer handles browser traffic only.
+The same OpenEMR workspace can use its own private HTTPS gateway or sit behind an existing platform Caddy. Keep the workspace gateway in both cases. It connects the NetBird proxy, private controller and per-desktop clinic sockets. The optional platform layer handles browser traffic only. For our existing public stack, [run the private listener beside practice-stack](#run-beside-practice-stack).
 
 | Profile choice | Employee browser path | Current evidence |
 | --- | --- | --- |
@@ -70,8 +70,11 @@ The [Caddy rewrite](https://caddyserver.com/docs/caddyfile/directives/rewrite) c
 
 ```caddyfile
 {
+	admin off
+	persist_config off
 	auto_https disable_redirects
 	servers {
+		protocols h1 h2
 		strict_sni_host
 	}
 	cert_issuer acme {
@@ -97,6 +100,88 @@ caddy validate --config "$PLATFORM_CADDYFILE" --adapter caddyfile
 ```
 
 Finish [browser issuer setup](SETUP.md#switch-the-browser-issuer) and [private proxy setup](SETUP.md#install-the-private-netbird-reverse-proxy). The inner gateway can report TLS ready while the workspace returns 503. Enable employee routes only after the matching proxy, assignment and source checks pass. Preserve `DOD_EMPLOYEE_ROUTES=enabled` on subsequent installs for a commissioned site.
+
+## Run beside practice-stack
+
+For a platform hosting both public sites and private employee desktops, run **one dedicated private Caddy process on the platform**. Keep the current public process and its release workflow separate. A public site reload then leaves the workspace viewer connections alone. The inner workspace Caddy still runs on the NetBird gateway. This option requires no edit to practice-stack.
+
+At [practice-stack revision 84508c1](https://github.com/jmdurant/practice-stack/tree/84508c14bfe4a9dbd9087787d87b2b0e8e4656a3/stack), the [Compose service](https://github.com/jmdurant/practice-stack/blob/84508c14bfe4a9dbd9087787d87b2b0e8e4656a3/stack/docker-compose.yml) mounts a snippets directory. Its [main Caddyfile](https://github.com/jmdurant/practice-stack/blob/84508c14bfe4a9dbd9087787d87b2b0e8e4656a3/stack/caddy/Caddyfile) has no import for that directory. Simply copying the generated sites there has no effect. Its default Docker port publication also covers all host addresses on 443. The private address in `bind` must exist in the Caddy process's network namespace. A bridged public container normally cannot bind that host address. Keep the workspace out of the [external API pilot](https://github.com/jmdurant/practice-stack/blob/84508c14bfe4a9dbd9087787d87b2b0e8e4656a3/stack/caddy/external-api-pilot.Caddyfile) too. Review these points again at release time.
+
+### Test a platform release image offline
+
+Before commissioning or upgrading, run this check on the target Linux Docker host from a copy of `examples/openemr-kiosk`. Use a non-root Docker operator, Python 3.11 or newer, OpenSSL and Docker Compose. Use the exact reviewed local image ID for `DOD_PLATFORM_IMAGE`. Set `PYTHON_HELPER` to the cached Python helper's full `python@sha256:…` reference. The [browser issuer setup](SETUP.md#switch-the-browser-issuer) lists the helper used on the employee gateway. Neither image is pulled.
+
+```sh
+set -eu
+umask 077
+: "${DOD_PLATFORM_IMAGE:?}" "${PYTHON_HELPER:?}"
+(
+    stage=$(mktemp -d "$HOME/.dod-platform-check.XXXXXXXX")
+    trap 'rm -rf -- "$stage"' EXIT
+    cp tests/check_platform_caddy.py pilot/platform-compose.yaml pilot/platform.Caddyfile \
+        pilot/deployment.py pilot/deployment.example.json pilot/platform_caddy.py "$stage/"
+    cd "$stage"
+    python3 -B check_platform_caddy.py --platform-image "$DOD_PLATFORM_IMAGE" "$PYTHON_HELPER"
+)
+```
+
+This test runs only synthetic sites with a temporary one-day certificate. It first inspects the production service definition. For the actual start, it disables networking and restart, binds loopback inside the isolated namespace and publishes no ports. Expect private TLS, no admin listener, two in-place reloads with unchanged container ID and no restarts, then removal of the temporary project. The one-day test certificate can produce an expiry warning. No production certificate, account, DNS token or deployed configuration is used. The [test record](../TESTING.md#december-22-dedicated-platform-listener) identifies the two verified builds.
+
+### Prepare the Linux platform host
+
+- Prefer a separate private Linux VM when the public platform already occupies 443. Alternatively reserve a free high `https_port` on both hops **before** registering callbacks. Check actual port bindings, Docker publishing rules and firewall policy. Keep the existing public bindings intact. Run the profile planner to catch a port already allocated to another workspace service. An employee needs private network access to `platform_ip` before signing into NetBird.
+- [platform-compose.yaml](platform-compose.yaml) uses Linux host networking so Caddy can bind the exact private IP. The [platform Caddyfile](platform.Caddyfile) disables the admin listener, redirect listener, config persistence and HTTP/3. Only the private TCP listener is required. Restrict access to the approved employee network and operations paths. Protect the configuration directory against changes by other users.
+- Use a non-root service account with rootful Docker access on the platform. Select the reviewed platform Caddy image by its full local image ID from that host's release record. Verify platform architecture and the Cloudflare module. The [practice-stack build](https://github.com/jmdurant/practice-stack/blob/84508c14bfe4a9dbd9087787d87b2b0e8e4656a3/stack/caddy/Dockerfile) includes that module. The separate service replaces its normal multi-site entrypoint and reads only the workspace DNS file. It needs no voice key, platform secret directory, shared Docker network, database or shared certificate storage.
+- Transfer the two tracked files and the single approved [generated import](#generate-the-platform-import) to a private staging directory on the platform host. Set `SOURCE` to that directory. Name the selected import `workspace.caddy`. Set `PLATFORM_ROOT` to a new absolute directory outside the checkout and `DOD_PLATFORM_DNS_FILE` to a separate, owner-only, absolute Cloudflare DNS token file. Set `DOD_PLATFORM_IMAGE` to the recorded ID. Keep the token out of shell history and environment variables. Use a DNS credential restricted to the required zone.
+
+Run the following with Bash as the service account for a fresh installation. Confirm the IP, port, names and upstream in the import before continuing. Run one project per dedicated host or assign separate project names if operating multiple sites.
+
+```sh
+set -euo pipefail
+umask 077
+: "${SOURCE:?}" "${PLATFORM_ROOT:?}" "${DOD_PLATFORM_DNS_FILE:?}" "${DOD_PLATFORM_IMAGE:?}"
+[[ $PLATFORM_ROOT = /* && $DOD_PLATFORM_DNS_FILE = /* && $(id -u) != 0 ]]
+[[ -f $DOD_PLATFORM_DNS_FILE && -O $DOD_PLATFORM_DNS_FILE && ! -L $DOD_PLATFORM_DNS_FILE ]]
+[[ $(stat -c %a "$DOD_PLATFORM_DNS_FILE") = 600 ]]
+[[ $DOD_PLATFORM_IMAGE =~ ^sha256:[a-f0-9]{64}$ ]]
+[[ $(docker image inspect --format '{{.Id}}' "$DOD_PLATFORM_IMAGE") = "$DOD_PLATFORM_IMAGE" ]]
+docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --cap-add=NET_BIND_SERVICE \
+    --user "$(id -u):$(id -g)" --entrypoint caddy "$DOD_PLATFORM_IMAGE" \
+    list-modules | grep -x 'dns.providers.cloudflare'
+mkdir -m700 "$PLATFORM_ROOT"
+mkdir -m700 "$PLATFORM_ROOT/sites" "$PLATFORM_ROOT/private" "$PLATFORM_ROOT/private/data"
+install -m600 "$SOURCE/platform-compose.yaml" "$PLATFORM_ROOT/"
+install -m600 "$SOURCE/platform.Caddyfile" "$SOURCE/workspace.caddy" "$PLATFORM_ROOT/sites/"
+```
+
+For commissioning and subsequent validation, set the same root, image and credential **path** in the deployment environment. Run this block first in each new Bash session. Review the prospective service before starting it. Caddy may request real certificates at startup.
+
+```sh
+set -euo pipefail
+cd "${PLATFORM_ROOT:?}"
+export DOD_PLATFORM_IMAGE="${DOD_PLATFORM_IMAGE:?}" DOD_PLATFORM_DNS_FILE="${DOD_PLATFORM_DNS_FILE:?}"
+export DOD_PLATFORM_UID="$(id -u)" DOD_PLATFORM_GID="$(id -g)"
+platform=(docker compose -p dod-platform-caddy -f platform-compose.yaml)
+"${platform[@]}" config --quiet
+"${platform[@]}" run --rm -T --no-deps -e DOD_VALIDATE_ONLY=yes workspace </dev/null
+```
+
+Once [the inner gateway and controller](#install-on-a-private-platform) are ready and listener access rules are in place, start the isolated project. Then [verify both IPs](#verify-and-roll-back) before switching employee DNS. Test from a permitted client and a network that must be denied.
+
+```sh
+"${platform[@]}" up -d --no-build --pull never
+"${platform[@]}" ps
+```
+
+### Change only the private import
+
+Follow the [reload precautions](#plan-a-platform-reload). Keep the prior reviewed import outside `sites/`. Stage a replacement in the mounted directory and atomically rename it to `workspace.caddy`. Repeat the validation block. Restore the previous file if validation fails. For this specific file-backed service, after validation use the command below. Compose can print “Killed” when delivering this signal. Confirm the same container stayed running with zero additional restarts and recheck the affected routes. A successful signal alone is insufficient.
+
+```sh
+"${platform[@]}" kill -s SIGUSR1 workspace
+```
+
+For an import-only rollback, reinstall the saved file, validate and signal the workspace service again. Changes to the image, secret file, data path or environment require a drained recreation with `up -d --force-recreate --no-build --pull never`. For a failed first installation before cutover, use `"${platform[@]}" stop workspace` and keep the root and certificate data. Leave the public platform and its DNS records alone. For changes to assignments, issuer or site configuration use the full rollback procedure below.
 
 ## Verify and roll back
 
@@ -166,4 +251,4 @@ python3 -B pilot/local-controller "$CONTROL" edge --image "$LAB_EDGE_IMAGE"
 
 This uses the pinned lab SSH connection, cached base and helper images and the current checkout. The test checks the retained tag, image configuration, base layers, executable checksum, architecture and Cloudflare module. It needs neither a build directory nor a DNS credential. A missing image or checksum mismatch stops the run. Use the reviewed build procedure above to replace it.
 
-Require both 443 and 19444 to pass the signed-out paths, two TLS connections, private route denials, viewer data in both directions, sign-in shortcut, reload and rollback. A real Caddy process reloads with the alternate import and again with the original. The test requires a WebSocket Close frame followed by a working new connection and the correct sign-in route each time. See the [recorded results](../TESTING.md#december-22-platform-reload-and-rollback).
+Require both 443 and 19444 to pass the signed-out paths, two TLS connections, private route denials, viewer data in both directions, sign-in shortcut, reload and rollback. A real Caddy process reloads with the alternate import and again with the original. The test requires a WebSocket Close frame followed by a working new connection and the correct sign-in route each time. See the [recorded reload results](../TESTING.md#december-22-platform-reload-and-rollback) and [separate Compose checks](../TESTING.md#december-22-dedicated-platform-listener).
