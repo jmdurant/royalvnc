@@ -1,0 +1,108 @@
+"""Check or stage private proxy TLS for one additional application. No activation."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+from pilot import controller_move as move
+from pilot import deployment, desktop_certificate, mac_roster, workspace
+from pilot.controller_move import require
+
+
+def inspect(app, after, approval=None):
+    """Call after mac_roster.review has verified the local binding and browser names."""
+    site = app.cfg
+    require(app.local is not None and site.controller_transport == "tailscale")
+    desktop_certificate.next_name(site, after)
+    require(
+        after.profiles()[-1].application
+        and (approval is None or re.fullmatch("[a-f0-9]{64}", approval))
+    )
+    app.certificates()
+    directory = Path(__file__).resolve().parent
+    src = (directory / "proxy_preview.py").read_bytes()
+    request = {
+        "before": site.fingerprint(),
+        "after": after.fingerprint(),
+        "candidate": after.settings(),
+        "approval": approval,
+        "files": {
+            name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+            for name in ("render-routes", "deployment.py", "clinic_routes.py")
+        },
+    }
+    # The renderer invokes OpenSSL. Reserve stdout for a small structured result.
+    script = (
+        src.decode()
+        + """
+out = os.dup(1)
+os.dup2(2, 1)
+sys.stdout = os.fdopen(out, "w")
+controller(json.load(sys.stdin.buffer))
+"""
+    )
+    result = move.remote(
+        app.controller_ssh(),
+        "cd ~/dod-netbird-pilot && " + shlex.join(["python3", "-B", "-c", script]),
+        data=json.dumps(request).encode(),
+        timeout=60,
+    )
+    report = json.loads(result, object_pairs_hook=deployment.unique)
+    require(
+        set(report) == {"review", "ready"}
+        and type(report["ready"]) is bool
+        and re.fullmatch("[a-f0-9]{64}", report["review"])
+        and (approval is None or (report["ready"] and report["review"] == approval))
+    )
+    require(
+        deployment.load() == site
+        and workspace.local_binding(site, move.BINDING) == app.local
+    )
+    app.certificates()
+    return report
+
+
+def run(app, after, approval):
+    desktop_certificate.next_name(app.cfg, after)
+    require(after.profiles()[-1].application and not mac_roster.review(app, after))
+    report = inspect(app, after, approval)
+    print(
+        "Private proxy preview",
+        "verified" if report["ready"] else "pending",
+        "for",
+        len(after.profiles()),
+        "desktops. Live routes unchanged.",
+    )
+    print("Review digest", report["review"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument("--stage", metavar="REVIEW")
+    args = parser.parse_args()
+    os.umask(0o077)
+    move.private(move.BASE)
+    with (move.BASE / "migration.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(
+            workspace.Workspace(deployment.load()),
+            deployment.load(args.candidate),
+            args.stage,
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        sys.exit(
+            "Private proxy preview unavailable. Check the approved profile, certificates and installed routes."
+        )

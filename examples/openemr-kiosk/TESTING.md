@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 internal proxy preview
+
+The current Mac controller had two NetBird services and the exact active employee routes. All five browser names in the proposed profile passed validation. The private certificate for the Caddy connection to NetBird covered only the bookmark and original desktop. The [private preview](pilot/EMPLOYEES.md#prepare-the-internal-proxy-for-one-additional-application) staged a separate pair and trust copy for the three internal hosts. The installed renderer generated the candidate routes. A second read verified the same files. TLS handshakes over a local socket pair succeeded for all three names, rejected the original trust copy and rejected the clinic and login names. The repeatable check also exercises TLS in memory. No port was opened.
+
+Checked the original tester's two groups, Google identity and active status through the controller. Both active services matched the configured destinations. The secondary peer was enrolled, offline and absent from active routing. The single-assignment health check, five signed-out checks, Google redirect, isolated Caddy checks and updated two-desktop plan passed. The existing employee retained the original assignment throughout. The pending routes have not served a login. The permanent VM network, NetBird group and service, gateway change and live chooser test remain outstanding.
+
 ## December 22 application boot evidence
 
 The first [installed reboot](#december-22-retained-application-installation-and-rollback) confirmed the guest directly. The manager had an installation record but no durable result covering the reboot. A repeat cold start verified the same peer, certificate and broker denials. After shutdown and bridge cleanup, the operator tool rechecked the deployed site, guest configuration and installation record and saved a private boot receipt.

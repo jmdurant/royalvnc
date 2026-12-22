@@ -1,0 +1,184 @@
+"""Exercise private proxy staging with temporary keys and a separate served pair."""
+
+import os
+import runpy
+import ssl
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from pilot import deployment, proxy_certificate
+from pilot import proxy_preview as preview
+
+
+def routes(site, _cert, port):
+    return "\n".join(f"{host} {port}" for host in preview.names(site))
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        site = deployment.load(
+            Path(deployment.__file__).with_name("deployment.example.json")
+        )
+        self.site = replace(
+            site,
+            assignment="https",
+            gateway="10.26.0.1",
+            guest_ip="10.26.0.2",
+            frontend_ip="10.26.0.3",
+        )
+        app = deployment.Application(
+            "docs", 193, "10.26.0.4", "Documents", "Office group"
+        )
+        self.after = replace(self.site, additional_desktops=(app,))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.store = self.root / "store"
+        self.stage = self.store / self.after.fingerprint()
+        self.edge = self.root / "edge"
+        self.tls = self.root / "tls"
+        self.tls.mkdir(mode=0o700)
+        self.edge.mkdir(mode=0o700)
+        preview.generate(self.tls, self.site)
+        self.port = 20443
+        for name, data in (
+            ("proxy.crt", (self.tls / "tls.crt").read_bytes()),
+            ("employees.caddy", routes(self.site, None, self.port).encode()),
+        ):
+            (self.edge / name).write_bytes(data)
+            (self.edge / name).chmod(0o600)
+
+    def review(self):
+        return preview.review(
+            self.root, self.edge, self.site, self.after, routes, self.port
+        )
+
+    def prepare(self, pin=None, reader=None):
+        return preview.prepare(
+            self.store,
+            self.site,
+            self.after,
+            routes,
+            self.port,
+            reader or self.review,
+            pin,
+        )
+
+    def test_idempotent_review_and_explicit_stage(self):
+        initial = self.prepare()
+        self.assertFalse(initial["ready"])
+        self.assertFalse(self.store.exists())
+        pin = initial["review"]
+        with self.assertRaises(ValueError):
+            self.prepare("0" * 64)
+        self.assertFalse(self.store.exists())
+        self.assertTrue(self.prepare(pin)["ready"])
+        key = (self.stage / "tls.key").read_bytes()
+        self.assertNotEqual(key, (self.tls / "tls.key").read_bytes())
+        self.assertTrue(self.prepare()["ready"])
+        self.assertTrue(self.prepare(pin)["ready"])
+        self.assertEqual(key, (self.stage / "tls.key").read_bytes())
+        self.assertEqual(pin, self.review())
+        self.assertEqual(
+            (self.stage / "employees.caddy").read_text(),
+            routes(self.after, None, self.port),
+        )
+
+    def test_staged_tls_rejects_live_pin_and_unrelated_services(self):
+        self.prepare(self.review())
+        pin = self.stage / "proxy.crt"
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            preview.handshake(
+                self.stage, self.site.host("workspace"), self.edge / "proxy.crt"
+            )
+        for role in ("login", "clinic"):
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                preview.handshake(self.stage, self.after.host(role), pin)
+
+    def test_changed_during_staging_never_published(self):
+        pin = self.review()
+        with self.assertRaises(ValueError):
+            self.prepare(pin, Mock(side_effect=[pin, "0" * 64]))
+        self.assertEqual(list(self.store.iterdir()), [])
+
+    def test_private_key_match_and_exact_names(self):
+        self.prepare(self.review())
+        with self.assertRaises(ValueError):
+            preview.pair(self.stage, self.site)
+        (self.stage / "tls.key").write_bytes((self.tls / "tls.key").read_bytes())
+        with self.assertRaises(ssl.SSLError):
+            self.prepare()
+
+    def test_changes_to_live_or_staged_routes_are_rejected(self):
+        self.prepare(self.review())
+        for folder in (self.edge, self.stage):
+            for name in ("employees.caddy", "proxy.crt"):
+                path = folder / name
+                data = path.read_bytes()
+                path.write_bytes(data + b"\n")
+                with (
+                    self.subTest(folder=folder.name, name=name),
+                    self.assertRaises(ValueError),
+                ):
+                    self.prepare()
+                path.write_bytes(data)
+        (self.stage / "review.json").chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.prepare()
+
+    def test_reject_aliases_extra_files_and_changed_primary(self):
+        self.prepare(self.review())
+        extra = self.stage / "extra"
+        extra.touch()
+        with self.assertRaises(ValueError):
+            self.prepare()
+        extra.unlink()
+        os.link(self.stage / "tls.key", self.root / "other")
+        with self.assertRaises(ValueError):
+            self.prepare()
+        self.after = replace(self.after, desktop="other")
+        with self.assertRaises(ValueError):
+            self.review()
+
+    def test_plan_allows_missing_preview_but_load_requires_verified_copy(self):
+        cmd = runpy.run_path(
+            str(Path(deployment.__file__).with_name("activate-roster"))
+        )
+        app = Mock(cfg=self.site)
+        with (
+            patch.object(proxy_certificate.mac_roster, "review", return_value=[]),
+            patch.object(
+                proxy_certificate, "inspect", return_value={"ready": False}
+            ) as check,
+        ):
+            cmd["gateway_review"](app, self.after)
+            with self.assertRaises(cmd["PreflightFailure"]):
+                cmd["gateway_review"](app, self.after, loading=True)
+            check.return_value = {"ready": True}
+            cmd["gateway_review"](app, self.after, loading=True)
+            check.side_effect = ValueError("private failure")
+            with self.assertRaises(cmd["PreflightFailure"]) as exc:
+                cmd["gateway_review"](app, self.after)
+            self.assertNotIn("private failure", str(exc.exception))
+            app.local = None
+            cmd["gateway_review"](app, self.after, loading=True)
+            self.assertEqual(check.call_count, 4)
+
+    def test_failed_browser_review_and_clinical_addition_stop_before_ssh(self):
+        app = Mock(cfg=self.site)
+        clinical = deployment.Desktop(
+            "west", 193, "10.26.0.4", "other-provider", "Other staff"
+        )
+        with patch.object(
+            proxy_certificate.mac_roster, "review", return_value=["missing"]
+        ) as check:
+            with self.assertRaises(ValueError):
+                proxy_certificate.run(
+                    app, replace(self.site, additional_desktops=(clinical,)), None
+                )
+            check.assert_not_called()
+            with self.assertRaises(ValueError):
+                proxy_certificate.run(app, self.after, None)
+            check.assert_called_once()
+        app.controller_ssh.assert_not_called()

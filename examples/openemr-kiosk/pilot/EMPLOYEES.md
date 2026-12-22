@@ -173,6 +173,21 @@ With `--save`, a private `review-*` folder under the Mac's `controller-local` di
 
 The preview is one prerequisite for a coordinated change. Complete the controller, proxy, network and VM work under the manager hold. Compare the live hosts file again immediately before any authorized change. Keep the matching profiles, binding and host block together for restoration. Verify the signed-out checks and separately verify the employee's own identity and access before release. The [controller transfer, snapshot and maintenance tools](CONTROLLER-MOVE.md) still target the single-desktop installation. Validate recovery for the expanded site before enabling additional employees.
 
+#### Prepare the internal proxy for one additional application
+
+Once all browser names pass the [Mac preview](#preview-roster-changes-on-the-transferred-mac), prepare the separate certificate that Caddy uses to reach NetBird on the controller's loopback interface. This procedure accepts a single appended application on the transferred site. The controller needs OpenSSL and Python with cryptography 42 or later. Use the same private candidate file as the operator review.
+
+```sh
+python3 -B -m pilot.proxy_certificate --candidate "$CANDIDATE"
+# Compare the deployment and intended application. Save the printed digest as PROXY_REVIEW.
+python3 -B -m pilot.proxy_certificate --candidate "$CANDIDATE" --stage "$PROXY_REVIEW"
+python3 -B -m pilot.proxy_certificate --candidate "$CANDIDATE"
+```
+
+The first command reads the active certificates and routes. The digest binds both profiles, the active proxy certificate, port and exact employee routes. Staging writes a fresh key, certificate, Caddy trust copy, employee routes and review record under `~/.dod-workspace-rosters/<candidate fingerprint>/` on the Mac's controller VM. The key stays there. Preserve that private directory separately from the active site snapshot. On retry the tool verifies the files and performs local TLS handshakes for the bookmark and each desktop. A changed active profile, route, certificate or incomplete preview stops the check. Keep any stale preview for investigation and review the profiles again.
+
+For this addition, `activate-roster plan` reports a missing preview and can continue with guest setup. `load` requires a verified preview before pausing sign-ins. Neither preview command changes NetBird services, user groups, trust on the running edge or Mac hostnames. The [coordinated release](#load-verify-and-release-an-application-assignment) still requires a backed-up gateway, the approved group, service, network and a matching installation of both trust copies under the hold. Never rerun proxy initialization over the existing registration.
+
 #### Prepare a new desktop certificate from the original issuer
 
 This optional path is for a transferred Mac site with the original Linux gateway stopped and still reachable over pinned SSH. The two machines must have matching active deployment profiles. Keep the original private DNS credential, ACME account and pinned Cloudflare-enabled Caddy image on the issuer. The running Mac site has no dependency on that machine for normal sign-in. Use `CANDIDATE` with exactly one appended desktop and no other changes.

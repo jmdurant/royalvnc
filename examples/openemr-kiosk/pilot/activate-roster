@@ -54,15 +54,29 @@ def acceptance(app, *, removed=()):
         raise PreflightFailure("The controller route check timed out.") from None
 
 
-def gateway_review(app, candidate):
+def gateway_review(app, candidate, *, loading=False):
     # Keep the access hold available for suspensions and recovery even if a
     # certificate is missing. Only the addition path can grant new access.
     if app.local is None:
         return
-    from pilot import mac_roster
+    from pilot import mac_roster, proxy_certificate
 
     try:
         missing = mac_roster.review(app, candidate)
+        additions = candidate.profiles()[len(app.cfg.profiles()) :]
+        if (
+            not missing
+            and len(additions) == 1
+            and additions[0].application
+            and not proxy_certificate.inspect(app, candidate)["ready"]
+        ):
+            message = (
+                "Stage the private proxy certificate before loading the application. "
+                "Run python3 -B -m pilot.proxy_certificate --candidate with the reviewed profile."
+            )
+            if loading:
+                raise PreflightFailure(message)
+            print(message)
     except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
         raise PreflightFailure(
             "Check the local Mac roster preview, private controller and TLS files."
@@ -220,7 +234,7 @@ def run(args):
             expected.clinicians()[0] == primary
             and expected.profiles()[: len(cfg.profiles())] == cfg.profiles()
         )
-        gateway_review(app, expected)
+        gateway_review(app, expected, loading=action == "load")
         review = admin.Review(candidate=args.candidate)
         rows = changes(review, revision, cfg)
         need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)
