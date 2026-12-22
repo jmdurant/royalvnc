@@ -1,5 +1,6 @@
 """One Mac. Use a real Proxmox guest and the dedicated Lima lab controller."""
 
+import argparse
 import io
 import os
 import re
@@ -85,7 +86,7 @@ def harness(app):
     return stage
 
 
-def check(app, cfg, label):
+def check(app, cfg, label, *, rehearse_tls=False):
     need(re.fullmatch(deployment.LABEL, label) and cfg.controller != app.cfg.manager)
     capacity = app.storage()
     reserve = capacity["reserve_mib"]
@@ -127,7 +128,9 @@ def check(app, cfg, label):
 
     with (
         link(cfg) as sock,
-        peer_setup.controller(None, cfg, candidate, lab_command=isolated) as (
+        peer_setup.controller(
+            None, cfg, candidate, lab_command=isolated, rehearse_tls=rehearse_tls
+        ) as (
             controller,
             trust,
         ),
@@ -135,9 +138,17 @@ def check(app, cfg, label):
             [*app.manager_ssh(), "-R", f"127.0.0.1:{port}:{sock}", app.cfg.node, run]
         ) as guest,
     ):
-        peer_setup.send(guest, dict(trust, port=port, prefix=cfg.peer_prefix))
+        peer_setup.send(
+            guest,
+            dict(trust, port=port, prefix=cfg.peer_prefix, rehearse_tls=rehearse_tls),
+        )
         peer_setup.relay(
-            guest, controller, candidate.profiles()[1:], trust["pin"], lab=True
+            guest,
+            controller,
+            candidate.profiles()[1:],
+            trust["pin"],
+            lab=True,
+            rehearse_tls=rehearse_tls,
         )
         need(peer_setup.receive(guest) == {"stopped": True})
     print("PASS Proxmox and local controller enrollment and cleanup")
@@ -145,5 +156,19 @@ def check(app, cfg, label):
 
 if __name__ == "__main__":
     os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("controller")
+    parser.add_argument("label")
+    parser.add_argument(
+        "--rehearse-tls",
+        action="store_true",
+        help="Temporarily change the lab controller trust and roll it back",
+    )
+    args = parser.parse_args()
     site = deployment.load()
-    check(workspace.Workspace(site), local["profile"](site, sys.argv[1]), sys.argv[2])
+    check(
+        workspace.Workspace(site),
+        local["profile"](site, args.controller),
+        args.label,
+        rehearse_tls=args.rehearse_tls,
+    )

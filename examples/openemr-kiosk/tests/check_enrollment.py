@@ -27,6 +27,76 @@ def send(**values):
     print(json.dumps(values), flush=True, file=sys.__stdout__)
 
 
+def repin(peer, member, identity, previous, cert):
+    # Prove a real TLS trust failure with the previous pin. An unavailable
+    # controller, hostname mismatch or arbitrary network error cannot pass.
+    result = peer.guest(
+        member,
+        identity,
+        r"""
+cd /run/dod-enroll
+[[ ! -e /sys/class/net/wt0 && ! -e once && -s guests.json ]]
+[[ $(findmnt -no FSTYPE -T .) == tmpfs && ! -L ca.crt && ! -e ca.next ]]
+cat >ca.next
+python3 -B - "$3" "$4" <<'PIN'
+import hashlib,socket,ssl,sys
+from pathlib import Path
+old=Path("ca.crt").read_bytes()
+new=Path("ca.next").read_bytes()
+if hashlib.sha256(old).hexdigest()!=sys.argv[2] or new==old:
+    raise ValueError("Unexpected prior pin")
+def probe(pem):
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cadata=pem.decode())
+    with socket.create_connection(("127.0.0.1",int(sys.argv[1])),timeout=6) as raw:
+        with ctx.wrap_socket(raw,server_hostname="localhost") as client:
+            if client.getpeercert(binary_form=True)!=ssl.PEM_cert_to_DER_cert(pem.decode()):
+                raise ValueError("Unexpected controller")
+probe(new)
+try:
+    probe(old)
+except ssl.SSLCertVerificationError:
+    pass
+else:
+    raise ValueError("Stale trust still accepted")
+Path("ca.next").replace("ca.crt")
+print(hashlib.sha256(Path("ca.crt").read_bytes()).hexdigest())
+PIN
+""",
+        str(member.controller_port),
+        previous,
+        data=cert,
+    )
+    check(result == hashlib.sha256(cert).hexdigest(), "Unexpected guest pin")
+    return result
+
+
+def rotation(peer, member, identity, pin, address):
+    current = pin
+    for stopped, phase in (("original", "replacement"), ("replacement", "restored")):
+        send(stopped=stopped)
+        row = request()
+        check(
+            row["phase"] == phase and (row["pin"] == pin) == (phase == "restored"),
+            "Incorrect phase",
+        )
+        current = repin(peer, member, identity, current, row["cert"].encode())
+        check(row["pin"] == current, "Different controller certificate")
+        check(
+            peer.start(member, identity, None) == address,
+            "Changed peer after certificate switch",
+        )
+        send(connected=phase, pin=current)
+        check(request() == {"accepted": phase}, "Missing peer confirmation")
+        print(
+            "PASS guest rejected previous pin and reconnected to",
+            phase,
+            "controller with same identity",
+            flush=True,
+        )
+        peer.stop(member, identity)
+
+
 def check_peer(member, identity, options):
     from pilot import enroll_guest as peer
 
@@ -65,6 +135,8 @@ def check_peer(member, identity, options):
     check(request() == {"confirmed": 1}, "Controller did not confirm reconnect")
     print("PASS reconnected the same peer without a setup key", flush=True)
     peer.stop(member, identity)
+    if options.get("rehearse_tls"):
+        rotation(peer, member, identity, pin, address)
     send(remove=True)
     check(request() == {"removed": True}, "Review peer cleanup")
     check(

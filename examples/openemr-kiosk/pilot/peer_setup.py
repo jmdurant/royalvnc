@@ -53,14 +53,21 @@ def channel(cmd):
 
 
 @contextmanager
-def controller(app, site, candidate, *, lab_command=None):
+def controller(app, site, candidate, *, lab_command=None, rehearse_tls=False):
     source = (ROOT / "netbird/enroll.py").read_bytes()
     lab = lab_command is not None
+    require(not rehearse_tls or lab)
+    trial = (ROOT / "netbird/lab_tls.py").read_bytes() if rehearse_tls else b""
     loader = f"""import sys
 scope={{'__name__':'enroll'}}
 try:
     exec(compile(sys.stdin.buffer.read({len(source)}),'enroll.py','exec'),scope)
-    scope['serve'](lab={lab})
+    if {rehearse_tls}:
+        test={{'__name__':'lab_tls'}}
+        exec(compile(sys.stdin.buffer.read({len(trial)}),'lab_tls.py','exec'),test)
+        test['rehearse'](scope)
+    else:
+        scope['serve'](lab={lab})
 except Exception as exc:
     print("Controller enrollment stopped ("+type(exc).__name__+"). Check API authorization, policies and guest state.",file=sys.stderr)
     sys.exit(1)"""
@@ -73,7 +80,7 @@ except Exception as exc:
         ssh, host = app.controller_ssh()
         command = [*ssh, host, "cd ~/dod-netbird-pilot && " + run]
     with channel(command) as proc:
-        proc.stdin.write(source)
+        proc.stdin.write(source + trial)
         send(proc, {"current": site.fingerprint(), "candidate": candidate.settings()})
         trust = receive(proc)
         require(
@@ -83,7 +90,8 @@ except Exception as exc:
         yield proc, trust
 
 
-def relay(guest, control, members, pin, *, lab=False):
+def relay(guest, control, members, pin, *, lab=False, rehearse_tls=False):
+    require(not rehearse_tls or (lab and len(members) == 1 and members[0].application))
     for m in members:
         ready = receive(guest)
         require(ready == {"ready": m.vmid, "pin": pin})
@@ -102,11 +110,41 @@ def relay(guest, control, members, pin, *, lab=False):
         result = receive(control)
         require(result == {"verified": m.vmid})
         send(guest, result)
-    for prompt, expected in [({"verify": True}, {"confirmed": len(members)})] + (
-        [({"remove": True}, {"removed": True})] if lab else []
-    ):
+
+    def exchange(prompt, expected):
         require(receive(guest) == prompt)
         send(control, prompt)
         result = receive(control)
         require(result == expected)
         send(guest, result)
+
+    exchange({"verify": True}, {"confirmed": len(members)})
+    if rehearse_tls:
+        for current, phase in (
+            ("original", "replacement"),
+            ("replacement", "restored"),
+        ):
+            stopped = {"stopped": current}
+            require(receive(guest) == stopped)
+            send(control, stopped)
+            trust = receive(control)
+            require(set(trust) == {"phase", "pin", "cert"} and trust["phase"] == phase)
+            verify_leaf(trust, pin)
+            send(guest, trust)
+            exchange({"connected": phase, "pin": trust["pin"]}, {"accepted": phase})
+    if lab:
+        exchange({"remove": True}, {"removed": True})
+
+
+def verify_leaf(trust, original):
+    import hashlib
+    import ssl
+
+    cert = trust["cert"]
+    require(
+        isinstance(cert, str)
+        and cert.count("-----BEGIN") == 1
+        and ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(cert)) == cert
+        and hashlib.sha256(cert.encode()).hexdigest() == trust["pin"]
+        and (trust["pin"] == original) == (trust["phase"] == "restored")
+    )

@@ -113,7 +113,8 @@ def one_time(name, group):
         require(not any(k["id"] == key_id for k in pilot.api(KEYS) or []))
 
 
-def serve(*, lab=False):
+def serve(*, lab=False, rehearsal=None):
+    require(lab or rehearsal is None)
     if not lab:
         return register(lab=False)
     # Only an empty, private synthetic controller may own this rollback.
@@ -124,7 +125,7 @@ def serve(*, lab=False):
     pilot.require_empty()
     created = []
     try:
-        register(lab=True, created=created)
+        register(lab=True, created=created, rehearsal=rehearsal)
     finally:
         # Do not remove a peer by name alone. Its authenticated API response
         # must have matched the one-off key's group and the guest's address.
@@ -134,7 +135,7 @@ def serve(*, lab=False):
         pilot.require_empty()
 
 
-def register(*, lab, created=None):
+def register(*, lab, created=None, rehearsal=None):
     os.umask(0o077)
     require(not sys.stdout.isatty() and not sys.stdin.isatty())
     site = pilot.profile()
@@ -148,6 +149,7 @@ def register(*, lab, created=None):
         and members
         and candidate.profiles()[: len(old)] == old
     )
+    require(rehearsal is None or (lab and len(members) == 1 and members[0].application))
     cert = (pilot.PRIVATE / "tls.crt").read_bytes()
     pin = hashlib.sha256(cert).hexdigest()
     if lab:
@@ -179,6 +181,8 @@ def register(*, lab, created=None):
         require(connected(name, group) == peer)
     send(confirmed=len(peers))
     if lab:
+        if rehearsal is not None:
+            rehearsal(names[0], group, peers[0])
         require(receive() == {"remove": True})
         for identity, _ in peers:
             pilot.api(PEERS + "/" + identity, "DELETE")

@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 controller trust and guest reconnection
+
+Ran the [certificate rehearsal](pilot/LOCAL-CONTROLLER.md#rehearse-controller-certificate-rotation-with-a-real-guest) in the synthetic controller VM on the Mac. The planning check initially rejected Docker Compose's normalization of `create_host_path: false` to an empty bind options object. After allowing that representation the complete project comparison accepted just the three intended mount replacements. With no peers present, deliberately raised an exception after the temporary controller passed TLS, issuer and owner API checks. The cleanup step recreated the original mounts and restored access. This exercised an exception inside the process. A power loss still requires inspection.
+
+Repeated with unassigned Proxmox guest 115. The original setup key was deleted after one use. The same NetBird peer disconnected, accepted a replacement certificate, reconnected with its original address and group, disconnected again and reconnected to the restored controller. The guest verified the exact served certificate and rejected the retired certificate at each switch. The controller independently confirmed both transitions and the absence of additional keys. The dashboard stayed in place. The two controller services were recreated from the same images. The original leaf digest was unchanged and the temporary directory was removed.
+
+Afterward guest 115 was stopped, its enabled lab relay and bridge were restored, and the employee roster was unchanged. Both approved TCP paths worked, both unapproved paths were denied and all five signed-out proxy requests required sign-in. No test peers, active registration tokens, setup keys, clusters or services remained. All 513 Python tests passed.
+
+The employee controller inventory separately verified four Docker certificate mounts and the broker and frontend paths. The assigned guest was asleep and its copy was unchecked. Its controller leaf expires January 19, 2027 at 20:57 UTC. The private reverse proxy's listener expires December 21, 2027. The employee controller and peer trust were unchanged.
+
 ## December 22 dedicated platform listener
 
 Checked the practice-stack master tree at `84508c1`. Its public Caddy mounts a snippets directory without importing it, and the standard public port bindings can occupy 443 on every address. The [dedicated private project](pilot/CADDY.md#run-beside-practice-stack) keeps employee configuration, TLS storage and reloads separate. No change was made in practice-stack.

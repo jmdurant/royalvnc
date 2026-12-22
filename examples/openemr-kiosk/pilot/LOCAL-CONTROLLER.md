@@ -58,6 +58,35 @@ The harness obtains the controller SSH host key through local Lima, pins it unde
 
 Require matching peer and guest addresses, one use and removal of the [setup key](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys), and a reconnect with the same identity and no second key. Require a stopped test VM, restored bridge and relay, unchanged roster, zero peers, zero setup keys and no active proxy objects. An interrupted test can leave a peer whose identity could not be confirmed. Inspect the lab owner dashboard, manager and guest before retrying. Never remove a peer based only on its name.
 
+### Rehearse controller certificate rotation with a real guest
+
+Use the idle [test guest](#enroll-a-real-test-guest) and the retained synthetic controller. The operator passes the same two names. The flag selects a temporary test on the Mac. It cannot target the commissioned controller.
+
+```sh
+set -eu
+python3 -B pilot/local-controller "$CONTROL" health
+python3 -B pilot/local-controller "$CONTROL" credentials
+python3 -B pilot/install-secondary-network check --lab "$LABEL"
+python3 -Bu tests/local_enrollment.py "$CONTROL" "$LABEL" --rehearse-tls
+python3 -B pilot/install-secondary-network check --lab "$LABEL"
+python3 -B pilot/local-controller "$CONTROL" verify
+```
+
+The [controller drill](../netbird/lab_tls.py) holds the lab maintenance lock, requires an empty controller at entry and checks the known Compose definition. Keep other lab operations idle. The original certificate must be valid for at least another hour. The script checks the underlying account and policies through TLS. Only an unassigned lab application guest may participate. The normal enrollment path remains unchanged.
+
+After the one-time setup key is consumed and deleted, the guest disconnects. A temporary Compose override replaces only the two services' certificate mounts and the Caddy key mount. It keeps the original files in place. The replacement key never leaves the controller VM. The controller reuses the same management volume and dashboard. The guest must reject its old trust, verify the new localhost certificate and reconnect with the same peer ID, group and address. The controller restores the original mounts in a cleanup step and the guest repeats those checks in reverse. The test checks mounted bytes, the certificate served over TLS, API readback and an actual disconnected-to-connected transition. It requires no new enrollment key.
+
+Require two successful guest reconnects across the changes, the original mounted and served certificate, a stopped test guest with its relay restored, an unchanged roster, and a clean network verification. See the [recorded run](../TESTING.md#december-22-controller-trust-and-guest-reconnection). This procedure does not extend the lifetime of either installed controller certificate.
+
+**Recovery after a hard interruption.** Check the VM and active processes before intervening. Wait for the original run and its cleanup to end. If the normal lab no longer verifies, connect to the private lab using Lima. As the locked service owner in `~/dod-controller-lab`, confirm that this is the isolated lab, the profile and original `private/tls.crt` and `private/tls.key` are intact, and the Compose project still matches. Keep `private/tls-rehearsal/` until recovery is verified. With no other guests active, restore the original mounts using only the original file.
+
+```sh
+docker compose -f compose.yaml up -d --no-build --pull never --force-recreate --no-deps edge management
+python3 -B pilot.py verify
+```
+
+Check both running mounts against the original certificate, verify the operator's original fingerprint and run `health`. Follow [guest cleanup](#enroll-a-real-test-guest) for any interrupted enrollment. Confirm the test VM is off and its previous network checks pass. Review and retire only the drill's leftover directory after confirming no mounts refer to it. The next drill refuses an existing directory. Never delete the database volume or replace live trust to resolve a lab warning.
+
 ### Stop or restart the lab
 
 After verifying no test is active, use `limactl stop "$CONTROL"` for a graceful shutdown of just the lab VM. Run `wake` to start it again. To exercise Docker restart policies independently, use `limactl start --tty=false "$CONTROL"` followed by `health` and `check`. To stop only the empty lab containers, use `python3 -B pilot/local-controller "$CONTROL" sleep`. An explicit Compose stop persists until `wake`. Do not run `down -v`, clone a configured identity, or remove the retained disks.

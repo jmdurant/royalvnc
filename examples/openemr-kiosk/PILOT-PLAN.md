@@ -24,7 +24,7 @@ The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutte
 - [x] Configure dedicated vr2fit.com hostnames through the [deployment profile](pilot/SETUP.md#configure-a-site). Verify trusted HTTPS without browser exceptions in Safari and Chrome.
 - [x] Automate health checks and verify the five [signed-out routes](pilot/SETUP.md#employee-route-acceptance).
 - [ ] **Deferred by request.** Restart the Mac, log in to macOS, open the bookmark, authenticate with Google, search and sign out without manual setup.
-- [ ] Rehearse clean recovery on another host and [rotate the private controller certificate](TESTING.md#december-21-controller-certificate-inventory) before expiry.
+- [ ] Rehearse clean recovery on another host and [rotate the private controller certificate](TESTING.md#december-21-controller-certificate-inventory) before expiry. The [lab controller and real guest](TESTING.md#december-22-controller-trust-and-guest-reconnection) passed a replacement and rollback.
 
 ### 2. Employee experience
 
