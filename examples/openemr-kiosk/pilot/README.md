@@ -8,6 +8,8 @@ The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints,
 
 **Where things run.** This bookmark uses the Mac for the clinic, desktop and operator tools and Alienware for NetBird and the HTTPS gateway. The [one-Mac controller lab](LOCAL-CONTROLLER.md) exercises the same networking and enrollment code in a separate VM without changing employee access. It has its own credentials and no Google connector.
 
+**HTTPS deployment options.** Keep the direct private gateway or [put it behind platform Caddy](CADDY.md). The guide includes the import generator, a repeatable Arm64 build, validation on both HTTPS hops and rollback. Adding the platform listener is optional.
+
 ## Use the existing setup
 
 The user login agent runs from `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. It starts the existing Lima VM named by `manager` after macOS login, retries the SSH connections under launchd and writes a health report roughly every 20 seconds in HTTPS mode. The Mac needs Tailscale, the existing SSH permissions to the configured controller and access to the retained Lima disk. FileVault unlock and a Mac login remain necessary.
@@ -73,4 +75,4 @@ Run `install-network` from this directory on the already enrolled guest and mana
 
 On Alienware, use [the proxy and routing runbook](SETUP.md#install-the-private-netbird-reverse-proxy) to enable employee routes after checking both backends. Without `DOD_EMPLOYEE_ROUTES=enabled`, an edge reinstall closes both employee routes. Set `DOD_DNS_FILE` to the private Cloudflare DNS token file. `python3 -B dns.py` checks the four dedicated DNS-only records against the host's VPN address. With `DOD_CREATE_DNS=yes` it creates missing names and refuses to replace existing records. Run `install-edge` from a dedicated directory with the Caddyfile and Compose file. It uses the local Caddy image with the Cloudflare DNS plugin, an independent container and private certificate data. No shared practice configuration or public listener is required. DNS-01 validation is performed by Let's Encrypt. The edge listens on the private VPN address on 19443. The public names disclose that VPN address. Keep keys and generated data outside Git.
 
-Confirm all four names resolve to the expected VPN address and `/_pilot/tls` returns 204 without certificate exceptions. The [test record](../TESTING.md) distinguishes the Mac service restart, the guest's network readiness and a real signed-in employee session.
+Confirm every planned browser name resolves to the expected private listener and `/_pilot/tls` returns 204 without certificate exceptions. The [test record](../TESTING.md) distinguishes the Mac service restart, the guest's network readiness and a real signed-in employee session.

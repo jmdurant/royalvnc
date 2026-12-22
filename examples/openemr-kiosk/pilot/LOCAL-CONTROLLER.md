@@ -70,9 +70,23 @@ limactl shell --workdir=/tmp "$CONTROL" -- sudo -n bash -s -- "lima-$CONTROL" <p
 
 `pull` checks the pinned Linux Arm64 images, downloading missing digests. `init` creates a separate owner, keys and local-only controller using the site ports and reserved `.invalid` names. It refuses an existing installation. `retain` checks the empty lab before enabling service recovery. No employee secrets, enrollments or Google connector are imported. See the [test record](../TESTING.md#december-22-local-netbird-controller) for the scope of verification.
 
+## Rehearse local supervision and both gateway layouts
+
+`init` pins the guest host key on first installation. Use `pin` on an existing trusted local lab before the first supervisor test. The command reads the public key through Lima, stores it under the Mac profile directory and refuses to replace a different key. The supervisor validates the VM template, retained disk before starting a stopped VM, local port, SSH host key and reported hostname. A changed identity requires investigation.
+
+```sh
+python3 -B pilot/local-controller "$CONTROL" pin
+python3 -B pilot/local-controller "$CONTROL" supervise-check
+```
+
+For a restart drill, first confirm the lab is idle and containers are configured to resume. Stop only that VM with `limactl stop "$CONTROL"`. Repeat `supervise-check` and `check`. An explicit Compose stop still needs `wake`. This exercise leaves the Mac login agents on the installed employee site.
+
+- [Build and retain the Caddy image](CADDY.md#rebuild-and-test-on-apple-silicon) to validate the direct gateway and a private platform in front of it. The Cloudflare-enabled image is separate from the controller's internal listener.
+- Set `DOD_PAIR_CONTROLLER="$CONTROL"` for the [two-clinician tests](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated proxy runs locally. The two Flutter VMs use the retained manager. Unset the variable to use the installed controller again.
+
 ## Moving the employee bookmark later
 
-1. Preserve the distributed installation as a rollback target. Decide whether to migrate the existing controller with a tested offline backup or commission a separate site with new peer identities. Never serve two copies of the same controller state.
-2. Provide a private address reachable before NetBird sign-in. The existing pilot uses Tailscale for this. Prepare the Arm64 Caddy image with the Cloudflare DNS plugin, private TLS gateway, restricted clinic sockets, route reader and retained proxy. The lab's standard Caddy image provides only the internal listener.
-3. Teach the supervisor and operator checks to select the local VM, pin the appropriate host key, and start and supervise it after the external drive mounts. Keep the remote option for a split installation. Verify the generated hostname, issuer and callback plan against Google before changing any DNS records.
-4. Rehearse a separate trusted HTTPS site and rollback. Check every signed-out route, the intended Google identity with enforced MFA, workspace SSO, OpenEMR search, logout, denial for an unassigned employee and recovery after a VM restart. Only then schedule a controlled switch and test with Alienware unavailable. The full Mac reboot remains deferred.
+1. Keep the distributed installation as a rollback target. Choose a tested offline migration or a separate site with fresh identities. Never run two copies of a controller database. Leave this synthetic lab available for future tests.
+2. Provide a private listener reachable before NetBird sign-in. Select [direct or platform Caddy](CADDY.md). Plan a distinct employee VM and controller owner. The lab uses a Lima login for SSH and the locked `dodcontrol` account for Docker. Employee automation expects the SSH operator to own the deployed files and have the required Docker access. Resolve the account, home directory, proxy UID and permissions before commissioning. Do not reuse lab credentials.
+3. The supervisor accepts `"controller_transport": "lima"`, with `controller` set to the separate VM name and `ssh_user` set to its Lima login. Pin the host while it is still separate from the installed site. Verify the private gateway, clinic sockets, route reader, proxy and the [full profile](SETUP.md#configure-a-site) on the candidate. The default remote transport remains available. The lab commands intentionally refuse a commissioned employee controller.
+4. Commission the matching controller, manager and guests before installing the candidate supervisor. Rehearse the generated issuer and Google callbacks, login with enforced MFA, OpenEMR search, logout, unassigned denial, VM recovery and rollback. Test with Alienware unavailable before retiring any dependency. The Mac reboot remains deferred.

@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
+# A previous Compose file ignores validation mode and would try to start a server.
+grep -Fq 'DOD_VALIDATE_ONLY:-no' edge-compose.yaml || {
+    echo "Install the matching edge-compose.yaml before validating" >&2
+    exit 1
+}
 : "${DOD_DNS_FILE:?Choose the private Cloudflare DNS API token path}"
 [[ -f $DOD_DNS_FILE && ! -L $DOD_DNS_FILE && -O $DOD_DNS_FILE && $(stat -c %a "$DOD_DNS_FILE") == 600 ]]
 sites=$(python3 -B deployment.py edge deployment.json)
@@ -49,6 +54,5 @@ printf 'DOD_CONTROLLER_NET=%s\n' "$net" >>private/edge.env
 printf '%s\n' "$sites" >>private/edge.env
 compose=(docker compose --env-file private/edge.env -f edge-compose.yaml)
 "${compose[@]}" config --quiet
-"${compose[@]}" run --rm --no-deps --entrypoint /bin/sh tls -ec \
-    'export CLOUDFLARE_API_TOKEN="$(cat /run/secrets/dns)"; caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile' >/dev/null
+"${compose[@]}" run --rm --no-deps -e DOD_VALIDATE_ONLY=yes tls >/dev/null
 "${compose[@]}" up -d --no-build --force-recreate

@@ -36,8 +36,22 @@ services:
     entrypoint: [/bin/sh, -ec]
     command:
       - |
-        export CLOUDFLARE_API_TOKEN="$$(cat /run/secrets/dns)"
-        test -n "$$CLOUDFLARE_API_TOKEN"
+        # The pinned plugin includes malformed credentials in its diagnostics.
+        # Reject them before both validation and service startup.
+        token="$$(cat /run/secrets/dns)"
+        case "$$token" in
+          *[!A-Za-z0-9_-]*|'') echo "Check DNS credential format" >&2; exit 1 ;;
+        esac
+        limit=50
+        case "$$token" in cfut_*|cfat_*) limit=261 ;; esac
+        if [ "$${#token}" -lt 35 ] || [ "$${#token}" -gt "$$limit" ]; then
+            echo "Check DNS credential format" >&2
+            exit 1
+        fi
+        export CLOUDFLARE_API_TOKEN="$$token"
+        if [ "$${DOD_VALIDATE_ONLY:-no}" = yes ]; then
+            exec caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+        fi
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     logging:
       driver: local

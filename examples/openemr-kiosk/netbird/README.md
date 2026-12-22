@@ -4,6 +4,8 @@ For the retained network, use the [issuer migration and verification instruction
 
 This is an isolated Linux lab for the [mobile workspace](../access/README.md#mobile-connectivity). Run it from a private directory on a dedicated test machine. It publishes **only 127.0.0.1:18445**. No staging server, public DNS, Google credentials or clinical data are needed for the network and redirect tests. A phone cannot enroll against this loopback address.
 
+For a new employee site behind [platform Caddy](../pilot/CADDY.md), choose the private listener in the profile before `configure`. Keep the generated `compose.platform.yaml` and `.env` with the controller. Run `python3 -B pilot.py check-platform` after startup to verify the internal login mapping. Leave `platform_ip` unset for the standalone lab.
+
 ## Bring up an empty lab
 
 Use Docker Engine with Compose v2 or newer, OpenSSL, Python 3.11 or newer, and a working /dev/net/tun. The proxy fixture expects the host user to have UID 1000 to read the temporary certificate as the image's unprivileged user. The test peers receive NET_ADMIN inside their own containers. Never mount the host network or point these tests at an existing account.

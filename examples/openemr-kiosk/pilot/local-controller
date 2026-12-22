@@ -241,6 +241,8 @@ EDGE_FILES = (
     "pilot/Caddyfile",
     "tests/check_employee_edge.py",
     "pilot/platform_caddy.py",
+    "pilot/CADDY.md",
+    "pilot/edge-compose.yaml",
     "tests/check_platform_caddy.py",
 )
 EDGE_CODE = r"""

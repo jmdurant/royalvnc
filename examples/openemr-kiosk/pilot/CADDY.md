@@ -1,0 +1,114 @@
+# Run the workspace directly or behind platform Caddy
+
+The same OpenEMR workspace can use its own private HTTPS gateway or sit behind an existing platform Caddy. Keep the workspace gateway in both cases. It connects the NetBird proxy, private controller and per-desktop clinic sockets. The optional platform layer handles browser traffic only.
+
+| Profile choice | Employee browser path | Current evidence |
+| --- | --- | --- |
+| Omit `platform_ip` | Private network → workspace Caddy | Retained employee pilot on Mac and Alienware |
+| Set `platform_ip` | Private network → platform Caddy → workspace Caddy | Two real Caddy processes in an isolated [Mac lab](LOCAL-CONTROLLER.md), with synthetic upstreams and temporary certificates |
+
+Controller placement is independent. `controller_transport` selects how the Mac supervisor connects to Linux. It defaults to `tailscale`. A dedicated `lima` controller can be rehearsed locally. Neither option changes where the employee signs in. This guide covers private listeners reachable **before** NetBird sign-in. Public ingress is outside the tested design.
+
+## Generate the platform import
+
+Run from `examples/openemr-kiosk`. Keep the [one-Mac lab](LOCAL-CONTROLLER.md) separate. Use a new site or a drained migration with an independently restorable [deployment and credential backup](SETUP.md#preserve-the-inputs-first). Complete the [site profile](SETUP.md#configure-a-site) before issuing credentials.
+
+- `CANDIDATE` is the absolute path to the owner-controlled candidate deployment JSON. Start with a copy. Set `assignment` to `https` and `platform_ip` to the dedicated private IPv4 address bound **on the platform**. Use an address on an employee-restricted network. An RFC 1918 address alone provides no access control.
+- `GATEWAY_IP` is the separate Tailscale IPv4 address reported by `tailscale ip -4` **on the Linux workspace gateway**. The gateway and controller run on the same Linux host in this design. Do not use the profile's `gateway` field, which belongs to the Proxmox guest bridge.
+- `https_port` is the same on both hops. Use 443 or a dedicated high port. The hostname, port, desktop list and callbacks come from the profile. No employee identifier or password goes into the import.
+- `PRIVATE_STAGE` is an empty, owner-only directory outside Git. Keep generated files private. The renderer emits complete site blocks, with no global options or secret material.
+
+```sh
+set -eu
+umask 077
+: "${CANDIDATE:?}" "${GATEWAY_IP:?}" "${PRIVATE_STAGE:?}"
+python3 -B pilot/deployment.py plan "$CANDIDATE"
+python3 -B pilot/platform_caddy.py "$CANDIDATE" --gateway "$GATEWAY_IP" \
+    > "$PRIVATE_STAGE/workspace.caddy"
+```
+
+Review every name against the plan, including additional desktops. Each block [binds one address](https://caddyserver.com/docs/caddyfile/directives/bind) and [proxies to a fixed HTTPS IP](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) with the correct TLS server name and exact browser authority. Using the browser hostname as the network destination would loop back through platform DNS. A port change requires rechecking the Google, OpenEMR and provider registrations.
+
+## Install on a private platform
+
+1. Reserve a dedicated listener and allow the approved employee network to reach it. Restrict access to the inner gateway to the platform and required controller and operations paths. Keep the platform source outside the controller Docker subnet. Check reachability from the Mac and from the controller, which performs browser issuer checks. Never forward directly to VNC, Proxmox, localhost, the NetBird admin API or a clinic socket.
+2. Commission the workspace controller with the same candidate profile using the [empty controller instructions](../netbird/README.md#bring-up-an-empty-lab). Run `pilot.py configure` before creating the containers. Platform mode generates `compose.platform.yaml` alongside `.env`. The management process shares the controller edge container's network and hosts file. Only its login name resolves directly to the inner gateway. This keeps token and user information requests off the browser listener. Keep that override with Compose. A stale or conflicting mapping stops setup.
+3. In the controller directory run `docker compose config --quiet` and, once running, `python3 -B pilot.py check-platform`. Require a shared hosts file and exactly one login mapping to the current gateway IP. The issuer check repeats this. If it fails, reconcile the deployed files and containers while drained. Do not enable token requests on the platform to fix login.
+4. Follow [controller and trusted HTTPS setup](SETUP.md#bring-up-the-controller-and-trusted-https) on the gateway. Provide the reviewed `DOD_CADDY_IMAGE` and private `DOD_DNS_FILE`. The DNS check now expects **all** browser A records to point to `platform_ip`, DNS-only. It can create missing records only when explicitly requested. Conflicts require a planned DNS change. The workspace listener stays bound to the gateway VPN address and its own loopback.
+5. Give both Caddy instances valid certificates for the exact names. The [workspace Caddyfile](Caddyfile) uses DNS-01. The platform can retain its existing trusted certificate automation. The platform service must also trust the issuer of the workspace gateway certificate. For Cloudflare DNS-01, check for [the provider module](https://github.com/caddy-dns/cloudflare) on each issuing server. Use separate least-privilege credentials and private certificate storage. Stagger initial issuance and check both renewal jobs. Never disable certificate verification on either hop.
+6. Place the generated file beside the platform Caddyfile and [import it at top level](https://caddyserver.com/docs/caddyfile/directives/import). Review the [global options](https://caddyserver.com/docs/caddyfile/options) with the platform operator. The example below shows a dedicated process with a Cloudflare issuer. An existing platform has its own global block. Merge only compatible settings, keep unrelated sites intact and avoid wildcard listeners on the same port. Use a separate address and process when the current listeners or logging policy cannot be isolated.
+
+```caddyfile
+{
+	auto_https disable_redirects
+	servers {
+		strict_sni_host
+	}
+	cert_issuer acme {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	log default {
+		exclude http.log.error
+		level WARN
+	}
+}
+
+import workspace.caddy
+```
+
+The workspace Compose command checks the DNS credential format before both validation and startup. Install the matching `install-edge` and `edge-compose.yaml` together. Apply equivalent secret checks in the platform's existing credential manager.
+
+Keep both Caddy admin interfaces inaccessible to employees. Exclude authorization codes, query strings, cookies, session headers and request bodies from platform logs, traces and caches. Keep the existing application audit trail. Preserve HTTP methods, query parameters, cookie and Origin handling, response headers and WebSocket upgrades. Avoid an extra platform login or identity injection. Employee authorization stays with NetBird, Directory, the broker and the OpenEMR module.
+
+Validate the **combined** file with the platform service binary, account, paths and secret environment before using its normal deployment procedure. Keep validation output private. During testing the Cloudflare module included a malformed dummy token in a startup error. Redact diagnostics before sharing and rotate any exposed credential. A successful validation does not issue a certificate or test the route.
+
+```sh
+caddy validate --config "$PLATFORM_CADDYFILE" --adapter caddyfile
+```
+
+Finish [browser issuer setup](SETUP.md#switch-the-browser-issuer) and [private proxy setup](SETUP.md#install-the-private-netbird-reverse-proxy). The inner gateway can report TLS ready while the workspace returns 503. Enable employee routes only after the matching proxy, assignment and source checks pass. Preserve `DOD_EMPLOYEE_ROUTES=enabled` on subsequent installs for a commissioned site.
+
+## Verify and roll back
+
+Test both IPs from an authorized operator network before changing employee DNS. Run from the kiosk checkout with the candidate profile. The following requests use the normal trust store, no credentials and no redirects. They do not modify DNS.
+
+```sh
+python3 -B - "$CANDIDATE" "$GATEWAY_IP" <<'PY'
+import subprocess, sys
+from pathlib import Path
+from pilot import deployment
+site = deployment.load(Path(sys.argv[1]))
+gateway = deployment.gateway_address(sys.argv[2], site.platform_ip)
+for name in site.plan()["dns"]:
+    for ip in (gateway, site.platform_ip):
+        code = subprocess.check_output([
+            "curl", "-q", "--noproxy", "*", "--max-time", "8", "-sS",
+            "--resolve", f"{name}:{site.https_port}:{ip}",
+            "-o", "/dev/null", "-w", "%{http_code}",
+            f"https://{name}:{site.https_port}/_pilot/tls"
+        ], text=True)
+        print(name, ip, code)
+        if code != "204":
+            raise SystemExit(1)
+PY
+```
+
+- Require private-only reachability and deny ordinary clients direct access to the inner gateway when platform policy requires it. Check the public network cannot reach either listener. A browser request to the platform login token or user information endpoint or clinic API must return 403. Do not send real credentials to denial probes.
+- After switching, repeat with normal DNS. Run `python3 -B pilot/workspace.py check`, `routes`, `employees` and [employee route acceptance](SETUP.md#employee-route-acceptance). Verify one assigned Google login with enforced MFA, one unassigned denial, the viewer connection, a synthetic search, revocation and logout. Test reconnect after a platform reload.
+- To revert, drain new sign-ins and end active sessions. Restore the previous matching controller, secrets, profile, proxy, manager, guest, Mac configuration and listener access rules. Restore the saved DNS records and platform import, validate and reload through normal platform operations. Recheck both routes and sign-in before reopening. Never run two copies of the same controller identity. A profile change affects assignment fingerprints. Removing just the JSON field or repointing DNS cannot restore the previous site.
+
+## Rebuild and test on Apple Silicon
+
+Use the [separate retained controller](LOCAL-CONTROLLER.md#use-the-retained-lab). Set `CONTROL` to its Lima name. For a fresh build, export `BUILDROOT` as an unused absolute directory on a volume with more than 16 GiB free. The build uses about 2 GiB of that space on the test Mac. Keep it outside Git. Skip the build command when rechecking an existing verified binary.
+
+```sh
+export BUILDROOT
+pilot/build-mac-edge
+python3 -B pilot/local-controller "$CONTROL" pin
+python3 -B pilot/local-controller "$CONTROL" supervise-check
+python3 -B pilot/local-controller "$CONTROL" edge --binary "$BUILDROOT/caddy"
+```
+
+The [builder](build-mac-edge) uses a private Go toolchain and [Caddy's custom build pattern](https://caddyserver.com/docs/build). It checks the archive, module files, versions, target architecture and executable hash. The lab constructs a Linux Arm64 image from the pinned base without pulling, validates the Cloudflare plugin, checks the real inner config and runs the [two-proxy test](../tests/check_platform_caddy.py). The Docker tag and immutable local image ID are printed only after success. The image stays on that Docker host. Build or review a matching image separately for x86 hosts. No public registry upload is involved.
+
+The test uses disposable certificates, offline containers and synthetic endpoints. It does not serve employee traffic, edit DNS, enroll Google users or exercise an ACME renewal. See the [test record](../TESTING.md#december-22-platform-caddy-and-one-mac-flutter) for results and remaining acceptance work.

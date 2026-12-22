@@ -28,6 +28,104 @@ def run(*args):
     return subprocess.check_output(args, text=True, timeout=60).strip()
 
 
+def check_credential_guard(image, site):
+    """Exercise the rendered service command in the real image, offline."""
+    env = dict(
+        os.environ,
+        DOD_CADDY_IMAGE=image,
+        DOD_UID=str(os.getuid()),
+        DOD_GID=str(os.getgid()),
+        DOD_DNS_FILE="/tmp/synthetic",
+        DOD_CONTROLLER_PORT=str(site.controller_port),
+        DOD_SITES=site.origin("workspace"),
+        DOD_PRIVATE_IP="100.64.0.12",
+        DOD_CONTROLLER_NET="172.19.0.0/16",
+        DOD_LOGIN_HOST=site.host("login"),
+        DOD_CLINIC_HOST=site.host("clinic"),
+        DOD_CLINIC_AUTHORITY=site.authority("clinic"),
+    )
+    project = json.loads(
+        subprocess.check_output(
+            [
+                "docker",
+                "compose",
+                "-f",
+                "edge-compose.yaml",
+                "config",
+                "--format",
+                "json",
+            ],
+            env=env,
+            text=True,
+            timeout=15,
+        )
+    )
+    service = project["services"]["tls"]
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as folder:
+        key = Path(folder) / "dns"
+        config = Path(folder) / "Caddyfile"
+        config.write_text(":8080 {\n    respond 204\n}\n")
+        for token, valid in (
+            ("test" * 10, True),
+            ("cfut_" + "a" * 75, True),
+            ("cfat_" + "b" * 256, True),
+            ("cfat_" + "b" * 257, False),
+            ("t" * 51, False),
+            ("dummy-no-secret", False),
+            ("test" * 10 + "\nextra", False),
+        ):
+            key.write_text(token + "\n")
+            check = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--rm",
+                    "--network=none",
+                    "--read-only",
+                    "--pull=never",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    "--user",
+                    service["user"],
+                    "--tmpfs",
+                    "/tmp:mode=1777",
+                    "-e",
+                    "XDG_DATA_HOME=/tmp",
+                    "-e",
+                    "XDG_CONFIG_HOME=/tmp",
+                    "-e",
+                    "DOD_VALIDATE_ONLY=yes",
+                    "-v",
+                    str(key) + ":/run/secrets/dns:ro",
+                    "-v",
+                    str(config) + ":/etc/caddy/Caddyfile:ro",
+                    "--entrypoint",
+                    "/usr/bin/timeout",
+                    image,
+                    "5",
+                    *service["entrypoint"],
+                    # Compose config escapes dollar signs for another Compose parse.
+                    *(s.replace("$$", "$") for s in service["command"]),
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=12,
+            )
+            result = check.stderr + check.stdout
+            assert token not in result
+            if valid:
+                assert check.returncode == 0 and "Valid configuration" in result, result
+            else:
+                assert (
+                    check.returncode == 1
+                    and result.strip() == "Check DNS credential format"
+                ), result
+    print(
+        "PASS credential validation accepts supported forms and rejects malformed input without disclosure"
+    )
+
+
 def isolated(image, helper):
     assert re.fullmatch("sha256:[0-9a-f]{64}", image) and re.fullmatch(
         "python@sha256:[0-9a-f]{64}", helper
@@ -35,6 +133,7 @@ def isolated(image, helper):
     import pilot
 
     site = replace(deployment.load(Path("pair/site.json")), platform_ip="100.64.0.11")
+    check_credential_guard(image, site)
     Path("compose.platform.yaml").write_text(
         pilot.platform_override(site, "100.64.0.12")
     )
@@ -109,6 +208,7 @@ def isolated(image, helper):
         for name in (
             "deployment.py",
             "platform_caddy.py",
+            "CADDY.md",
             "check_platform_caddy.py",
             "Caddyfile",
             "render-routes",
@@ -318,10 +418,31 @@ def exercise(https_port):
             routes.replace("/run/routes/proxy.crt", "/tmp/test.crt")
         )
         start("inner", raw, edge, site.https_port, stack, env)
-        platform = (
-            platform_caddy.render(site, "100.64.0.12")
-            .replace(site.platform_ip, browser)
-            .replace("100.64.0.12", edge)
+        # Validate the operator example exactly as printed before substituting
+        # temporary addresses and trust for the offline network test.
+        (example,) = re.findall(
+            r"(?ms)^```caddyfile\n(.*?)^```$", (base / "CADDY.md").read_text()
+        )
+        rendered = platform_caddy.render(site, "100.64.0.12")
+        Path("workspace.caddy").write_text(rendered)
+        Path("Caddyfile").write_text(example)
+        subprocess.run(
+            [
+                "/fixture/caddy",
+                "validate",
+                "--config",
+                "Caddyfile",
+                "--adapter",
+                "caddyfile",
+            ],
+            env=dict(env, CLOUDFLARE_API_TOKEN="test" * 10),
+            timeout=10,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        print("PASS documented platform Caddyfile and generated import")
+        platform = rendered.replace(site.platform_ip, browser).replace(
+            "100.64.0.12", edge
         )
         platform = platform.replace(
             "    bind ", "    tls /tmp/test.crt /tmp/test.key\n    bind "

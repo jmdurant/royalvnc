@@ -1,5 +1,28 @@
 # OpenEMR workspace test record
 
+## December 22 platform Caddy and one-Mac Flutter
+
+**Controller and retained state.** The [one-Mac lab](pilot/LOCAL-CONTROLLER.md) now exercises the supervisor's local SSH path. After stopping only the lab controller VM, `supervise-check` started it again and verified the pinned host key and hostname. Its boot ID changed. The controller certificate, three service restart policies, loopback binding, disabled bootstrap and policy readback survived. Guest 115 enrolled and reconnected with the same identity through that path. Its temporary key, peer and network links were removed. Readback showed no peers, setup keys, active proxy tokens, clusters or services. The lab has no Google connector.
+
+**Caddy.** [Build and replay instructions](pilot/CADDY.md#rebuild-and-test-on-apple-silicon) cover the Linux Arm64 binary built on the M4 with Go 1.27.5, Caddy 2.11.9 and the Cloudflare DNS module 0.2.4. A second offline build from the same verified module cache produced identical bytes. The lab retained Docker image `sha256:278be8d20ef17f4793f5cea32e2f0dc4805890f6abe801462d43af3e02c2502f`. The image ID is local evidence. Select the ID printed by the test on the target machine.
+
+- The [offline integration test](tests/check_platform_caddy.py) ran two Caddy processes for the platform and workspace on both 443 and 19444. These were isolated loopback listeners with no published ports. The test validated the example extracted from the guide with the exact generated import and a synthetic DNS token. Runtime requests used temporary certificates, the real workspace matchers and employee renderer, and synthetic TLS and Unix-socket backends.
+- All five names passed. Methods, paths, query strings, origin, cookies and the workspace session header survived. A WebSocket upgraded and delivered a frame. Forged identity headers were removed. A Host and TLS name mismatch returned 421. A separate listener without trust in the inner certificate returned 502. Browser requests to token, user information, FHIR and management routes failed. A simulated controller source could reach the private exchange.
+- Compose rendered the login override. Two offline containers sharing a network confirmed the effective hosts file and detected a stale address. A malformed dummy token surfaced in a plugin validation error during development. The inner service now checks credential format before validation and startup. Tests covered legacy and prefixed forms, excessive length and embedded newlines. Only dummy values were used. The 490-test Python suite passed.
+
+**Two real Flutter kiosks.** [Replay with a local controller](sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians) exercises a different path from the two-Caddy test. It uses the pinned standard Caddy image in the lab VM, two Proxmox guests, real Chromium and Flutter, the OpenEMR SSO module and an empty clinic. Google, Directory and the employee identity header are synthetic. No employee assignment or system trust store changed.
+
+The first attempt saw both expected identities but lacked a unique search receipt on VM 113. The cause remains unconfirmed. The test now waits for the known dashboard and field to appear twice in the synthetic kiosk, focuses the input and checks for exactly one new receipt. It never retries a missing receipt. The next two runs passed in opposite orders.
+
+| VM order | Both identities observed, including guest probes | Initial field waits | Both searches through independent receipts |
+| --- | ---: | ---: | ---: |
+| 113, 114 | 12.50 s | 439 and 337 ms | 5.24 s |
+| 114, 113 | 10.08 s | 434 and 448 ms | 7.19 s |
+
+The two searches include UI automation and receipt checks. Each used its own staff identity and audit record. The surviving browser searched again after the other logged out. Both runs cleared the temporary profiles, tokens, guest overlays, forwards and proxy processes. A separate Chrome admin replay refused the suspended employee's next request and observed cleanup after 1.48 s while the other employee continued. Both employees' access and refresh records were revoked at teardown.
+
+**Remaining acceptance.** Live health, employee inventory and all five signed-out routes passed on the unchanged split installation with one approved employee and its guest stopped. The last advisory snapshot still requires review. No platform DNS or ACME changes, real Google login behind two proxies, complete local employee migration, two-person MFA trial or Mac reboot were performed. These times exclude Google authentication and remote viewer interaction.
+
 ## December 22 local NetBird controller
 
 **Scope.** The [one-Mac rehearsal](pilot/LOCAL-CONTROLLER.md) ran on the M4 Mac alongside the existing employee pilot. A second Debian 13 Arm64 Lima VM used two vCPUs, 2 GiB RAM and a 12 GiB sparse disk on the external volume. Disk use was about 3 GiB. The VM has no host mounts or automatic port forwarding. Its Docker 26.1.5 and Compose 2.26.1 installation used the Debian packages. All seven pinned lab images resolved to Linux Arm64, including NetBird 0.85.2 and dashboard v2.103.1. We ran the creation, copy, comparison, link, first boot and bootstrap steps individually. The combined `create` wrapper has disk placement and refusal tests. It still needs a clean second installation.

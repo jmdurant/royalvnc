@@ -47,7 +47,9 @@ python3 -B pilot/deployment.py plan
 | Settings | What changes |
 | --- | --- |
 | `zone`, `domain`, `workspace`, `login`, `clinic`, `desktop`, `https_port` | Cloudflare zone, service names, Caddy listeners, browser issuer, bookmark, checks and OAuth destinations. The domain must be in the selected zone. Port 443 has no explicit suffix in URLs. |
-| `manager`, `vmid`, `template`, `controller`, `ssh_user` | Lima machine, assigned clone, template, controller Tailscale hostname and SSH user. The private folder and the pinned guest SSH alias use the desktop label. |
+| `manager`, `vmid`, `template`, `controller`, `ssh_user` | Lima machine, assigned clone, template, controller hostname or Lima name and SSH user. The private folder and the pinned guest SSH alias use the desktop label. |
+| `controller_transport` (optional) | Default `tailscale` for a remote controller. Use `lima` for a separate [local controller VM](LOCAL-CONTROLLER.md#moving-the-employee-bookmark-later) with a pinned SSH key. |
+| `platform_ip` (optional) | Omit for direct private HTTPS. For [platform Caddy](CADDY.md) set the separate private listener IPv4 address and `assignment` to `https`. DNS and browser checks target this address. |
 | `provider_group`, `tester_group`, `peer_prefix` | Exact NetBird desktop group checks and names of the three enrolled peers. Preserve the distinct infrastructure roles and verify actual user memberships separately. |
 | `assignment`, `loopback_domain`, `loopback_port`, `controller_port`, `clinic_port`, `directory_port` | Select the current assignment authority and internal forwards. Keep the controller reachable on loopback even with the private HTTPS browser issuer. The Directory callback stays on 127.0.0.1. |
 | `bridge`, `gateway`, `guest_ip`, `frontend_ip` | Private Proxmox bridge, one guest lease, namespace and relay limits. Use three distinct addresses on an unused private /24. |
@@ -111,6 +113,8 @@ Use mode 0700 directories and owner-only 0600 files. Keep all credentials, accou
 
 ## Bring up the controller and trusted HTTPS
 
+These instructions describe the retained direct gateway. For an existing platform proxy, first follow [the Caddy deployment guide](CADDY.md). Choose the browser listener before creating the controller. Both configurations use the inner gateway. Install `edge-compose.yaml` and `install-edge` together. The shared service command rejects malformed DNS credentials before Caddy validation and startup.
+
 1. On Alienware use the [empty NetBird lab procedure](../netbird/README.md#bring-up-an-empty-lab) once. Pin the server version in Compose. The tested version was 0.85.2. Complete the empty-lab policy tests **before** enrolling real peers. Keep the private state and Docker volume. Never re-bootstrap an occupied controller. Keep the control API on loopback 18445.
 2. [Register the dedicated Google connector](../netbird/README.md#optional-google-sign-in), verify the primary email and explicitly approve the tester. Require exactly the regular user role, `DOD users` and `DOD desk 02` memberships. Leave the negative control blocked. On an existing installation use [check-assignment](../netbird/README.md#check-a-second-tester) with the three primary addresses set privately. Check the expected peers and services separately.
 3. Copy `pilot/{Caddyfile,edge-compose.yaml,clinic_routes.py,deployment.py,dns.py,install-edge,render-routes}` and the private `deployment.json` into a dedicated `~/dod-private-edge/` directory. On Alienware set `DOD_DNS_FILE` to the absolute private DNS token path and `DOD_CADDY_IMAGE` to the reviewed local image reference. The installer pins the resolved image ID. For multiple clinical VMs, coordinate these changes with the [clinic relay and registration steps](EMPLOYEES.md#connect-a-second-clinical-desktop). Use the following commands in that directory.
@@ -123,7 +127,7 @@ DOD_CREATE_DNS=yes python3 -B dns.py
 docker compose --env-file private/edge.env -f edge-compose.yaml ps
 ```
 
-The check refuses conflicting records. The DNS-only records disclose the private IP. Caddy obtains Let's Encrypt certificates by DNS-01 and binds the private VPN address on port 19443. Verify from the Mac with its default trust store. Never accept a certificate warning.
+The check refuses conflicting records. The DNS-only records disclose the private listener IP. Caddy obtains Let's Encrypt certificates by DNS-01 and binds the private gateway address on `https_port` (19443 on the retained pilot). Verify from the Mac with its default trust store. Never accept a certificate warning.
 
 ```sh
 python3 -B - <<'PYTHON'
