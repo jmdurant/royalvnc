@@ -20,10 +20,10 @@ async function check() {
         });
         await page.goto(url);
         const text = selector => page.$eval(selector, el => el.textContent);
-        // The supervisor publishes health first and adds the two background
-        // checks on a later cycle. Require both, without racing the first write.
+        // The supervisor publishes health first and adds the background
+        // checks on a later cycle. Require all three after the first write.
         const deadline = Date.now() + 60000;
-        while (await page.evaluate(() => !data.certificates || !data.advisories)) {
+        while (await page.evaluate(() => !data.certificates || !data.advisories || !data.storage)) {
             assert(Date.now() < deadline, 'Background reports still unavailable');
             await new Promise(resolve => setTimeout(resolve, 2000));
             await page.reload();
@@ -32,6 +32,9 @@ async function check() {
         assert.equal(await text('#state'), '19 of 19 checks passed');
         assert.match(await text('#cert'), /Controller/);
         assert.match(await text('#audit'), /Upstream notices/);
+        assert.match(await text('#storage'), /Mac volume hosting the VM/);
+        assert.match(await text('#storage'), /Proxmox image storage/);
+        assert.match(await text('#storage'), /GiB/);
         assert.match(await text('#history'), /of \d+ samples/);
         assert.match(await text('#startup'), /Initial baseline|Restart observed/);
         for (const width of [1280, 900, 768, 390, 320]) {
@@ -39,6 +42,16 @@ async function check() {
             assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         }
         // Modify only this in-memory page to check fallback displays.
+        await page.evaluate(() => {
+            data.storage = {checked:now(),mac_mib:512,manager_mib:16384,reserve_mib:8192,low:true};
+            render();
+        });
+        assert.match(await text('#storage'), /Low space/);
+        assert.match(await text('#storage'), /0\.5 GiB/);
+        assert.equal(await text('#state'), '19 of 19 checks passed');
+        await page.evaluate(() => { data.storage.checked = now()-181; render(); });
+        assert.match(await text('#storage'), /Awaiting/);
+        assert.doesNotMatch(await text('#storage'), /GiB/);
         await page.evaluate(() => { data.vm = 'stopped'; render(); });
         assert.equal(await text('#title'), 'Desktop asleep');
         await page.evaluate(() => {

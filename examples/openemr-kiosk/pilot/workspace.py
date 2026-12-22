@@ -282,6 +282,26 @@ class Workspace:
             raise ValueError("Unexpected manager")
         return row["status"]
 
+    def storage(self):
+        # The manager sees free space inside a sparse disk. The Mac can fill
+        # first. Sample the filesystem containing the disk, even if relocated.
+        path = (self.ssh_config.parent / "disk").resolve(strict=True)
+        if not path.is_file():
+            raise ValueError("Missing Lima disk")
+        mac = shutil.disk_usage(path).free // (1024**2)
+        setting = self.desk / "storage-reserve-mib"
+        raw = setting.read_text().strip() if setting.exists() else "8192"
+        if not re.fullmatch("[1-9][0-9]{0,8}", raw):
+            raise ValueError("Check storage reserve")
+        command = (
+            "/usr/bin/python3 -I -B -c 'import shutil; "
+            'print(shutil.disk_usage("/var/lib/vz/images").free//1048576)\''
+        )
+        value = output([*self.manager_ssh(), self.cfg.node, command], timeout=8)
+        if not re.fullmatch("[0-9]{1,12}", value):
+            raise ValueError("Unexpected storage response")
+        return {"mac_mib": mac, "manager_mib": int(value), "reserve_mib": int(raw)}
+
     def advisories(self):
         if self.cfg.assignment != "https":
             raise ValueError("Requires commissioned HTTPS deployment")
@@ -626,6 +646,7 @@ pwd -P""",
         children = []
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
+        storage = BackgroundMonitor("Unable to check free space", 60)
         history = []
         startup = None
         if not clinic and self.cfg.assignment == "https":
@@ -695,6 +716,7 @@ pwd -P""",
                             pass
                     report["certificates"] = monitor.poll(pool, self.certificates)
                     report["advisories"] = advisories.poll(pool, self.advisories)
+                    report["storage"] = storage.poll(pool, self.storage)
                     try:
                         status_view.publish(BASE, report)
                     except (OSError, ValueError, KeyError, TypeError):
@@ -805,6 +827,11 @@ def main():
         app.supervise()
     elif action in ("start", "stop"):
         print(app.manager(action))
+    elif action == "storage":
+        report = status_view.storage({**app.storage(), "checked": int(time.time())})
+        print(json.dumps(report, sort_keys=True))
+        if report["low"]:
+            sys.exit(10)
     elif action == "advisories":
         report = app.advisories()
         print(json.dumps(report, sort_keys=True))
@@ -835,7 +862,7 @@ def main():
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
         sys.exit(
-            "Usage: workspace.py install|install-clinic|check|routes|certificates|advisories|start|stop|open|supervise|serve-clinic"
+            "Usage: workspace.py install|install-clinic|check|routes|certificates|advisories|storage|start|stop|open|supervise|serve-clinic"
         )
 
 

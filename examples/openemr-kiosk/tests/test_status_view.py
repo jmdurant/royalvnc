@@ -18,6 +18,39 @@ class StatusViewTests(unittest.TestCase):
     def test_sleep_is_expected_but_unknown_missing_and_non_boolean_fail(self):
         self.assertEqual(len(status_view.CHECKS), 19)
         self.assertTrue(status_view.healthy(self.checks))
+
+    def test_storage_warning_never_changes_desktop_readiness(self):
+        values = {
+            "checked": 123,
+            "mac_mib": 1024,
+            "manager_mib": 4096,
+            "reserve_mib": 1024,
+        }
+        for change, expected in (
+            ({}, False),
+            ({"mac_mib": 1023}, True),
+            ({"manager_mib": 0}, True),
+        ):
+            self.report["storage"] = {
+                **values,
+                **change,
+                "path": "private",
+                "low": not expected,
+            }
+            storage = status_view.payload(self.report)["storage"]
+            self.assertIs(storage["low"], expected)
+            self.assertNotIn("path", storage)
+            self.assertTrue(status_view.healthy(self.checks))
+        for change in (
+            {"reserve_mib": 0},
+            {"mac_mib": True},
+            {"manager_mib": -1},
+            {"checked": "private"},
+        ):
+            self.report["storage"] = values | change
+            self.assertIsNone(status_view.payload(self.report)["storage"])
+
+    def test_running_and_invalid_results(self):
         self.assertTrue(status_view.healthy({**self.checks, "vm": "running"}))
         for change in (
             {"vm": "paused"},

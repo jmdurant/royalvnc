@@ -52,6 +52,7 @@ footer{padding:16px 0 0}
 <section id="cert"><h2>Private certificates</h2></section>
 <section id="audit"><h2>Package monitoring</h2></section>
 </div>
+<section id="storage"><h2>Free space</h2></section>
 <footer><span id="when"></span><span>Local snapshot · Refresh to read the latest report</span></footer>
 </main>
 <script>
@@ -96,6 +97,21 @@ function render() {
         for (const [label, pass] of Object.entries(checks)) {
             row(section,label,!current ? 'Stale' : pass ? 'Passed' : 'Check',!current ? 'muted' : pass ? 'good' : 'bad');
         }
+    }
+    const storage = id('storage'), space = data.storage;
+    storage.replaceChildren(storage.firstElementChild);
+    if (!current || !space || !fresh(space.checked,180)) {
+        item(storage,'p','Awaiting a current storage check.','note');
+    } else {
+        const size = value => (value / 1024).toFixed(1) + ' GiB';
+        if (space.low) item(storage,'span','Low space','tag warn');
+        for (const [label, value] of [['Mac volume hosting the VM',space.mac_mib],
+                                      ['Proxmox image storage',space.manager_mib]]) {
+            row(storage,label,size(value),value < space.reserve_mib ? 'warn' : 'good');
+        }
+        item(storage,'p','Warning below ' + size(space.reserve_mib) + ' on either volume. ' +
+            (space.low ? 'Review storage before creating more images. ' : '') +
+            'Checked ' + date(space.checked) + '.','note');
     }
     const boot = id('startup'), record = data.startup;
     boot.replaceChildren(boot.firstElementChild);

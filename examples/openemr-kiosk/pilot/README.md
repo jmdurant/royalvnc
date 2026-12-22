@@ -42,6 +42,10 @@ Allow a second supervision cycle for the first certificate and advisory results.
 
 The first healthy observation requires both configured login agents running, the saved bookmark matching the site and all 19 service checks passing. It measures wall time from the supervisor's first attempt. It excludes power-on, FileVault unlock and macOS sign-in. The dashboard omits the boot and profile identifiers. Current service checks can fail after the first success. Use the [employee route](SETUP.md#employee-route-acceptance) to verify browser access independently.
 
+**Free space** compares the Mac volume containing this Lima instance's disk with the manager's local Proxmox image store. Each can fill independently. The supervisor samples in the background about once a minute. Missing or stale samples become unavailable. Run `python3 -B workspace.py storage` for current MiB counts. Exit 10 is a low-space warning, exit 1 indicates a failed check. A warning does not interrupt access or change the 19 service checks.
+
+The default warning threshold is 8192 MiB on either volume. To customize it, put a positive integer in `storage-reserve-mib` inside the private desktop directory alongside `manager_hosts`. The next probe picks it up. Keep the file outside Git. Review both actual free space and expected image growth before cloning. The threshold is advisory and does not allocate or reserve space.
+
 ## Reinstall the supervisor
 
 From this directory, use `python3 -B workspace.py install` to update the local copy and write the LaunchAgent plist. Use `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"` on first install. For an already loaded agent, use `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"` to reload the script. For a deliberate maintenance shutdown, unload the agent with `launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"` before stopping Lima. Verify the guest is stopped first.

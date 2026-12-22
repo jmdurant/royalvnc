@@ -206,6 +206,41 @@ class OperatorTests(unittest.TestCase):
         )
         self.app = workspace.Workspace(self.cfg)
 
+    def test_capacity_uses_sparse_disk_volume_and_separate_manager_probe(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home)
+            self.app.desk = path
+            self.app.ssh_config = path / "ssh.config"
+            with self.assertRaises(FileNotFoundError):
+                self.app.storage()
+            (path / "disk").touch()
+            with (
+                patch.object(self.app, "manager_ssh", return_value=["pinned"]),
+                patch.object(
+                    workspace.shutil,
+                    "disk_usage",
+                    return_value=SimpleNamespace(free=2**30),
+                ) as usage,
+                patch.object(workspace, "output", return_value="2048") as remote,
+            ):
+                self.assertEqual(
+                    self.app.storage(),
+                    {"mac_mib": 1024, "manager_mib": 2048, "reserve_mib": 8192},
+                )
+                usage.assert_called_with((path / "disk").resolve())
+                self.assertEqual(
+                    remote.call_args.args[0][:2], ["pinned", self.app.cfg.node]
+                )
+                config = path / "storage-reserve-mib"
+                config.write_text("512\n")
+                self.assertEqual(self.app.storage()["reserve_mib"], 512)
+                remote.return_value = "not a number"
+                with self.assertRaises(ValueError):
+                    self.app.storage()
+                config.write_text("0")
+                with self.assertRaises(ValueError):
+                    self.app.storage()
+
     def test_ssh_rejects_changed_or_missing_manager_key(self):
         pin = Mock()
         pin.is_file.return_value = True

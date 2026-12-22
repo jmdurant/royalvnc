@@ -134,6 +134,17 @@ def advisories(data):
     }
 
 
+def storage(record):
+    data = {
+        k: count(record[k])
+        for k in ("checked", "mac_mib", "manager_mib", "reserve_mib")
+    }
+    if not 1 <= data["reserve_mib"] <= 999_999_999:
+        raise ValueError("Invalid reserve")
+    data["low"] = min(data["mac_mib"], data["manager_mib"]) < data["reserve_mib"]
+    return data
+
+
 def startup_summary(record):
     since = count(record["started"])
     healthy = record.get("healthy")
@@ -162,6 +173,7 @@ def payload(report):
         ("certificates", certificates),
         ("advisories", advisories),
         ("startup", startup_summary),
+        ("storage", storage),
     ):
         try:
             data[key] = extract(report[key])
