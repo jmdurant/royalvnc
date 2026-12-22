@@ -8,6 +8,7 @@ import json
 import os
 import re
 import runpy
+import signal
 import socket
 import socketserver
 import ssl
@@ -275,8 +276,20 @@ class Echo(BaseHTTPRequestHandler):
             self.send_header("Connection", "Upgrade")
             self.send_header("Sec-WebSocket-Accept", accept)
             self.end_headers()
+            self.connection.settimeout(6)
+            # A real bidirectional stream. Keep the server open until either
+            # the browser closes it or a proxy sends a Close control frame.
             self.wfile.write(b"\x81\x02ok")
             self.wfile.flush()
+            self.close_connection = True
+            try:
+                while self.rfile.read(2) == b"\x89\x80":
+                    if len(self.rfile.read(4)) != 4:
+                        return
+                    self.wfile.write(b"\x8a\x00")
+                    self.wfile.flush()
+            except OSError:
+                return
             return
         values = {
             k.lower(): v
@@ -370,7 +383,7 @@ def start(name, config, addr, port, stack, env):
             raise RuntimeError(proc.stderr.read()[-600:])
         try:
             with socket.create_connection((addr, port), 0.25):
-                return
+                return proc
         except OSError:
             time.sleep(0.05)
     raise TimeoutError(name)
@@ -458,7 +471,7 @@ def exercise(https_port):
 }
 import /tmp/platform.caddy
 """
-        start(
+        outer = start(
             "outer",
             config,
             browser,
@@ -557,23 +570,37 @@ import /tmp/platform.caddy
         print(
             "PASS callbacks, private controller exchange, clinic API and management denials, Host/SNI mismatch refused"
         )
-        name = site.host("desktop")
-        with connect(name) as sock:
-            sock.sendall(
-                (
-                    f"GET /viewer HTTP/1.1\r\nHost: {name}{suffix}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
-                    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-                ).encode()
+
+        @contextlib.contextmanager
+        def viewer():
+            name = site.host("desktop")
+            with connect(name) as sock:
+                sock.sendall(
+                    (
+                        f"GET /viewer HTTP/1.1\r\nHost: {name}{suffix}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+                    ).encode()
+                )
+                resp = http.client.HTTPResponse(sock)
+                resp.begin()
+                assert (
+                    resp.status == 101
+                    and resp.getheader("Sec-WebSocket-Accept")
+                    == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+                )
+                assert resp.fp.read(4) == b"\x81\x02ok"
+                try:
+                    # Masked client ping, then unmasked server pong.
+                    sock.sendall(b"\x89\x80" + os.urandom(4))
+                    assert resp.fp.read(2) == b"\x8a\x00"
+                    yield resp.fp
+                finally:
+                    resp.close()
+
+        with viewer():
+            print(
+                "PASS viewer WebSocket upgrade and bidirectional frames through both gateways"
             )
-            resp = http.client.HTTPResponse(sock)
-            resp.begin()
-            assert (
-                resp.status == 101
-                and resp.getheader("Sec-WebSocket-Accept")
-                == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
-            )
-            assert resp.fp.read(4) == b"\x81\x02ok"
-        print("PASS viewer WebSocket upgrade and frame through both gateways")
         # The browser still trusts the platform. Remove trust in the inner
         # certificate from a second platform listener and require a failure.
         other = "127.0.0.5"
@@ -590,24 +617,31 @@ import /tmp/platform.caddy
         print("PASS untrusted workspace certificate rejected")
         # Replay the same authorization request against both choices. The
         # optional shortcut must preserve every byte of the proxy query.
-        fast = "127.0.0.6"
         choice = platform_caddy.render(
             site, "100.64.0.12", google_connector="google-lab"
         )
-        choice = choice.replace(site.platform_ip, fast).replace("100.64.0.12", edge)
-        Path("choice.caddy").write_text(
-            choice.replace(
-                "    bind ", "    tls /tmp/test.crt /tmp/test.key\n    bind "
-            )
+        choice = choice.replace(site.platform_ip, browser).replace("100.64.0.12", edge)
+        choice = choice.replace(
+            "    bind ", "    tls /tmp/test.crt /tmp/test.key\n    bind "
         )
-        start(
-            "choice",
-            config.replace("/tmp/platform.caddy", "/tmp/choice.caddy"),
-            fast,
-            site.https_port,
-            stack,
-            dict(env, SSL_CERT_FILE="/tmp/test.crt"),
-        )
+
+        def reload_import(content):
+            with viewer() as stream:
+                candidate = Path("candidate.caddy")
+                candidate.write_text(content)
+                candidate.replace("platform.caddy")
+                outer.send_signal(signal.SIGUSR1)
+                # The default Caddy policy signals Close on a live stream.
+                # EOF alone would also occur if the fixture or server crashed.
+                header = stream.read(2)
+                assert len(header) == 2, header
+                assert header[0] == 0x88 and header[1] <= 125, header
+                assert len(stream.read(header[1])) == header[1]
+                assert outer.poll() is None
+            with viewer():
+                request(login, "/oauth2/token", "POST", expected=403)
+                request(clinic, "/oauth2/default/token", "POST", expected=403)
+
         fields = {
             "client_id": "netbird-dashboard",
             "response_type": "code",
@@ -620,9 +654,8 @@ import /tmp/platform.caddy
         query = urllib.parse.urlencode(fields)
         path = "/oauth2/auth?" + query
         request(login, path)
-        request(
-            login, path, dest=fast, upstream_path="/oauth2/auth/google-lab?" + query
-        )
+        reload_import(choice)
+        request(login, path, upstream_path="/oauth2/auth/google-lab?" + query)
         for change in (
             {"client_id": "other"},
             {"redirect_uri": site.origin("login") + "/nb-auth"},
@@ -632,21 +665,24 @@ import /tmp/platform.caddy
             request(
                 login,
                 "/oauth2/auth?" + urllib.parse.urlencode(fields | change),
-                dest=fast,
             )
         for key in ("code_challenge", "state"):
             request(
                 login,
                 "/oauth2/auth?"
                 + urllib.parse.urlencode({k: v for k, v in fields.items() if k != key}),
-                dest=fast,
             )
-        request(login, "/oauth2/callback?state=test&code=test", dest=fast)
-        request(login, "/oauth2/approval", "POST", dest=fast)
-        request(login, "/oauth2/auth/local", expected=403, dest=fast)
-        request(login, "/oauth2/token", "POST", expected=403, dest=fast)
+        request(login, "/oauth2/callback?state=test&code=test")
+        request(login, "/oauth2/approval", "POST")
+        request(login, "/oauth2/auth/local", expected=403)
+        request(login, "/oauth2/token", "POST", expected=403)
         print(
             "PASS employee Google choice, intact PKCE query, unchanged callbacks and other clients"
+        )
+        reload_import(platform)
+        request(login, path)
+        print(
+            "PASS live platform reload and rollback, clean stream closure, reconnect and private route denials"
         )
 
 

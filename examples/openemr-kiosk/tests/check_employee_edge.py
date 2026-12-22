@@ -1,5 +1,6 @@
 """Validate the generated two-desktop edge with the controller's local Caddy image."""
 
+import hashlib
 import json
 import os
 import re
@@ -7,6 +8,7 @@ import runpy
 import secrets
 import subprocess
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +29,41 @@ COMMAND = [
     "--adapter",
     "caddyfile",
 ]
+
+
+def retained(image, base, expected):
+    """Confirm the recorded local build before starting a validation container."""
+    if not re.fullmatch("sha256:[0-9a-f]{64}", image):
+        raise ValueError("Use the recorded full image ID")
+    tag = "dod-workspace-caddy:arm64-" + image[7:27]
+    item, parent = json.loads(output("docker", "image", "inspect", image, base))
+
+    def settings(entry):
+        return {k: v for k, v in entry["Config"].items() if k != "Image"}
+
+    layers = item["RootFS"]["Layers"]
+    if (
+        item["Id"] != image
+        or parent["Id"] != base
+        or tag not in (item["RepoTags"] or [])
+        or layers[:-1] != parent["RootFS"]["Layers"]
+        or settings(item) != settings(parent)
+    ):
+        raise ValueError("Expected the approved local Caddy build and pinned base")
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as tmp:
+        file = Path(tmp) / "caddy"
+        cid = output("docker", "create", "--network=none", "--pull=never", image)
+        try:
+            output("docker", "cp", cid + ":/usr/bin/caddy", str(file))
+            if (
+                file.is_symlink()
+                or not file.is_file()
+                or file.stat().st_size > 80 * 2**20
+                or hashlib.sha256(file.read_bytes()).hexdigest() != expected
+            ):
+                raise ValueError("Unexpected retained Caddy executable")
+        finally:
+            output("docker", "rm", cid)
 
 
 def abandoned(info, image, home):

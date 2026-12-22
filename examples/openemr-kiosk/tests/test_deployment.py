@@ -26,6 +26,64 @@ EXAMPLE = ROOT / "pilot/deployment.example.json"
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_retained_edge_image_requires_exact_layers_settings_and_binary(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            verify = runpy.run_path(str(ROOT / "tests/check_employee_edge.py"))[
+                "retained"
+            ]
+        image = "sha256:" + "b" * 64
+        base = "sha256:" + "c" * 64
+        parent = {
+            "Id": base,
+            "RootFS": {"Layers": ["one"]},
+            "Config": {"Cmd": ["caddy"]},
+        }
+        record = {
+            "Id": image,
+            "RepoTags": ["dod-workspace-caddy:arm64-" + "b" * 20],
+            "RootFS": {"Layers": ["one", "two"]},
+            "Config": parent["Config"],
+        }
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        calls = []
+
+        def docker(*args):
+            calls.append(args)
+            if args[1:3] == ("image", "inspect"):
+                return json.dumps([item, parent])
+            if args[1] == "create":
+                self.assertIn("--pull=never", args)
+                self.assertIn("--network=none", args)
+                return "a" * 64
+            if args[1] == "cp":
+                Path(args[-1]).write_bytes(b"fixture")
+                return ""
+            self.assertEqual(args[1:], ("rm", "a" * 64))
+            return ""
+
+        with patch.dict(verify.__globals__, output=docker):
+            with self.assertRaises(ValueError):
+                verify("current", base, digest)
+            self.assertFalse(calls)
+            for changes in (
+                {"RepoTags": []},
+                {"RootFS": {"Layers": ["wrong", "two"]}},
+                {"Config": {"Cmd": ["other"]}},
+                {"Id": base},
+            ):
+                item = record | changes
+                with self.assertRaises(ValueError):
+                    verify(image, base, digest)
+            self.assertTrue(all(args[1] == "image" for args in calls))
+            item = record
+            verify(image, base, digest)
+            with self.assertRaises(ValueError):
+                verify(image, base, "0" * 64)
+            self.assertEqual(sum(args[1] == "rm" for args in calls), 2)
+
     def test_delayed_validator_cleanup_requires_a_missing_private_stage(self):
         with (
             patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),

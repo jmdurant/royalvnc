@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 platform reload and rollback
+
+Replayed the [two-proxy test from the retained image](pilot/CADDY.md#repeat-with-the-saved-image) on the local controller with networking disabled. The cached image matched the recorded ID, expected base, binary digest and module versions. Both 443 and 19444 passed the documented import, five synthetic hostnames, two verified TLS connections, callback handling, header filtering and untrusted upstream rejection.
+
+On each port the viewer exchanged data and ping/pong frames. A live reload of the outer Caddy to select Google closed the active WebSocket with a Close frame. A new connection succeeded. The exact login query arrived on the expected Google path and the private login and clinic token endpoints remained forbidden. Restoring the original import produced another clean close, a successful new connection, the original sign-in path and the same denials. Follow the [reload procedure](pilot/CADDY.md#plan-a-platform-reload) before sharing a platform process.
+
+Separately, all 25 Chrome [launcher scenarios](tests/launcher-sessions.cjs) passed against local responses. In the new scenario the viewer stopped answering after a successful status response. The page hid the viewer, displayed the interruption screen and retried with no previous session identifier. When the broker required new approval, the page went to the synthetic authorization endpoint without a second bind or desktop launch. All 507 Python tests passed. These checks leave the employee site untouched. A real appointment or employee login across a deployed platform reload is still untested.
+
 ## December 22 local controller credential and enrollment
 
 The [isolated controller](pilot/LOCAL-CONTROLLER.md#maintain-the-lab-token) replaced its one-day bootstrap credential before expiry. The first replacement worked, but the revocation check expected HTTP 401. This NetBird release returned 404 with a structured missing-token error. A second deliberate rotation verified access with the replacement, confirmed exactly one remaining entry and checked rejection of the previous credential. The helper rejects unrelated 404s. Repeating renewal outside the 48-hour window made no change.

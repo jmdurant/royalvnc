@@ -127,9 +127,20 @@ PY
 - After switching, repeat with normal DNS. Run `python3 -B pilot/workspace.py check`, `routes`, `employees` and [employee route acceptance](SETUP.md#employee-route-acceptance). Verify one assigned Google login with enforced MFA, one unassigned denial, the viewer connection, a synthetic search, revocation and logout. Test reconnect after a platform reload.
 - To revert, drain new sign-ins and end active sessions. Restore the previous matching controller, secrets, profile, proxy, manager, guest, Mac configuration and listener access rules. Restore the saved DNS records and platform import, validate and reload through normal platform operations. Recheck both routes and sign-in before reopening. Never run two copies of the same controller identity. A profile change affects assignment fingerprints. Removing just the JSON field or repointing DNS cannot restore the previous site.
 
+## Plan a platform reload
+
+**Save work and close clinical desktops before changing shared Caddy configuration.** A reload can interrupt a viewer even when the only change is which sign-in page employees see. This also matters when another site on the same Caddy process is updated. If other platform applications deploy frequently, use a dedicated Caddy process for the workspace with separate bindings and configuration.
+
+1. Pause new launches, let users finish calls and save their work, then check that the broker and affected desktops are idle. Save the previous combined file and imports. Keep the private routes and TLS settings in the deployment review.
+2. Validate the combined candidate, replace the import and use the platform's [normal reload mechanism](https://caddyserver.com/docs/command-line#signals). The offline harness uses a signal with a file-backed process. An API-managed platform should use its own deployment procedure.
+3. Repeat the [two-address and employee checks](#verify-and-roll-back) before reopening. For an import-only change, restore the saved import, validate and reload if any check fails. A site migration also needs the full rollback above.
+4. For an unexpected interruption, the launcher removes an unresponsive viewer when its lease runs out. Choose **Try reconnecting**. If a clinical desktop is still occupied, wait for it to close. Expect a new [OpenEMR approval check](../launcher/README.md#session-behavior). Verify that the old session and media permissions have cleared. Reaching the WebSocket endpoint alone does not establish access to a previous desktop.
+
+The renderer keeps [Caddy's default WebSocket close behavior](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#streaming). Delaying the close keeps streams on old settings longer and still interrupts them when the delay ends. A reload is never a substitute for broker revocation.
+
 ## Rebuild and test on Apple Silicon
 
-Use the [separate retained controller](LOCAL-CONTROLLER.md#use-the-retained-lab). Set `CONTROL` to its Lima name. For a fresh build, export `BUILDROOT` as an unused absolute directory on a volume with more than 16 GiB free. The build uses about 2 GiB of that space on the test Mac. Keep it outside Git. Skip the build command when rechecking an existing verified binary.
+Use the [separate retained controller](LOCAL-CONTROLLER.md#use-the-retained-lab). Set `CONTROL` to its Lima name. For a fresh build, export `BUILDROOT` as an unused absolute directory on a volume with more than 16 GiB free. The build uses about 2 GiB of that space on the test Mac. Keep it outside Git. Skip the build command when rechecking an existing verified binary. If the image is already available, [replay it directly](#repeat-with-the-saved-image).
 
 ```sh
 export BUILDROOT
@@ -142,3 +153,17 @@ python3 -B pilot/local-controller "$CONTROL" edge --binary "$BUILDROOT/caddy"
 The [builder](build-mac-edge) uses a private Go toolchain and [Caddy's custom build pattern](https://caddyserver.com/docs/build). It checks the archive, module files, versions, target architecture and executable hash. The lab constructs a Linux Arm64 image from the pinned base without pulling, validates the Cloudflare plugin, checks the real inner config and runs the [two-proxy test](../tests/check_platform_caddy.py). The Docker tag and immutable local image ID are printed only after success. The image stays on that Docker host. Build or review a matching image separately for x86 hosts. No public registry upload is involved.
 
 The test uses disposable certificates, offline containers and synthetic endpoints. It does not serve employee traffic, edit DNS, enroll Google users or exercise an ACME renewal. See the [test record](../TESTING.md#december-22-platform-caddy-and-one-mac-flutter) for results and remaining acceptance work.
+
+### Repeat with the saved image
+
+Keep the full `DOD_CADDY_IMAGE` value from the successful **lab** build in the operator's build record. Set `LAB_EDGE_IMAGE` to that immutable `sha256:…` ID for the same Lima VM. Never use a tag, shortened ID or an ID from another site.
+
+```sh
+: "${CONTROL:?}" "${LAB_EDGE_IMAGE:?}"
+python3 -B pilot/local-controller "$CONTROL" supervise-check
+python3 -B pilot/local-controller "$CONTROL" edge --image "$LAB_EDGE_IMAGE"
+```
+
+This uses the pinned lab SSH connection, cached base and helper images and the current checkout. The test checks the retained tag, image configuration, base layers, executable checksum, architecture and Cloudflare module. It needs neither a build directory nor a DNS credential. A missing image or checksum mismatch stops the run. Use the reviewed build procedure above to replace it.
+
+Require both 443 and 19444 to pass the signed-out paths, two TLS connections, private route denials, viewer data in both directions, sign-in shortcut, reload and rollback. A real Caddy process reloads with the alternate import and again with the original. The test requires a WebSocket Close frame followed by a working new connection and the correct sign-in route each time. See the [recorded results](../TESTING.md#december-22-platform-reload-and-rollback).

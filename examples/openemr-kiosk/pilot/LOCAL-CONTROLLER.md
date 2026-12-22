@@ -96,7 +96,7 @@ python3 -B pilot/local-controller "$CONTROL" supervise-check
 
 For a restart drill, first confirm the lab is idle and containers are configured to resume. Stop only that VM with `limactl stop "$CONTROL"`. Repeat `supervise-check` and `check`. An explicit Compose stop still needs `wake`. This exercise leaves the Mac login agents on the installed employee site.
 
-- [Build and retain the Caddy image](CADDY.md#rebuild-and-test-on-apple-silicon) to validate the direct gateway and a private platform in front of it. The Cloudflare-enabled image is separate from the controller's internal listener.
+- [Build and retain the Caddy image](CADDY.md#rebuild-and-test-on-apple-silicon) to validate the direct gateway and a private platform in front of it. The Cloudflare-enabled image is separate from the controller's internal listener. [Reuse its full image ID](CADDY.md#repeat-with-the-saved-image) to repeat both route and reload checks without another build.
 - Set `DOD_PAIR_CONTROLLER="$CONTROL"` for the [two-clinician tests](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated proxy runs locally. The two Flutter VMs use the retained manager. Unset the variable to use the installed controller again.
 
 ## Moving the employee bookmark later

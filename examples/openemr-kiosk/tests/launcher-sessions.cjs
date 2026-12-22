@@ -6,9 +6,10 @@ const path = require('node:path');
 const puppeteer = require('puppeteer-core');
 
 const pageSource = fs.readFileSync(path.join(__dirname, '../launcher/launch.html'));
-const viewer = delay => `<script>
+const viewer = (delay, dropAfter) => `<script>
+  let pongs = 0;
   onmessage = event => {
-    if (event.data.type === 'pagePing') setTimeout(() => parent.postMessage(
+    if (event.data.type === 'pagePing' && ++pongs <= ${dropAfter ?? Infinity}) setTimeout(() => parent.postMessage(
       {type:'pagePong', id:event.data.id, rtt_ms:2}, location.origin), ${delay});
   };
 </script>`;
@@ -28,7 +29,7 @@ async function test(browser, name, options, title, message) {
     await page.setRequestInterception(true);
     page.on('request', async req => {
         const url = new URL(req.url());
-        if (options.first && req.isNavigationRequest() && req.url() === authorize) {
+        if ((options.first || options.streamLost) && req.isNavigationRequest() && req.url() === authorize) {
             return req.respond({status:200, contentType:'text/html', body:'Synthetic authorization page'});
         }
         if (url.origin !== origin) return req.abort();
@@ -38,7 +39,7 @@ async function test(browser, name, options, title, message) {
         if (req.method() === 'GET') {
             if (route === entry) return req.respond({status:200, contentType:'text/html', headers, body:pageSource});
             if (route === '/') return req.respond({status:200, contentType:'text/html',
-                body:options.silent ? 'idle' : viewer(options.slowPong ? 1400 : 0)});
+                body:options.silent ? 'idle' : viewer(options.slowPong ? 1400 : 0, options.streamLost ? 1 : null)});
             return req.abort();
         }
         requests.push([route, req.headers()['x-dod-session']]);
@@ -47,11 +48,11 @@ async function test(browser, name, options, title, message) {
             case '/workspace/ready': return reply(204);
             case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
             case '/workspace/approved':
-                if (options.first) return reply(403);
+                if (options.first || (options.streamLost && statusTimes.length)) return reply(403);
                 if (options.unavailable) return reply(503);
                 return reply(options.approvals?.shift() || 204);
             case '/workspace/signin':
-                if (options.first) return req.respond({status:200, contentType:'text/plain', body:authorize});
+                if (options.first || options.streamLost) return req.respond({status:200, contentType:'text/plain', body:authorize});
                 errors.push('Unexpected sign-in');
                 return req.abort();
             case '/workspace/bind': return reply(options.bind || 204);
@@ -186,6 +187,20 @@ async function test(browser, name, options, title, message) {
         if (process.env.LAUNCHER_SCREENSHOTS) {
             await page.screenshot({path:path.join(process.env.LAUNCHER_SCREENSHOTS, name + '.png')});
         }
+        if (options.streamLost) {
+            // The launcher observed a delivered handoff. A later
+            // transport connection alone must never reattach a clinical viewer.
+            assert.equal(statusTimes.length, 1);
+            assert.equal(await page.$eval('#begin', el => el.textContent), 'Try reconnecting');
+            const before = requests.length;
+            await page.click('#begin');
+            await page.waitForFunction(url => location.href === url, {}, authorize);
+            assert.deepEqual(requests.slice(before), [
+                ['/workspace/wake', ''], ['/open/ready', ''], ['/workspace/approved', ''], ['/workspace/signin', ''],
+            ]);
+            assert.equal(requests.filter(([route]) => route === '/workspace/bind').length, 1);
+            assert.equal(await page.$('iframe'), null);
+        }
         if (options.reopen) {
             await page.click('#begin');
             await page.waitForSelector('iframe', {visible:true});
@@ -226,6 +241,7 @@ async function test(browser, name, options, title, message) {
             ['offline', {offline:true}, lost, /network and VPN/],
             ['late-denial', {end:204, late:true}, 'Your desktop is closed', /Thanks/],
             ['no-stream', {silent:true}, lost, /network and VPN/],
+            ['stream-lost-after-grant', {streamLost:true, handoff:'delivered'}, lost, /network and VPN/],
             ['call-release', {capture:true, end:204}, 'Your desktop is closed', /Thanks/],
             ['call-slow-response', {capture:true, slowPong:true, end:204}, 'Your desktop is closed', /Thanks/],
             ['call-revoked', {capture:true, revokeDuringCall:true}, ended, /verify your access/],

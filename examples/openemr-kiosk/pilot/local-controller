@@ -250,13 +250,19 @@ stage=$(mktemp -d "$HOME/.dod-route-check.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tar --no-same-owner -xf - -C "$stage"
 cd "$stage"
-echo "$4  build/caddy" | sha256sum --check --status
-chmod 755 build/caddy
 base=$(docker image inspect --format '{{.Id}}' "$5")
 [[ $base =~ ^sha256:[0-9a-f]{64}$ ]]
-printf 'FROM %s\nCOPY caddy /usr/bin/caddy\n' "$base" >build/Dockerfile
-docker build --quiet --network=none --pull=false --iidfile image-id build
-image=$(cat image-id)
+if [[ $7 == build ]]; then
+    echo "$4  build/caddy" | sha256sum --check --status
+    chmod 755 build/caddy
+    printf 'FROM %s\nCOPY caddy /usr/bin/caddy\n' "$base" >build/Dockerfile
+    docker build --quiet --network=none --pull=false --iidfile image-id build
+    image=$(cat image-id)
+else
+    image=$7
+    python3 -B -c 'import sys,check_employee_edge as e;e.retained(*sys.argv[1:])' "$image" "$base" "$4"
+    echo "PASS retained image, base layers and Caddy checksum"
+fi
 [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]
 [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image") == linux/arm64 ]]
 run=(docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user "$(id -u):$(id -g)" --pull=never "$image" caddy)
@@ -276,29 +282,35 @@ echo "DOD_CADDY_IMAGE=$image"
 """
 
 
-def edge(cfg, binary):
+def edge(cfg, binary, image=None):
     expected = "aa44db79a9c59b99415ae01d9efb690a05d4ccb02f14ee1858ebef1f0e470bf3"
-    need(
-        binary.is_file()
-        and not binary.is_symlink()
-        and binary.stat().st_size < 80 * 2**20
-    )
-    body = binary.read_bytes()
-    need(hashlib.sha256(body).hexdigest() == expected)
+    if image is not None:
+        need(binary is None and re.fullmatch("sha256:[0-9a-f]{64}", image))
+        body = None
+    else:
+        need(
+            binary is not None
+            and binary.is_file()
+            and not binary.is_symlink()
+            and binary.stat().st_size < 80 * 2**20
+        )
+        body = binary.read_bytes()
+        need(hashlib.sha256(body).hexdigest() == expected)
     (base,) = [x for x in images() if x.startswith("caddy@")]
     ssh, host = workspace.local_operator(
         deployment.load(), cfg.controller
     ).controller_ssh()
     # Stage only the approved executable and test source. The build has no
     # network and the validator receives only a synthetic DNS token.
-    with tempfile.TemporaryFile(dir=binary.parent) as payload:
+    with tempfile.TemporaryFile(dir=binary.parent if binary else None) as payload:
         with tarfile.open(fileobj=payload, mode="w") as bundle:
             for name in EDGE_FILES:
                 bundle.add(ROOT / name, arcname=Path(name).name, recursive=False)
-            info = tarfile.TarInfo("build/caddy")
-            info.mode = 0o755
-            info.size = len(body)
-            bundle.addfile(info, io.BytesIO(body))
+            if body is not None:
+                info = tarfile.TarInfo("build/caddy")
+                info.mode = 0o755
+                info.size = len(body)
+                bundle.addfile(info, io.BytesIO(body))
             raw = json.dumps(cfg.settings()).encode()
             info = tarfile.TarInfo("deployment.json")
             info.mode = 0o600
@@ -309,7 +321,13 @@ def edge(cfg, binary):
         from netbird import proxy_check
 
         command = shlex.join(
-            [*args[args.index("--") + 1 :], expected, base, proxy_check.PYTHON]
+            [
+                *args[args.index("--") + 1 :],
+                expected,
+                base,
+                proxy_check.PYTHON,
+                image or "build",
+            ]
         )
         subprocess.run([*ssh, host, command], stdin=payload, timeout=180, check=True)
 
@@ -430,20 +448,22 @@ def main():
     parser.add_argument(
         "--disk-root", type=Path, help="existing private directory for a new VM"
     )
-    parser.add_argument("--binary", type=Path, help="Caddy output of build-mac-edge")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--binary", type=Path, help="Caddy output of build-mac-edge")
+    source.add_argument("--image", help="Full retained local edge image ID")
     args = parser.parse_args()
     os.umask(0o077)
     site = deployment.load()
     cfg = profile(site, args.machine)
     if (args.command == "create") != (args.disk_root is not None):
         parser.error("Supply --disk-root only with create, where it is required")
-    if (args.command == "edge") != (args.binary is not None):
-        parser.error("Supply --binary only with edge, where it is required")
-    if args.command == "edge":
-        return edge(cfg, args.binary)
+    if (args.command == "edge") != (args.binary is not None or args.image is not None):
+        parser.error("Supply --binary or --image only with edge, where one is required")
     if args.command == "create":
         return create(cfg.controller, args.disk_root)
     validate_vm(cfg.controller)
+    if args.command == "edge":
+        return edge(cfg, args.binary, args.image)
     if args.command == "pin":
         return pin_controller(args.machine, site.manager)
     if args.command == "supervise-check":
