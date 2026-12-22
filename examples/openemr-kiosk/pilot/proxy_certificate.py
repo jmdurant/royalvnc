@@ -16,7 +16,7 @@ from pilot import deployment, desktop_certificate, mac_roster, workspace
 from pilot.controller_move import require
 
 
-def inspect(app, after, approval=None):
+def inspect(app, after, approval=None, *, gateway=False):
     """Call after mac_roster.review has verified the local binding and browser names."""
     site = app.cfg
     require(app.local is not None and site.controller_transport == "tailscale")
@@ -38,6 +38,19 @@ def inspect(app, after, approval=None):
             for name in ("render-routes", "deployment.py", "clinic_routes.py")
         },
     }
+    if gateway:
+        require(approval is None and not site.additional_desktops)
+        request["gateway"] = {
+            "image": move.gateway_image(),
+            "probe": (move.ROOT / "tests/check_employee_edge.py").read_text(),
+            "mac_gateway": hashlib.sha256(
+                (move.ROOT / "netbird/mac_gateway.py").read_bytes()
+            ).hexdigest(),
+        }
+        for name in ("Caddyfile", "edge-compose.yaml"):
+            request["files"][name] = hashlib.sha256(
+                (directory / name).read_bytes()
+            ).hexdigest()
     # The renderer invokes OpenSSL. Reserve stdout for a small structured result.
     script = (
         src.decode()
@@ -52,9 +65,19 @@ controller(json.load(sys.stdin.buffer))
         app.controller_ssh(),
         "cd ~/dod-netbird-pilot && " + shlex.join(["python3", "-B", "-c", script]),
         data=json.dumps(request).encode(),
-        timeout=60,
+        timeout=190 if gateway else 60,
     )
     report = json.loads(result, object_pairs_hook=deployment.unique)
+    if gateway:
+        require(
+            report.pop("gateway", None)
+            == [
+                len(site.plan()["dns"]),
+                len(after.plan()["dns"]),
+                len(site.plan()["dns"]),
+            ]
+            and report["ready"] is True
+        )
     require(
         set(report) == {"review", "ready"}
         and type(report["ready"]) is bool
@@ -69,10 +92,14 @@ controller(json.load(sys.stdin.buffer))
     return report
 
 
-def run(app, after, approval):
+def run(app, after, approval, *, gateway=False):
     desktop_certificate.next_name(app.cfg, after)
     require(after.profiles()[-1].application and not mac_roster.review(app, after))
-    report = inspect(app, after, approval)
+    report = inspect(app, after, approval, gateway=gateway)
+    if gateway:
+        print(
+            "PASS isolated Caddy HTTPS and browser restrictions for original, candidate and original again."
+        )
     print(
         "Private proxy preview",
         "verified" if report["ready"] else "pending",
@@ -86,7 +113,13 @@ def run(app, after, approval):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument("--stage", metavar="REVIEW")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--stage", metavar="REVIEW")
+    choice.add_argument(
+        "--check-gateway",
+        action="store_true",
+        help="Check all browser certificates and routes in the pinned Caddy image without publishing a port",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     move.private(move.BASE)
@@ -96,6 +129,7 @@ def main():
             workspace.Workspace(deployment.load()),
             deployment.load(args.candidate),
             args.stage,
+            gateway=args.check_gateway,
         )
 
 

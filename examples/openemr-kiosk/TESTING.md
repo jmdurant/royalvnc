@@ -1,10 +1,18 @@
 # OpenEMR workspace test record
 
+## December 22 reserved hostname and gateway check
+
+After the initial prompt timed out, the operator authenticated with macOS. All five browser names now resolve exclusively to Mac loopback. Verified the exact backup and proposed files and installed then reversed the three Mac file changes on a private copy. The manager rejected an incorrect review and accepted the original digest for the two-desktop plan. One desktop remains live.
+
+Ran the [gateway check](pilot/EMPLOYEES.md#check-the-application-gateway-with-the-installed-browser-certificates) twice, before and after reserving the new name. The installed Caddy image loaded the real chains and keys and served all four original, five proposed and four original names again on isolated loopback. Each HTTPS probe passed with the container's normal CA trust. Browser token and patient requests returned 403. The management API was unavailable on the login host. All expected employee handlers were selected with no upstream attached. The running gateway retained its container identity. No temporary validators or RAM directories remained.
+
+All 681 tests, 19 live health checks, five signed-out checks and signed-out Google discovery passed. The live proxy and assignment still require a coordinated change, followed by an employee login and withdrawal test.
+
 ## December 22 Mac application switch
 
 The first four browser names resolved to Mac loopback. The proposed application name resolved to a public IPv4 address. No browser request was sent to that address. The [Mac name reservation](pilot/EMPLOYEES.md#reserve-the-application-name-on-the-mac) matched five browser certificates, the active controller, the saved private preview, the two-desktop manager review and the original hostname block. It saved all three original profile files, the hostname block and the route review. The administrator prompt timed out. Verified the installed block remained unchanged and the preview still matched.
 
-The [Mac switch](pilot/EMPLOYEES.md#switch-the-mac-under-a-confirmed-manager-hold) read the original route report over pinned local SSH. The manager had no pending revision and refused a switch. Tests covered all eight combinations of old and new files in both directions, conflicting changes, stale previews, the approval digest and mixed public and loopback resolution. All 679 tests passed. The fifth live name, a real switch under a manager hold and employee sign-in to both desktops are pending.
+The [Mac switch](pilot/EMPLOYEES.md#switch-the-mac-under-a-confirmed-manager-hold) read the original route report over pinned local SSH. The manager had no pending revision and refused a switch. Tests covered all eight combinations of old and new files in both directions, conflicting changes, stale previews, the approval digest and mixed public and loopback resolution. All 679 tests passed at this stage.
 
 ## December 22 application grant and withdrawal
 

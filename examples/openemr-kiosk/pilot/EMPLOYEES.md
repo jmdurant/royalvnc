@@ -219,6 +219,16 @@ The digest binds the existing and proposed roster, service plan, peer addresses,
 
 Before publishing the group or service, [rehearse the grant and withdrawal](CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) on a fresh controller snapshot. This includes the [recovery checks](CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it). Keep the lab VM profile separate from the proposed deployment. Keep both employee guests stopped for the route review.
 
+#### Check the application gateway with the installed browser certificates
+
+Run after staging the private proxy certificate and the fifth browser certificate. This check works before or after the Mac name reservation. Keep the original deployment active and the additional application inactive.
+
+```sh
+python3 -B -m pilot.proxy_certificate --candidate "$CANDIDATE" --check-gateway
+```
+
+The [gateway check](proxy_preview.py) verifies the running Caddy image, private controller trust, current route files and deployed hostname order. It starts separate Caddy processes for the original, proposed and original configurations in sequence. It uses the real browser certificate chains and keys from the controller in private RAM on a VM with swap disabled. No keys travel back to the Mac. Only the selected files are mounted read-only. No ports are published. The temporary container uses its own loopback addresses and normal CA trust store. TLS must succeed for every name. Checks cover browser restrictions on clinic token and patient API paths, the login service and the private desktop listeners. No live upstream is attached, so a selected backend can only return a gateway error. Employee authentication and proxy forwarding need separate checks.
+
 #### Reserve the application name on the Mac
 
 Before pausing sign-ins, use the candidate, revision and route review above. This applies to one new application joining one clinical desktop on the transferred Mac. Keep the original assignment active for this step. Run from the kiosk checkout with the clinic dependencies on PATH.

@@ -43,7 +43,7 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true' EXIT
 request() {
     curl -q --noproxy '*' --max-time 2 -sS -o /dev/null -w '%{http_code}' \
-        --cacert "/run/site/$1.crt" --resolve "$2:$PORT:$3" \
+        --cacert "${SYSTEM_CA:-/run/site/$1.crt}" --resolve "$2:$PORT:$3" \
         -H 'X-DOD-Clinic: api' -H 'X-NetBird-User: invalid@example.invalid' \
         -X "$4" "https://$2:$PORT$5"
 }
@@ -75,7 +75,7 @@ for host in $BROWSER_NAMES; do
     esac
     i=$((i+1))
 done
-[ "$i" = 5 ]
+[ "$i" = "$EXPECTED_HOSTS" ]
 """
 
 
@@ -302,37 +302,7 @@ def check(image=None):
     clinical.mkdir(mode=0o700)
     (clinical / "clinic.caddy").write_text(clinical_routes(pair))
     root = Path.cwd()
-    args = [
-        "--rm",
-        "--pull=never",
-        "--network=none",
-        "--read-only",
-        "--user",
-        f"{os.getuid()}:{os.getgid()}",
-        "--cap-drop=ALL",
-        "--cap-add=NET_BIND_SERVICE",
-        "--security-opt=no-new-privileges",
-        "--memory=128m",
-        "--pids-limit=64",
-        "--tmpfs",
-        "/tmp:mode=1777,nosuid,nodev,noexec",
-        "-v",
-        str(folder) + ":/run/routes:ro",
-        "-v",
-        str(clinical) + ":/run/clinical:ro",
-        "-v",
-        str(cert) + ":/run/controller.crt:ro",
-        "-e",
-        "XDG_CONFIG_HOME=/tmp/config",
-        "-e",
-        "XDG_DATA_HOME=/tmp/data",
-        "-e",
-        "DOD_CONTROLLER_NET=172.20.0.0/24",
-        *(arg for key, value in sites.items() for arg in ("-e", key + "=" + value)),
-        "--entrypoint",
-        "/usr/bin/timeout",
-        image,
-    ]
+    args = arguments(image, folder, clinical, cert, sites, "172.20.0.0/24")
     validate(
         [
             "-v",
@@ -417,6 +387,45 @@ def check(image=None):
     (folder / "verify-local").write_text(PROBE)
     local = root / "Caddyfile.local"
     local.write_text(mac_gateway.caddy((root / "Caddyfile").read_text(), pair))
+    verify_local(root, pair, args)
+
+
+def arguments(image, folder, clinical, cert, sites, network):
+    return [
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--cap-drop=ALL",
+        "--cap-add=NET_BIND_SERVICE",
+        "--security-opt=no-new-privileges",
+        "--memory=128m",
+        "--pids-limit=64",
+        "--tmpfs",
+        "/tmp:mode=1777,nosuid,nodev,noexec",
+        "-v",
+        str(folder) + ":/run/routes:ro",
+        "-v",
+        str(clinical) + ":/run/clinical:ro",
+        "-v",
+        str(cert) + ":/run/controller.crt:ro",
+        "-e",
+        "XDG_CONFIG_HOME=/tmp/config",
+        "-e",
+        "XDG_DATA_HOME=/tmp/data",
+        "-e",
+        "DOD_CONTROLLER_NET=" + network,
+        *(arg for key, value in sites.items() for arg in ("-e", key + "=" + value)),
+        "--entrypoint",
+        "/usr/bin/timeout",
+        image,
+    ]
+
+
+def verify_local(root, site, args):
+    local = root / "Caddyfile.local"
     validate(
         [
             "-v",
@@ -428,9 +437,11 @@ def check(image=None):
             "-e",
             "DOD_PRIVATE_IP=127.0.0.3",
             "-e",
-            "BROWSER_NAMES=" + " ".join(pair.plan()["dns"]),
+            "BROWSER_NAMES=" + " ".join(site.plan()["dns"]),
             "-e",
-            f"PORT={pair.https_port}",
+            f"PORT={site.https_port}",
+            "-e",
+            f"EXPECTED_HOSTS={len(site.plan()['dns'])}",
             "--tmpfs",
             "/run/ingress:mode=1777,nosuid,nodev,noexec",
             "--log-driver=none",

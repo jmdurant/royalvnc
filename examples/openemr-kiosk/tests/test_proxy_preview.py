@@ -65,6 +65,58 @@ class PreviewTests(unittest.TestCase):
             pin,
         )
 
+    def test_browser_inputs_follow_profile_order_and_reject_key_aliases(self):
+        expected = {}
+        for index, name in enumerate(self.after.plan()["dns"]):
+            folder = self.root / "data/caddy/certificates/example" / name
+            folder.mkdir(mode=0o700, parents=True)
+            for ext in ("crt", "key"):
+                path = folder / (name + "." + ext)
+                raw = (name + ext).encode()
+                path.write_bytes(raw)
+                path.chmod(0o600)
+                expected[f"{index}.{ext}"] = raw
+        self.assertEqual(preview.browser_inputs(self.root, self.after), expected)
+        self.assertEqual(len(preview.browser_inputs(self.root, self.site)), 8)
+        os.link(path, self.root / "alias")
+        with self.assertRaises(ValueError):
+            preview.browser_inputs(self.root, self.after)
+
+    def test_gateway_requires_the_complete_sequence_and_no_issuer_request(self):
+        import json
+
+        app = Mock(cfg=self.site)
+        with (
+            patch.object(
+                proxy_certificate.move,
+                "gateway_image",
+                return_value="sha256:" + "c" * 64,
+            ),
+            patch.object(proxy_certificate.move, "remote") as remote,
+            patch.object(deployment, "load", return_value=self.site),
+            patch.object(
+                proxy_certificate.workspace, "local_binding", return_value=app.local
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                proxy_certificate.inspect(app, self.after, "a" * 64, gateway=True)
+            remote.assert_not_called()
+            result = {"ready": True, "review": "a" * 64}
+            for partial in ([4, 5], [5, 4, 5], [], None):
+                remote.return_value = json.dumps(
+                    {**result, "gateway": partial}
+                ).encode()
+                with self.assertRaises(ValueError):
+                    proxy_certificate.inspect(app, self.after, gateway=True)
+            remote.return_value = json.dumps({**result, "gateway": [4, 5, 4]}).encode()
+            self.assertEqual(
+                proxy_certificate.inspect(app, self.after, gateway=True), result
+            )
+            request = json.loads(remote.call_args.kwargs["data"])
+            self.assertIsNone(request["approval"])
+            self.assertIn("Caddyfile", request["files"])
+            self.assertNotIn(self.site.host("workspace"), remote.call_args.args[1])
+
     def test_idempotent_review_and_explicit_stage(self):
         initial = self.prepare()
         self.assertFalse(initial["ready"])

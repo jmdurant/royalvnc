@@ -228,6 +228,142 @@ def prepare(parent, before, after, render, port, current, approval):
     return {"review": pin, "ready": True}
 
 
+def browser_inputs(private, site):
+    """Collect only the browser certificate pairs in the deployment's host order."""
+    pairs = {}
+    for i, host in enumerate(site.plan()["dns"]):
+        (folder,) = (private / "data/caddy/certificates").glob("*/" + host)
+        directory(folder)
+        for ext in ("crt", "key"):
+            pairs[f"{i}.{ext}"] = private_file(folder / (host + "." + ext))
+    return pairs
+
+
+def check_gateway(edge, before, after, settings):
+    import re
+
+    import mac_gateway
+
+    import pilot
+
+    image = settings["image"]
+    private = edge / "private"
+    require(
+        os.getuid() == 1000
+        and re.fullmatch("sha256:[0-9a-f]{64}", image)
+        and not before.additional_desktops
+        and after.profiles()[:-1] == before.profiles()
+        and after.profiles()[-1].application
+        and after.clinicians() == before.clinicians()
+        and digest(private_file(pilot.ROOT / "mac_gateway.py"))
+        == settings["mac_gateway"]
+        and len(Path("/proc/swaps").read_text().splitlines()) == 1
+        and subprocess.check_output(
+            ["findmnt", "-n", "-o", "FSTYPE", "-T", "/dev/shm"], timeout=5
+        ).strip()
+        == b"tmpfs"
+    )
+    for path in (edge, private, private / "site", private / "clinical"):
+        directory(path)
+    source = private_file(edge / "Caddyfile").decode()
+    controller = private_file(private / "controller.crt")
+    require(
+        controller == private_file(pilot.PRIVATE / "tls.crt")
+        and private_file(edge / "local.yaml").decode()
+        == mac_gateway.edge_compose(private_file(edge / "edge-compose.yaml").decode())
+        and private_file(edge / "Caddyfile.local").decode()
+        == mac_gateway.caddy(source, before)
+        and not any((private / "clinical").iterdir())
+    )
+    with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="dod-edge-") as tmp:
+        script = Path(tmp) / "check_employee_edge.py"
+        script.write_text(settings["probe"])
+        runtime = runpy.run_path(str(script))
+    output = runtime["output"]
+
+    def running():
+        (cid,) = output(
+            "docker",
+            "ps",
+            "--no-trunc",
+            "-q",
+            "--filter",
+            "label=com.docker.compose.project=dod-private-edge",
+            "--filter",
+            "label=com.docker.compose.service=tls",
+        ).split()
+        (item,) = json.loads(output("docker", "inspect", cid))
+        require(
+            item["Id"] == cid
+            and item["Image"] == image
+            and item["State"]["Running"]
+            and item["HostConfig"]["ReadonlyRootfs"]
+            and item["Config"]["User"] == "1000:1000"
+        )
+        return cid
+
+    active = running()
+    network = output(
+        "docker",
+        "network",
+        "inspect",
+        "dod-netbird-pilot_default",
+        "--format",
+        "{{(index .IPAM.Config 0).Subnet}}",
+    )
+    original = browser_inputs(private, before)
+    require({p.name: private_file(p) for p in (private / "site").iterdir()} == original)
+    planned = browser_inputs(private, after)
+    require(all(planned[name] == raw for name, raw in original.items()))
+    proposal = Path.home() / ".dod-workspace-rosters" / after.fingerprint()
+    counts = []
+    for site, pairs, routes in (
+        (before, original, private / "routes"),
+        (after, planned, proposal),
+        (before, original, private / "routes"),
+    ):
+        with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="dod-edge-") as tmp:
+            root = Path(tmp)
+            site_dir = root / "site"
+            site_dir.mkdir(mode=0o700)
+            for name, raw in pairs.items():
+                (site_dir / name).write_bytes(raw)
+            (root / "controller.crt").write_bytes(controller)
+            (root / "Caddyfile.local").write_text(mac_gateway.caddy(source, site))
+            folder = root / "pair"
+            folder.mkdir(mode=0o700)
+            clinical = folder / "clinical"
+            clinical.mkdir(mode=0o700)
+            for name in ("employees.caddy", "proxy.crt"):
+                (folder / name).write_bytes(private_file(routes / name))
+            (folder / "verify-local").write_text(runtime["PROBE"])
+            file = root / "deployment.json"
+            file.write_text(json.dumps(site.settings()))
+            sites = dict(
+                line.split("=", 1)
+                for line in output(
+                    sys.executable, "-B", str(edge / "deployment.py"), "edge", str(file)
+                ).splitlines()
+            )
+            require(
+                sites["DOD_SITES"].split(", ")
+                == [
+                    site.origin(role)
+                    for role in ("workspace", "desktop", "clinic", "login")
+                ]
+                + [m.origin("desktop") for m in site.profiles()[1:]]
+            )
+            sites["SYSTEM_CA"] = "/etc/ssl/certs/ca-certificates.crt"
+            print("step=local-" + str(len(site.plan()["dns"])), file=sys.stderr)
+            args = runtime["arguments"](
+                image, folder, clinical, root / "controller.crt", sites, network
+            )
+            runtime["verify_local"](root, site, args)
+            counts.append(len(site.plan()["dns"]))
+    require(running() == active and browser_inputs(private, after) == planned)
+    return counts
+
+
 def controller(request):
     import deployment
     import retained_proxy
@@ -269,4 +405,8 @@ def controller(request):
         current,
         request["approval"],
     )
+    if request.get("gateway"):
+        require(result["ready"] and request["approval"] is None)
+        result["gateway"] = check_gateway(edge, before, after, request["gateway"])
+        require(current() == result["review"])
     print(json.dumps(result))
