@@ -10,7 +10,12 @@ from pathlib import Path
 
 from pilot import deployment, workspace
 
-MANAGER = (Path(__file__).resolve().parents[2] / "tests/clinic_guests.py").read_text()
+KIOSK = Path(__file__).resolve().parents[2]
+MANAGER = (
+    (KIOSK / "pilot/guest_network.py").read_text()
+    + "\n"
+    + (KIOSK / "tests/clinic_guests.py").read_text()
+)
 PREFIX = os.environ.get("DOD_PAIR_PREFIX", "192.0.2.0/30")
 
 # Only the empty clinic's transient test bearers travel on guest-agent stdin.

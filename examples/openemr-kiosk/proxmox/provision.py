@@ -130,6 +130,24 @@ def guest_ip(api, vm, mac):
     raise TimeoutError("No guest IPv4 address reported. Inspect the existing VM.")
 
 
+def secondary_profile(args):
+    path = getattr(args, "site", None)
+    label = getattr(args, "desktop", None)
+    if path is None and label is None:
+        return None
+    if not path or not label:
+        raise ValueError("Specify --site and --desktop together")
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from pilot import deployment, guest_network
+
+    site = deployment.load(path)
+    member = guest_network.secondary(site, label)
+    if (member.node, member.template, member.vmid) != (args.node, args.template, args.vmid):
+        raise ValueError("Unexpected site, template or secondary VM")
+    return member
+
+
 def provision(api, args):
     node, source, new = args.node, args.template, args.vmid
     if not all(100 <= n <= 999999999 for n in (source, new)) or source == new:
@@ -137,9 +155,15 @@ def provision(api, args):
     if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", s) for s in (node, args.pool)):
         raise ValueError("Invalid node or pool")
     key = admin_key(args.ssh_public_key)
+    member = secondary_profile(args)
     base = f"/nodes/{node}/qemu"
     config = api.request("GET", f"{base}/{source}/config")
     validate_template(config)
+    if member:
+        from pilot import guest_network
+
+        guest_network.verify_devices(config)
+        print(f"Private bridge {member.bridge}, guest {member.guest_ip}. The clone will remain stopped.")
     try:
         available = api.request("GET", f"/cluster/nextid?vmid={new}")
     except APIError as error:
@@ -152,7 +176,7 @@ def provision(api, args):
     print(f"{node} / {args.pool}: full clone {source} → {new} ({name}), "
           f"{config.get('arch', 'host')}, {config.get('memory')} MiB", flush=True)
     if not args.apply:
-        print("Read-only check complete. Use --apply to clone and start.")
+        print("Read-only check complete. Use --apply to provision the guest.")
         return
 
     api.task(node, f"{base}/{source}/clone", newid=new, name=name, pool=args.pool, full=1)
@@ -163,7 +187,23 @@ def provision(api, args):
     mac = clone["net0"].split(",")[0].split("=")[1]
     if mac.lower() in config["net0"].lower():
         raise RuntimeError("The clone inherited the template MAC address")
-    api.request("PUT", vm + "/config", digest=clone["digest"], sshkeys=quote(key, safe=""))
+    values = {}
+    if member:
+        values = guest_network.clone_network(member)
+        if not re.fullmatch(r"(?:[0-9A-F]{2}:){5}[0-9A-F]{2}", mac):
+            raise ValueError("Unexpected clone MAC")
+        values["net0"] = f"virtio={mac},bridge={member.bridge}"
+    api.request("PUT", vm + "/config", digest=clone["digest"], sshkeys=quote(key, safe=""), **values)
+    if member:
+        # Never boot on the template's network. The manager must independently
+        # verify bridge isolation and install its private relay before first boot.
+        saved = api.request("GET", vm + "/config")
+        guest_network.verify_network(member, saved)
+        if (saved.get("name") != name or saved.get("net0") != values["net0"]
+                or api.request("GET", vm + "/status/current")["status"] != "stopped"):
+            raise RuntimeError("Check secondary VM identity, MAC and power state")
+        print(f"VM {new} staged and stopped. Verify the private bridge before starting.")
+        return
     api.task(node, vm + "/status/start")
     print(f"VM {new} running. Waiting for the guest agent.", flush=True)
     address = guest_ip(api, vm, mac)
@@ -180,7 +220,9 @@ def main():
     parser.add_argument("--template", type=int, required=True)
     parser.add_argument("--vmid", type=int, required=True)
     parser.add_argument("--ssh-public-key", type=Path, required=True)
-    parser.add_argument("--apply", action="store_true", help="Create and boot the new guest")
+    parser.add_argument("--site", type=Path, help="Reviewed site profile for a secondary VM")
+    parser.add_argument("--desktop", help="Additional desktop label in --site")
+    parser.add_argument("--apply", action="store_true", help="Create the guest. Secondary VMs stay stopped.")
     args = parser.parse_args()
     try:
         provision(PVE.from_file(args.host, args.ca, args.token_file), args)

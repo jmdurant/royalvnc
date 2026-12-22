@@ -12,6 +12,7 @@ from unittest.mock import Mock, call, patch
 
 import clinic_guests as pair
 
+from pilot import guest_network
 from proxmox.desktop import ProxmoxDesktop
 
 
@@ -81,8 +82,8 @@ class ClinicGuestTests(unittest.TestCase):
             },
         ]
         with (
-            patch.object(pair, "devices", return_value=self.root),
-            patch.object(pair, "output") as run,
+            patch.object(guest_network, "devices", return_value=self.root),
+            patch.object(guest_network, "output") as run,
         ):
             good = ["", "", "", json.dumps(interfaces), "0"]
             run.side_effect = good

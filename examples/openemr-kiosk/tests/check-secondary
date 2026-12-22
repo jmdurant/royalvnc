@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Exercise one retained, unassigned secondary VM over the pinned manager link."""
+
+import argparse
+import hashlib
+import io
+import json
+import shlex
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+KIOSK = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(KIOSK))
+from secondary_session import GUEST_FILES
+
+from pilot import deployment, status_view, workspace
+
+
+def payload(release=None):
+    report = json.loads((deployment.BASE / "health.json").read_bytes())
+    snap = json.dumps(status_view.payload(report), ensure_ascii=True).replace(
+        "<", r"\u003c"
+    )
+    page = (
+        (KIOSK / "pilot/status.html")
+        .read_text()
+        .replace("/* STATUS */null", snap)
+        # Only the in-memory test copy announces a successful dashboard render.
+        .replace(
+            "    render();",
+            """    render();
+    if (document.querySelectorAll('#checks .row').length === Object.values(data.groups).flatMap(Object.keys).length &&
+        document.querySelector('#employees .row, #employees .note') &&
+        document.querySelector('#warm .row, #warm .note'))
+        document.title = 'Verified workspace dashboard';""",
+            1,
+        )
+        .encode()
+    )
+    data = io.BytesIO()
+    files = set(GUEST_FILES) | {
+        "pilot/guest_network.py",
+        "tests/clinic_guests.py",
+        "tests/secondary_vm.py",
+        "tests/secondary_session.py",
+        "broker/catalog.py",
+        "broker/workspace.py",
+        "broker/handoff.py",
+        "access/policy.py",
+        "access/refresh.py",
+    }
+    with tarfile.open(fileobj=data, mode="w:gz") as arc:
+        for name in sorted(files):
+            path = KIOSK / name
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Expected a regular source file")
+            arc.add(path, arcname=name, recursive=False)
+        meta = tarfile.TarInfo("status.html")
+        meta.size = len(page)
+        arc.addfile(meta, io.BytesIO(page))
+        if release is not None:
+            # Reuse only the already verified web archive on the manager.
+            package = subprocess.check_output(
+                [sys.executable, "-B", KIOSK / "tests/package_pair.py", release],
+                timeout=80,
+            )
+            with tarfile.open(fileobj=io.BytesIO(package)) as source:
+                for item in source:
+                    body = source.extractfile(item)
+                    if item.name == "web.tgz":
+                        receipt = hashlib.sha256(body.read()).hexdigest().encode()
+                        item = tarfile.TarInfo("web.sha256")
+                        item.size = len(receipt)
+                        body = io.BytesIO(receipt)
+                    item.name = "tests/" + item.name
+                    arc.addfile(item, body)
+    return data.getvalue()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("create", "check", "session"))
+    parser.add_argument("desktop")
+    parser.add_argument("--guest-ip")
+    parser.add_argument("--title")
+    parser.add_argument("--group")
+    parser.add_argument("--provider", metavar="OFFLINE_VM")
+    parser.add_argument("--release", type=Path)
+    args = parser.parse_args()
+    if bool(args.release) != bool(args.provider) or (
+        args.provider and args.action != "session"
+    ):
+        parser.error("Use --provider and --release together for a session")
+    params = [args.action, args.desktop]
+    for field in ("guest_ip", "title", "group", "provider"):
+        value = getattr(args, field)
+        if value is not None:
+            params.extend(["--" + field.replace("_", "-"), value])
+    cfg = deployment.load()
+    app = workspace.Workspace(cfg)
+    space = app.storage()
+    if min(space["mac_mib"], space["manager_mib"]) <= space["reserve_mib"]:
+        raise RuntimeError("Insufficient free storage to start the test")
+    script = """set -euo pipefail
+umask 077
+stage=$(mktemp -d /run/dod-secondary.XXXXXXXX)
+trap 'rm -rf -- "$stage"' EXIT
+cd "$stage"
+tar xzf - --no-same-owner
+export PYTHONPATH="$stage:$stage/tests"
+python3 -Bu tests/secondary_vm.py """ + shlex.join(params)
+    cmd = [*app.manager_ssh(), cfg.node, "sudo -n bash -ec " + shlex.quote(script)]
+    sys.exit(subprocess.run(cmd, input=payload(args.release), check=False).returncode)
+
+
+if __name__ == "__main__":
+    main()

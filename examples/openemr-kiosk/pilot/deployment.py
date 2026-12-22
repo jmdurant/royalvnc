@@ -202,6 +202,8 @@ class Deployment:
                     values = [v.casefold() for v in values]
                 if len(set(values)) != len(values):
                     raise ValueError("Duplicate desktop setting: " + field)
+            if len({m.bridge for m in members}) != len(members):
+                raise ValueError("Each secondary VM needs its own bridge")
 
     def profiles(self):
         """One narrow guest profile per pinned desktop, sharing the site settings."""
@@ -213,6 +215,7 @@ class Deployment:
             *(
                 replace(
                     base,
+                    bridge=f"vmbr{d.vmid}",
                     peer_prefix=f"{self.peer_prefix}-{d.vmid}",
                     **{"provider_client": "", **asdict(d)},
                 )
@@ -378,6 +381,7 @@ class Deployment:
                     "callback": None if m.application else m.callback(),
                     "provider_client": m.provider_client or None,
                     "vmid": m.vmid,
+                    "bridge": m.bridge,
                     "guest_ip": m.guest_ip,
                     "ssh_alias": m.desktop,
                     "wake_acl": f"/vms/{m.vmid}",

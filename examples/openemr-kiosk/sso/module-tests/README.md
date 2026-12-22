@@ -69,8 +69,9 @@ Set up the shell function below. It runs the [management helper](../../tests/cli
 MANAGER=$(python3 -B -c 'from pilot.deployment import load; print(load().manager)')
 TEMPLATE=$(python3 -B -c 'from pilot.deployment import load; print(load().template)')
 clinic_guests() {
-    limactl shell --workdir=/tmp "$MANAGER" -- sudo -n python3 -IBu - \
-        --prefix "${DOD_PAIR_PREFIX:-192.0.2.0/30}" "$@" < tests/clinic_guests.py
+    cat pilot/guest_network.py tests/clinic_guests.py | \
+        limactl shell --workdir=/tmp "$MANAGER" -- sudo -n python3 -IBu - \
+        --prefix "${DOD_PAIR_PREFIX:-192.0.2.0/30}" "$@"
 }
 ```
 

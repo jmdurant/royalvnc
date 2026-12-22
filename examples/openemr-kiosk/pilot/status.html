@@ -110,7 +110,7 @@ function render() {
         }
     }
     if (current && roster && fresh(roster.checked,180)) {
-        row(users,'Assigned employees',roster.assigned);
+        row(users,'Desktop assignments',roster.assigned);
         row(users,'Directory approved',roster.approved);
         row(users,'Locally suspended',roster.suspended,roster.suspended ? 'warn' : '');
         row(users,'Approval unavailable',roster.unavailable,roster.unavailable ? 'bad' : '');

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Dedicated clone only. All temporary settings, certificates and content live on tmpfs.
+set -euo pipefail
+umask 077
+trap 'echo "guest step $LINENO failed" >&2' ERR
+work=/run/dod-secondary
+stage=$PWD
+[[ $stage == "$work/tools" && $(findmnt -no FSTYPE "$stage") == tmpfs ]]
+[[ $(findmnt -no FSTYPE /run) == tmpfs && $(stat -c %u:%a "$work") == 0:700 ]]
+[[ $(hostname) == "$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
+[[ $(systemctl is-enabled dod-kiosk || :) == disabled && ! -e /etc/dod-kiosk/asset ]]
+[[ ! -e /root/nb/guests.json && ! -e /etc/netbird/config.json && ! -e /usr/local/lib/dod-kiosk/deployment.json ]]
+[[ ! -e /etc/systemd/system/dod-guest-clinic.service && ! -e /etc/systemd/system/dod-launch.service ]]
+[[ -z $(find /srv/dod-web -name .dod-handoff -print -quit) ]]
+! systemctl is-active --quiet dod-kiosk || exit 1
+# Preserve the clone's original config, TLS identity, launcher and web tree.
+for dir in /etc/dod-kiosk /usr/local/lib/dod-kiosk /srv/dod-web /etc/systemd/system /etc/polkit-1/rules.d; do
+    [[ -d $dir && ! -L $dir ]]
+    overlay=$work/overlay
+    if [[ $dir == /usr/local/lib/dod-kiosk ]]; then overlay=$stage/overlay; fi
+    mkdir -p "$overlay$dir"
+    if [[ $dir != /srv/dod-web ]]; then cp -a "$dir/." "$overlay$dir/"; fi
+    mount --bind "$overlay$dir" "$dir"
+done
+chmod 755 /srv/dod-web /usr/local/lib/dod-kiosk /etc/systemd/system
+install -m644 status.html /srv/dod-web/index.html
+# Only the freshly generated public peer key crosses this guest boundary.
+ip link add wt0 type wireguard
+./wg genkey >"$work/peer.key"
+./wg set wt0 private-key "$work/peer.key" peer "$3" allowed-ips "$4/32,$5/32" endpoint "$6:$7"
+ip addr add "$8/32" dev wt0
+ip link set wt0 up
+ip route add "$4/32" dev wt0
+ip route add "$5/32" dev wt0
+printf '%s\n' "$4" > /etc/dod-kiosk/manager
+install -m600 manager.crt /etc/dod-kiosk/manager-ca.pem
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -keyout /etc/dod-kiosk/server.key -out /etc/dod-kiosk/server.crt \
+    -subj /CN=secondary.invalid -addext "subjectAltName=IP:$8" 2>/dev/null
+install -m600 app.env /etc/dod-kiosk/config
+./pilot/install-profile
+python3 -B -m broker.assign install-guest assignment.json >/dev/null
+systemctl is-active --quiet dod-launch
+[[ ! -e /etc/systemd/system/dod-guest-clinic.service ]]
+./wg pubkey <"$work/peer.key"
+cat /etc/dod-kiosk/server.crt

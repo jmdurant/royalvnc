@@ -67,6 +67,12 @@ The default is a read-only template and VMID check. It cannot verify every write
 
 Use your trusted guest administration channel to verify `cloud-init status --wait`, `sudo test -f /etc/dod-kiosk-ready` and `hostname` inside the clone. Check that `dod-kiosk` is inactive. The marker means the local installer finished. For a browser session, enroll **each clone separately** with a [one-off NetBird setup key](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys), issue its VPN certificate and configure [its proxy, launcher and assignment](../launcher/README.md#configure-the-guest-and-proxy). Keep the Proxmox token and NetBird administrator credentials off the guest.
 
+### Stage an additional desktop
+
+For an extra desktop, append `--site "$CANDIDATE" --desktop "$LABEL"` to the full command above, using the **manager** [candidate profile](../pilot/EMPLOYEES.md#plan-additional-desktops). Supply the matching node, template and destination VM number. Review the proposed private bridge and IP before adding `--apply`. Check `VM.Config.Network` on the destination and `SDN.Use` for the new bridge in addition to the permissions above. The secondary API path has been tested with recorded input shapes and a mock API. Verify permissions on the target node.
+
+In this mode the clone keeps its newly allocated MAC address and receives a static IP on its own bridge with autostart disabled. The script verifies the saved settings and leaves the guest **stopped**. Commission its isolated bridge, relay and policy before boot. Do not boot it on the template network if any step fails. The [retained lab exercise](../pilot/EMPLOYEES.md#test-the-secondary-vm) uses a separate linked clone and a temporary bridge.
+
 ## Rebuild the template from scratch
 
 Start from a fresh Debian 13 genericcloud Arm64 disk. Verify its distribution checksum. The test used the 20261001-2618 release. Create a VM with `arch=aarch64`, `machine=virt`, `cpu=host`, UEFI (OVMF), an EFI variables disk, a VirtIO NIC, 2 cores and 2048 MiB RAM. Use `virtio-scsi-pci`, a boot disk on `scsi0` (9 GiB in the lab) and the cloud-init drive on `scsi2`. The usual `ide2` cloud-init example failed with `Bus 'ide.1' not found` on this ARM machine. Use an isolated bridge, DHCP, a serial console, `onboot=0` and the guest agent. Leave `ciuser` unset to use Debian's default account. Setting it explicitly generated a deprecated cloud-init field. See [Proxmox cloud-init support](https://github.com/proxmox/pve-docs/blob/master/qm-cloud-init.adoc).

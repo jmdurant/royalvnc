@@ -11,14 +11,16 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-
-def check(value, reason):
-    if not value:
-        raise ValueError(reason)
-
-
-def output(*cmd, data=None, timeout=30):
-    return subprocess.check_output(cmd, text=True, input=data, timeout=timeout).strip()
+# The remote runner sends the shared network code first. Local tests import it.
+if "check_bridge" not in globals():
+    from pilot.guest_network import (
+        check,
+        check_bridge,
+        create_bridge,
+        devices,
+        output,
+        release_bridge,
+    )
 
 
 def names(vm):
@@ -158,108 +160,21 @@ def provision(template, prefix):
         verify(vm, prefix)
 
 
-def devices():
-    return Path("/sys/class/net")
-
-
 def network(vm, prefix):
     bridge, ns, link = names(vm)
     gateway, _ = subnet(prefix)
-    check(
-        not (devices() / bridge).exists()
-        and not (devices() / link).exists()
-        and not Path("/run/netns", ns).exists(),
-        "Network name in use",
-    )
-    created = []
-    output("ip", "netns", "add", ns)
-    try:
-        output("ip", "link", "add", bridge, "type", "bridge")
-        created.append(bridge)
-        output(
-            "ip",
-            "link",
-            "add",
-            link,
-            "type",
-            "veth",
-            "peer",
-            "name",
-            "uplink",
-            "netns",
-            ns,
-        )
-        created.append(link)
-        for device in (bridge, link):
-            Path("/proc/sys/net/ipv6/conf", device, "disable_ipv6").write_text("1")
-        output("ip", "link", "set", link, "master", bridge)
-        for device in (bridge, link):
-            output("ip", "link", "set", device, "up")
-        output(
-            "ip",
-            "netns",
-            "exec",
-            ns,
-            "sysctl",
-            "-qw",
-            "net.ipv4.ip_forward=0",
-            "net.ipv6.conf.all.disable_ipv6=1",
-        )
-        output("ip", "-n", ns, "link", "set", "lo", "up")
-        output("ip", "-n", ns, "addr", "add", gateway + "/30", "dev", "uplink")
-        output("ip", "-n", ns, "link", "set", "uplink", "up")
-        isolated(vm, prefix, running=False)
-    except BaseException:
-        for device in reversed(created):
-            if (devices() / device).exists():
-                output("ip", "link", "del", device)
-        output("ip", "netns", "del", ns)
-        raise
+    create_bridge(bridge, ns, link, gateway, 30)
 
 
 def isolated(vm, prefix, running=True):
     bridge, ns, link = names(vm)
     gateway, _ = subnet(prefix)
-    ports = {link}
-    if running:
-        ports.add("tap" + vm + "i0")
-    check(
-        {p.name for p in (devices() / bridge / "brif").iterdir()} == ports,
-        "Unexpected bridge peer",
-    )
-    for dev in (bridge, link):
-        check(
-            not output("ip", "-o", "addr", "show", "dev", dev),
-            "Manager has an address on the isolated bridge",
-        )
-    check(not output("ip", "-n", ns, "route", "show", "default"), "Unexpected route")
-    interfaces = json.loads(output("ip", "-n", ns, "-j", "addr", "show"))
-    check(
-        {i["ifname"] for i in interfaces} == {"lo", "uplink"}
-        and [
-            (i["local"], i["prefixlen"])
-            for iface in interfaces
-            if iface["ifname"] == "uplink"
-            for i in iface["addr_info"]
-        ]
-        == [(gateway, 30)],
-        "Unexpected namespace interface",
-    )
-    check(
-        output("ip", "netns", "exec", ns, "cat", "/proc/sys/net/ipv4/ip_forward")
-        == "0",
-        "Forwarding enabled",
-    )
+    check_bridge(bridge, ns, link, gateway, 30, vm if running else None)
 
 
 def remove(vm, prefix):
     stopped(vm)
-    isolated(vm, prefix, running=False)
-    bridge, ns, link = names(vm)
-    check(not output("ip", "netns", "pids", ns), "Private relay still active")
-    output("ip", "link", "del", link)
-    output("ip", "link", "del", bridge)
-    output("ip", "netns", "del", ns)
+    release_bridge(*names(vm), subnet(prefix)[0], 30)
 
 
 def shutdown(vm, prefix):

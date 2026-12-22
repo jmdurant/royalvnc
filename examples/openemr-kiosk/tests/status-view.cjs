@@ -35,7 +35,7 @@ async function check() {
         assert.match(await text('#storage'), /Mac volume hosting the VM/);
         assert.match(await text('#storage'), /Proxmox image storage/);
         assert.match(await text('#storage'), /GiB/);
-        assert.match(await text('#employees'), /Assigned employees\d+/);
+        assert.match(await text('#employees'), /Desktop assignments\d+/);
         assert.match(await text('#warm'), /Tunnel connected\d+/);
         assert.match(await text('#warm'), /Can start now\d+/);
         assert.match(await text('#warm'), /Manager RAM available\d+ MiB/);

@@ -29,7 +29,7 @@ The optional second command uses the existing read-only Directory credential on 
 
 An employee uses the same bookmark and Google account for all assigned VMs. With one eligible grant, the broker forwards straight to that desktop. With several, it shows **My applications**. Loading the list starts no VMs. Selecting a tile goes to a configured host where the broker checks the employee, group, current assignment and availability again. With no eligible grant the broker denies access. A warm-up job may separately start a selected VM.
 
-The broker and reader support several grants. The live deployment still serves one OpenEMR VM. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. Commission another application on a separate network before offering it to employees.
+The broker and reader support several grants. The live deployment still serves one OpenEMR VM. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. The [concurrent session exercise](../TESTING.md#december-22-secondary-application-vm) keeps Flutter open while testing a separate read-only application. Commission another application on a separate network before offering it to employees.
 
 ### Configure a second application
 
@@ -101,7 +101,36 @@ python3 -B pilot/deployment.py plan "$GUEST_PROFILE"
 
 Review the `desktops` list, including every callback, peer name, VM permission path and SSH alias. A guest profile contains only its own desktop. Additional peer prefixes incorporate the VM number. The manager profile covers the full list. Keep identities and client secrets in the private roster. The original single-desktop profile keeps its previous fingerprint. Adding a row changes the manager and controller fingerprint and requires coordinated commissioning.
 
-The limit is eight profiles including the primary, matching the scheduled start list. It does not represent measured capacity. **Keep the live pilot on its current profile.** The [two-profile drill](../TESTING.md#december-21-commissioned-profile-checks) uses isolated VMs. The single-guest DHCP bridge and shared clinic relay cannot be used for this cutover. Separate guest networks, individual clinic sockets, controller policies and verified browser sessions are still required.
+The limit is eight profiles including the primary, matching the scheduled start list. It does not represent measured capacity. **Keep the live pilot on its current profile.** The [two-profile drill](../TESTING.md#december-21-commissioned-profile-checks) uses isolated VMs.
+
+Each additional VM uses a private bridge named `vmbr<vmid>`, a static address and its own isolated network namespace. There is no default route or external DNS resolver. The same site gateway address can appear in separate namespaces. Only the controller relay is available to an application. A clinical guest also requires an individual clinic socket. Never share the primary DHCP bridge or clinic relay. The [full clone option](../proxmox/README.md#stage-an-additional-desktop) stages a stopped VM. Persistent network startup, NetBird enrollment and verified browser sessions are still required for cutover.
+
+### Test the secondary VM
+
+Use the retained Arm64 lab with a single HTTPS assignment, idle manager, paused warm-up, current Mac health report, pinned manager SSH connection and unassigned template. Run from the kiosk checkout. Use the existing label if the clone already exists. For a **new** lab VM only, set `LABEL` to a unique desktop label, `GUEST_IP` to an unused site address, `TITLE` to a display name and `GROUP` to a distinct test group. These values describe a private fixture. The test does not create a Google account or a NetBird group.
+
+```sh
+python3 -B tests/check-secondary create "$LABEL" --guest-ip "$GUEST_IP" --title "$TITLE" --group "$GROUP"
+```
+
+Creation allocates a linked clone, saves its UUID, configuration and site fingerprint in the manager's private `/root/dod-application-lab/<label>.json`, then runs the connectivity check. Retain the template and receipt. Inspect the Proxmox task log and inventory after an interrupted creation before attempting another. Never use a commissioned VM for these tests.
+
+```sh
+python3 -B tests/check-secondary check "$LABEL"
+python3 -B tests/check-secondary session "$LABEL"
+```
+
+The first command checks the bridge, guest and controller TLS. The second also exercises the launcher, viewer, logout and access withdrawal. It loads a read-only snapshot of aggregate health from the Mac. The manager checks the Arm64 WireGuard tools package against the Debian package index and caches it for reuse. The guest mounts temporary settings in memory and may retain the launcher service account. Tunnel keys, test certificates and grants are disposable. No live enrollment or change to the primary is required.
+
+To keep the current Flutter provider running alongside the second VM, set `A` to one of the [networkless pair](../tests/OFFLINE-PAIR.md#run-the-current-provider) and `RELEASE` to its reviewed Build Customizer release directory. The manager must already have the matching `/root/pair-run.*/web.tgz` in a private cache. The runner compares its digest with the selected release before using it. Keep the synthetic provider identity confined to the networkless VM.
+
+```sh
+python3 -B tests/check-secondary session "$LABEL" --provider "$A" --release "$RELEASE"
+python3 -B pilot/check-employee-routes --installed
+python3 -B pilot/workspace.py check
+```
+
+Expect both lab VMs to finish stopped and the temporary bridge and listeners to be gone. If cleanup fails, inspect the saved UUID, VM status, bridge ports and namespace processes before retrying. Keep the live assignment separate.
 
 ### Check NetBird routes before a cutover
 

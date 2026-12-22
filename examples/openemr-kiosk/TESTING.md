@@ -1,5 +1,29 @@
 # OpenEMR workspace test record
 
+## December 22 secondary application VM
+
+Kept the primary OpenEMR assignment unchanged. Used a read-only snapshot of aggregate workspace health as a representative second application. The [repeatable lab procedure](pilot/EMPLOYEES.md#test-the-secondary-vm) stores the selected label, address, group, VM identity and site fingerprint privately on the manager. The linked clone occupied about 24 MiB under its own image directory after testing, excluding the shared template. Both desktops were allocated two virtual CPUs and 1,152 MiB each.
+
+The [chooser test](#december-22-application-chooser) passed again after sharing the guest network code. The two separate exercises below used the actual provider web build and the actual application launcher. They used synthetic identities and access decisions. The provider ran with no NIC. The other guest used its own bridge, a temporary WireGuard tunnel, TLS and a private test broker. These results do not establish single sign-on to both applications or simultaneous use through a live NetBird proxy.
+
+| Observation | First concurrent run | Repeat |
+| --- | ---: | ---: |
+| Flutter CanvasKit first frame | 1,866 ms | 1,629 ms |
+| Synthetic staff session saved | 1,988 ms | 1,854 ms |
+| Flutter service start to probe | 3,954 ms | 3,857 ms |
+| Provider kiosk memory | 645 MiB | 641 MiB |
+| Application launch to verified dashboard | 6.41 s | 6.39 s |
+| Application withdrawal to observed cleanup | 1.60 s | 2.80 s |
+
+The application measurement starts at `/begin` on an already booted guest. It includes TLS viewer retrieval, a Chromium window check after the dashboard rendered, verification of Selkies settings and a query of the other VM. Withdrawal timing starts when the local test policy changes. Neither timing includes Google, Directory or NetBird propagation. These are observations on the Mac lab. They exclude boot, a remote viewer's first decoded frame and a real employee sign-in.
+
+- The secondary guest verified the controller certificate, had no default route and could not connect to the clinic, Proxmox or broker ports on the private gateway. No clinical handoff was issued. The viewer had camera, microphone, clipboard, file transfers and sharing disabled in its process arguments. Interactive attempts at those actions remain separate tests.
+- The wrong user and duplicate launch were refused. Logout invalidated the original session. Reopening issued a distinct grant. After withdrawal both status and launch returned 403. The browser processes, transient profile, viewer tokens and listeners were gone. Flutter retained the same service invocation and viewer token digest at both checks in each run. No individual Chromium PID comparison was made.
+- Early trials exposed a non-executable temporary mount, configuration quoting and an archive owner inherited from the Mac. The runner now uses a dedicated executable tools mount in guest memory, verifies the exact cached archive against the selected release and keeps temporary service configuration separate. After restricting the test broker to an unprivileged process inside a directory of synthetic fixtures, the application-only test passed again in 4.64 s with cleanup observed in 1.70 s.
+- The manager retained all 18 VMs stopped, with the test bridge, namespace and relays removed. The site reader and status page were updated with backups. The status page now counts assignments, since one person can have several. The Chrome checks covered five widths. The Python suite passed 355 tests. The secondary full-clone API path was tested against a mock. Actual provisioning here used a Proxmox linked clone.
+
+The live broker retained one eligible assignment. The saved NetBird administrative credential returned HTTP 401 on the groups API. The installed reader uses a separate path. Follow the [local NetBird recovery procedure](netbird/README.md#bring-up-an-empty-lab) before commissioning a real second peer. Keep the application unpublished until its image, persistent network, access group, route, application authentication and Google session have been reviewed and tested.
+
 ## December 22 application chooser
 
 Installed the updated NetBird reader and broker on the idle pilot with `python3 -B pilot/install-employees`. Left the one live assignment, guest image, network rules, OAuth clients and group memberships unchanged. The installed route check, fresh Directory rehearsal, 19 health checks and five signed-out routes passed. The broker had one eligible assignment and no maintenance holds. All 17 VMs were stopped after the exercise.

@@ -200,6 +200,10 @@ class DeploymentTests(unittest.TestCase):
             plan["desktops"][1]["netbird_peer"], secondary.peer_prefix + "-guests"
         )
         self.assertEqual(plan["desktops"][1]["callback"], secondary.callback())
+        self.assertEqual(plan["desktops"][1]["bridge"], f"vmbr{secondary.vmid}")
+        self.assertNotEqual(secondary.bridge, primary.bridge)
+        with self.assertRaises(ValueError):
+            replace(cfg, bridge=secondary.bridge)
         self.assertEqual(plan["google"], primary.plan()["google"])
         guest = self.folder / "guest.json"
         guest.write_bytes(
