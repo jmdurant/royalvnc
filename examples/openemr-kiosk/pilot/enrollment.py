@@ -171,8 +171,7 @@ def review(current, proposed):
         path = f"/vms/{m.vmid}"
         rights = api.request("GET", "/access/permissions?path=" + path)[path]
         check(
-            {k for k, v in rights.items() if v}
-            == {"VM.Audit", "VM.PowerMgmt", "VM.GuestAgent.Audit"},
+            employees.wake_permissions(rights),
             "Review VM-scoped wake permissions",
         )
     for d in desks:

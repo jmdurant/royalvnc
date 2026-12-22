@@ -40,6 +40,19 @@ def settings():
     return values["DOD_ENTRY_HOST"], values["DOD_ENTRY_PROXY"]
 
 
+WAKE_RIGHTS = {"VM.Audit", "VM.GuestAgent.Audit", "VM.PowerMgmt"}
+
+
+def wake_permissions(rights):
+    # PVE /access/permissions maps each effective privilege to its propagation
+    # flag. Both 0 and 1 grant access here. Missing and extra keys both fail.
+    return (
+        isinstance(rights, dict)
+        and rights.keys() == WAKE_RIGHTS
+        and all(type(v) in (bool, int) and v in (0, 1) for v in rights.values())
+    )
+
+
 def provider():
     return Proxmox(
         PVE.from_file("localhost", CONFIG / "pve-ca.pem", CONFIG / "wake.token")

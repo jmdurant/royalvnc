@@ -85,12 +85,7 @@ class Records:
             rights = api.request("GET", "/access/permissions?path=" + permissions)[
                 permissions
             ]
-            require(
-                all(
-                    rights.get(p) == 1
-                    for p in ("VM.Audit", "VM.GuestAgent.Audit", "VM.PowerMgmt")
-                )
-            )
+            require(employees.wake_permissions(rights))
             require(
                 api.request("GET", d.path + "/status/current")["status"] == "stopped"
             )

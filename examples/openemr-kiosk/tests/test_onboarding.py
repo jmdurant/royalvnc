@@ -297,7 +297,12 @@ class OnboardingTests(unittest.TestCase):
             )
         )
         approved = enrollment.review(self.site, self.candidate)
-        for change in ({"VM.Config.Network": 1}, {"VM.PowerMgmt": 0}):
+        with patch.dict(rights, {"VM.PowerMgmt": 0}):
+            self.assertEqual(enrollment.review(self.site, self.candidate), approved)
+        with patch.dict(rights), self.assertRaises(ValueError):
+            del rights["VM.PowerMgmt"]
+            enrollment.review(self.site, self.candidate)
+        for change in ({"VM.Config.Network": 0}, {"VM.PowerMgmt": 2}):
             with patch.dict(rights, change), self.assertRaises(ValueError):
                 enrollment.review(self.site, self.candidate)
         with (
@@ -1297,8 +1302,14 @@ class OnboardingTests(unittest.TestCase):
 
         api.request.side_effect = read
         new.stopped(api)
+        with patch.dict(permissions, dict.fromkeys(permissions, 0)):
+            new.stopped(api)
+        with patch.dict(permissions), self.assertRaises(ValueError):
+            del permissions["VM.PowerMgmt"]
+            new.stopped(api)
         for data, edit in (
-            (permissions, {"VM.PowerMgmt": 0}),
+            (permissions, {"VM.Config.Disk": 0}),
+            (permissions, {"VM.PowerMgmt": "1"}),
             (state, {"status": "running"}),
             (self.hardware[342], {"uuid": str(uuid4())}),
         ):
