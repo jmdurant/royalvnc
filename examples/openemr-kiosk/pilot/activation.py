@@ -740,6 +740,7 @@ class Services:
                 require(manager.application_certificate(member, desk))
             net = secondary_network.load(str(member.vmid))
             require(net.member == member)
+            secondary_network.check_services(net)
             secondary_network.check_link(net, stopped=True)
             secondary_network.check_listeners(net)
         self.loaded(records)

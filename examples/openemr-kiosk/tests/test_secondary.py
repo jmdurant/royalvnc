@@ -154,6 +154,25 @@ class SecondaryTests(unittest.TestCase):
                     secondary_network.verify_clone(net, pin)
             exclusive.assert_called_once_with(m)
 
+    def test_boot_requires_enabled_relay_and_both_active_units(self):
+        net = network.GuestNetwork(self.site, self.member.desktop)
+        with patch.object(
+            secondary_network, "output", side_effect=["enabled", "active", "active"]
+        ):
+            secondary_network.check_services(net)
+        for states in (
+            ["disabled"],
+            ["enabled-runtime"],
+            ["enabled", "failed"],
+            ["enabled", "active", "inactive"],
+        ):
+            with (
+                self.subTest(states=states),
+                patch.object(secondary_network, "output", side_effect=states),
+                self.assertRaises(ValueError),
+            ):
+                secondary_network.check_services(net)
+
     def test_manager_service_only_accepts_the_expected_listeners(self):
         net = network.GuestNetwork(self.site, self.member.desktop)
 

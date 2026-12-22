@@ -43,7 +43,14 @@ from pilot.guest_network import check,output
 check(Path(network.__file__).parent==stage,"Unexpected network code")
 site=deployment.load(deployment.MANAGER,owner=0)
 check(site.fingerprint()==profile and socket.gethostname()==site.node,"Wrong manager")
-net,pin=network.resolve(site,label,mode=="lab")
+candidate,revision=sys.argv[6:8]
+if mode=="staged":
+    check(action in ("install","check","restart","stop"),"Unexpected action")
+    net,pin=network.staged(site,label,revision,install=action in ("install","restart"))
+    check(pin["site"]==candidate,"Review the intended candidate")
+else:
+    check(not candidate and not revision,"Unexpected candidate")
+    net,pin=network.resolve(site,label,mode=="lab")
 network.verify_clone(net,pin)
 vm=str(net.member.vmid)
 path=network.PINS/(vm+".json")
@@ -55,15 +62,14 @@ def system(*args):
 def active(unit):
     return output("systemctl","show",unit,"-p","ActiveState","--value")
 def inspect():
-    check(active(bridge)==active(relay)=="active","Expected running network")
-    check(output("systemctl","is-enabled",relay)=="enabled","Expected persistent relay")
+    network.check_services(net)
     network.check_link(net)
     network.check_listeners(net)
     print("PASS enabled bridge and relay for secondary VM",vm)
 def stopped():
     check(output("qm","status",vm)=="status: stopped","Drain the secondary guest first")
 files={}
-for name in sys.argv[6:]:
+for name in sys.argv[8:]:
     src=stage/name
     if name.endswith(".py"):
         compile(src.read_bytes(),name,"exec")
@@ -135,10 +141,33 @@ def main():
         action="store_true",
         help="Use the retained, unassigned application receipt",
     )
+    p.add_argument(
+        "--candidate",
+        type=Path,
+        help="Reviewed site with one additional inactive application",
+    )
+    p.add_argument("--revision", help="Matching staged employee revision")
     args = p.parse_args()
     cfg = deployment.load()
     if not re.fullmatch(deployment.LABEL, args.label) or args.label == cfg.desktop:
         p.error("Use the label for a secondary VM")
+    candidate = ""
+    if args.candidate is not None or args.revision is not None:
+        if (
+            args.lab
+            or args.candidate is None
+            or not re.fullmatch("[a-f0-9]{24}", args.revision or "")
+        ):
+            p.error("Use both --candidate and --revision without --lab")
+        proposed = deployment.load(args.candidate)
+        future = proposed.profiles()
+        if (
+            future[:-1] != cfg.profiles()
+            or not future[-1].application
+            or future[-1].desktop != args.label
+        ):
+            p.error("Expected one appended application with the selected label")
+        candidate = proposed.fingerprint()
     bundle = io.BytesIO()
     with tarfile.open(fileobj=bundle, mode="w") as archive:
         for name in FILES:
@@ -156,8 +185,10 @@ def main():
             "--",
             args.action,
             args.label,
-            "lab" if args.lab else "assigned",
+            "lab" if args.lab else ("staged" if candidate else "assigned"),
             cfg.fingerprint(),
+            candidate,
+            args.revision or "",
             *FILES,
         ]
     )

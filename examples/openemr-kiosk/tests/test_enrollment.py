@@ -135,6 +135,48 @@ class EnrollmentTests(unittest.TestCase):
         self.net.stop_relays.assert_called_once()
         self.release.assert_called_once_with(*self.net.args)
 
+    def test_managed_guest_drains_after_failure_without_replacing_network(self):
+        self.setup_commands()
+        with (
+            patch.object(enrollment, "managed_network") as verify,
+            self.assertRaisesRegex(RuntimeError, "probe"),
+            enrollment.setup_network(
+                self.net,
+                self.pin,
+                inspect=lambda _: self.pin,
+                managed_site=self.candidate,
+            ),
+        ):
+            self.assertTrue(self.running)
+            raise RuntimeError("probe")
+        self.assertFalse(self.running)
+        self.assertEqual(
+            [item.kwargs["running"] for item in verify.call_args_list],
+            [False, True, False],
+        )
+        self.net.start_relays.assert_not_called()
+        self.net.stop_relays.assert_not_called()
+        self.release.assert_not_called()
+        guest_network.create_bridge.assert_not_called()
+
+    def test_managed_network_rejects_clinical_and_overrides_before_boot(self):
+        self.setup_commands()
+        for port in (None, 24443):
+            with (
+                self.assertRaises(ValueError),
+                enrollment.setup_network(
+                    self.net,
+                    self.pin,
+                    inspect=lambda _: self.pin,
+                    managed_site=self.candidate,
+                    local_port=port,
+                ),
+            ):
+                self.fail("Unexpected guest start")
+        self.assertFalse(self.running)
+        self.release.assert_not_called()
+        guest_network.create_bridge.assert_not_called()
+
     def test_no_shutdown_or_detach_on_identity_change(self):
         self.setup_commands()
         identity = self.pin.copy()

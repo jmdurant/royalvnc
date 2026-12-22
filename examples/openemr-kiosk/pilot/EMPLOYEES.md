@@ -59,7 +59,7 @@ The single-node Arm64 pilot can prepare one extra desktop through the Mac’s pi
 
 ### Prepare unassigned desktops
 
-The permanent network depends on an active assignment. The admin screen needs a running peer to stage that assignment. Use a temporary controller connection for the first start. Leave the current site profile installed throughout this step. No employee can launch a new desktop from this procedure alone.
+Use a temporary controller connection for the first start. The admin screen needs a running peer to stage an assignment. Leave the current site profile installed throughout this step. Once an application passes its first installed cold boot, you can [retain its controller connection](#retain-the-network-of-an-inactive-application) before releasing access. Clinical guests still require an active assignment for their permanent network.
 
 1. Set `CANDIDATE` to the private [site profile](#plan-additional-desktops) on the operator Mac. It must preserve every installed desktop in order and append at least one new desktop. [Provision a stopped full clone](../proxmox/README.md#stage-an-additional-desktop) for each addition. Keep the UUIDs from provisioning. Use this path only with the reviewed Arm64 template, local disks, serial console and the pilot's isolated bridge layout. Give the existing manager wake token only `VM.Audit`, `VM.PowerMgmt` and `VM.GuestAgent.Audit` on each additional VM. Verify the [manager tools](#install-or-update), supervisor and controller are ready.
 2. Run the read-only review from the kiosk checkout. Compare each VM number and UUID against the provisioning record. Check the template and the operator key separately. The check rejects an existing network pin, shared bridge, linked lab clone, pending configuration, unexpected wake permissions or insufficient capacity. If a check fails, correct the issue and repeat the review.
@@ -528,6 +528,29 @@ The manager saves a root-only pin in `/etc/dod-workspace/networks/<vmid>.json`. 
 Run `check` after the next manager boot. Run `restart` only while the guest is stopped to exercise network teardown and creation. For rollback, run `python3 -B pilot/install-secondary-network stop --lab "$LABEL"`. The bridge and relay stop, boot activation is disabled, and the pin and VM remain. Use `install` to bring back the same network. Different installed code or pins require a separate drained change. Keep the prior files with the deployment backup. Never replace a live pin to repurpose a guest.
 
 For an already commissioned secondary profile, omit `--lab`. This mode reads the full assignment set and has not yet been tested on an enrolled secondary guest. It requires that guest's dedicated VM assignment and the corresponding manager profile. Clinical guests use a per-VM socket at `/run/dod-clinic-guests/<vmid>.sock`. Its private clinic connection must be installed and tested separately. The network check verifies listener topology only. Keep access closed until the clinic and NetBird checks pass.
+
+#### Retain the network of an inactive application
+
+Use this after [installing and verifying the status guest](#install-the-workspace-status-application) and staging the [internal proxy preview](#prepare-the-internal-proxy-for-one-additional-application). Keep the original site installed. Update [the manager tools](#install-or-update) first. Use the same private candidate, label, inventory, revision and `status_step` function as the installation. The candidate must append exactly one application. Leave scheduled starts paused and both VMs stopped.
+
+```sh
+application_network() {
+    python3 -B pilot/install-secondary-network "$1" "$LABEL" \
+        --candidate "$CANDIDATE" --revision "$REVISION"
+}
+application_network install
+application_network check
+application_network restart
+status_step verify --managed-network
+# Compare the VM, action and source digest. Use the new review for this network.
+status_step verify --managed-network --begin "$NETWORK_REVIEW"
+application_network check
+python3 -B pilot/activate-roster check
+```
+
+The installer checks the live roster, Google eligibility, VM configuration, installation and boot receipts, private certificate and idle state. It saves the network pin for the proposed site. Before activation the boot services can use the local review and matching installation to restore the controller listener without waiting for an employee or Google. After activation the assigned network reader must derive exactly the same pin. The guest has no default route or clinic listener. No NetBird group, application service or broker grant is added.
+
+A managed verification starts and shuts down just this guest. It leaves the manager bridge and relay running. Repeat verification with `--managed-network` and a fresh digest. Earlier temporary-network commands refuse an installed pin. To park the network before assignment, use `application_network stop` while the VM is stopped. This retains the pin and receipts. Use `application_network install` to resume. Keep these records until rollback is no longer needed. Park any single-site lab networks with the matching `--lab` command before changing the installed profile. Check all enabled services again after an actual manager restart.
 
 ### Test the secondary VM
 

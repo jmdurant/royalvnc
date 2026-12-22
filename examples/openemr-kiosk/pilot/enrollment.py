@@ -141,6 +141,11 @@ def approved_config(member, api, inventory=Path("/etc/pve/nodes")):
 
 def inspect_clone(member, *, api=None):
     unused(member)
+    return clone_record(member, api=api)
+
+
+def clone_record(member, *, api=None):
+    """Inspect VM identity independently of relay state, including during shutdown."""
     vm = str(member.vmid)
 
     def config(*extra):
@@ -180,11 +185,11 @@ class CapacityDeferred(ValueError):
 
 
 @contextmanager
-def reviewed_site(current, proposed):
+def reviewed_site(current, proposed, *, managed=False):
     for attempt in range(4):
         with employee_lock():
             try:
-                approved = review(current, proposed)
+                approved = review(current, proposed, managed=managed)
             except CapacityDeferred:
                 if attempt == 3:
                     raise
@@ -196,13 +201,17 @@ def reviewed_site(current, proposed):
         time.sleep(2)
 
 
-def review(current, proposed, *, require_capacity=True):
+def review(current, proposed, *, require_capacity=True, managed=False):
     members = additions(current, proposed)
+    if managed:
+        (member,) = members
+        managed_network(proposed, member, running=False)
     desks = bindings(current)
     frontend = proxy_address()
     check(all(d.proxy == frontend for d in desks), "Check site proxy assignments")
     api = employees.provider().api
-    rows = [inspect_clone(m, api=api) for m in members]
+    inspect = clone_record if managed else inspect_clone
+    rows = [inspect(m, api=api) for m in members]
     check(
         len({d.uuid for d in desks} | {r["uuid"] for r in rows})
         == len(desks) + len(rows),
@@ -249,12 +258,45 @@ def controller_only(net, *, running):
     )
 
 
+def managed_network(proposed, member, *, running):
+    """Borrow only the enabled systemd network of the reviewed application."""
+    vm = str(member.vmid)
+    check(
+        member.application and member in proposed.profiles()[1:],
+        "Expected an application",
+    )
+    # Use the existing PVE daemon and node file, as in the enrollment review.
+    # Spawning qm twice here temporarily consumes the manager's startup reserve.
+    active = deployment.load(deployment.MANAGER, owner=0)
+    folder = secondary_network.CLONES / vm
+    revision = secondary_network.private(folder / "application.json")["state"][
+        "revision"
+    ]
+    net, expected = secondary_network.staged(active, member.desktop, revision)
+    pin = secondary_network.private(secondary_network.PINS / (vm + ".json"))
+    check(
+        active.node == socket.gethostname()
+        and net.member == member
+        and pin == expected
+        and clone_record(member, api=employees.provider().api)
+        == secondary_network.private(folder / "clone.json")
+        and pin["lab"] is False
+        and pin["site"] == proposed.fingerprint(),
+        "Unexpected managed network",
+    )
+    secondary_network.check_services(net)
+    guest_network.check_bridge(*net.args, vm if running else None)
+    secondary_network.check_listeners(net)
+
+
 def power(vm):
     return output("qm", "status", vm)
 
 
 @contextmanager
-def setup_network(net, approved, *, inspect=inspect_clone, local_port=None):
+def setup_network(
+    net, approved, *, inspect=inspect_clone, local_port=None, managed_site=None
+):
     member = net.member
     vm = str(member.vmid)
 
@@ -263,18 +305,29 @@ def setup_network(net, approved, *, inspect=inspect_clone, local_port=None):
 
     unchanged()
     check(power(vm) == "status: stopped", "Expected stopped VM")
-    guest_network.create_bridge(*net.args)
+
+    def verify(running):
+        if managed_site is None:
+            controller_only(net, running=running)
+        else:
+            managed_network(managed_site, member, running=running)
+
+    if managed_site is None:
+        guest_network.create_bridge(*net.args)
+    else:
+        check(local_port is None and not net.proxies, "Do not alter a managed network")
     started = False
     try:
-        # Clinical guests also receive only the controller during setup.
-        port = member.controller_port
-        target = port if local_port is None else local_port
-        check(
-            type(target) is int and 1024 <= target <= 65535,
-            "Invalid controller relay port",
-        )
-        net.start_relays([(port, f"127.0.0.1:{target}")])
-        controller_only(net, running=False)
+        if managed_site is None:
+            # Clinical guests also receive only the controller during setup.
+            port = member.controller_port
+            target = port if local_port is None else local_port
+            check(
+                type(target) is int and 1024 <= target <= 65535,
+                "Invalid controller relay port",
+            )
+            net.start_relays([(port, f"127.0.0.1:{target}")])
+        verify(False)
         unchanged()
         check(power(vm) == "status: stopped", "VM started outside setup")
         # A disconnect during a successful start must still trigger shutdown.
@@ -284,7 +337,7 @@ def setup_network(net, approved, *, inspect=inspect_clone, local_port=None):
             started = True
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-        controller_only(net, running=True)
+        verify(True)
         yield
     finally:
         # Never force-stop a guest, kill an unknown clone or detach a live tap.
@@ -302,11 +355,15 @@ def setup_network(net, approved, *, inspect=inspect_clone, local_port=None):
                     timeout=110,
                 )
         finally:
-            net.stop_relays()
+            if managed_site is None:
+                net.stop_relays()
         check(
             power(vm) == "status: stopped", "Verify shutdown and bridge before retrying"
         )
-        guest_network.release_bridge(*net.args)
+        if managed_site is None:
+            guest_network.release_bridge(*net.args)
+        else:
+            verify(False)
 
 
 def checked_site(current, proposed, approval):
@@ -334,7 +391,8 @@ def peer_address(api, member):
     return peer
 
 
-def capture(current, proposed, approval, networks):
+def capture(current, proposed, approval, networks, *, managed=False):
+    inspect = clone_record if managed else inspect_clone
     desks, frontend = checked_site(current, proposed, approval)
     used = {frontend, *(d.peer for d in desks)}
     api = employees.provider().api
@@ -344,12 +402,15 @@ def capture(current, proposed, approval, networks):
     ):
         check(
             m == net.member
-            and inspect_clone(m) == pin
+            and inspect(m) == pin
             and power(str(m.vmid)) == "status: running"
             and clone_uuid(api, m.node, m.vmid) == pin["uuid"],
             "Different running VM",
         )
-        controller_only(net, running=True)
+        if managed:
+            managed_network(proposed, m, running=True)
+        else:
+            controller_only(net, running=True)
         peer = peer_address(api, m)
         check(
             isinstance(peer, str) and IPv4Address(peer) in VPN and peer not in used,

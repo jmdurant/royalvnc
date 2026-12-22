@@ -83,6 +83,76 @@ def resolve(site, label, lab):
     }
 
 
+def staged(site, label, revision, *, install=False):
+    """Resolve one verified inactive application without activating its roster.
+
+    Only local files are required when systemd reconstructs the bridge at boot.
+    The operator also checks live access, certificates and power before install.
+    """
+    import grp
+
+    from access import renewable
+    from pilot import activation, employees, manager, roster
+
+    layout = activation.Layout(
+        manager.CONFIG, renewable.CONFIG, grp.getgrnam("dod-workspace").gr_gid
+    )
+    entry, proxy = employees.settings()
+    check(entry == site.assigned("workspace"), "Wrong workspace")
+    scopes = roster.private(layout.config / "oauth-client-profiles.json")
+    before, _ = layout.active(site, scopes, proxy)
+    after, _ = activation.reviewed(employees.STAGING, revision, before, proxy)
+    net, pin = application_pin(before, after, label, revision)
+    if install:
+        check(not any(layout.hold.parent.iterdir()), "Maintenance in progress")
+        services = activation.Services()
+        services.loaded(before)
+        services.drained(after)
+        after.eligible(employees.reader())
+        (desk,) = (d for d in after.desks.values() if d.vmid == net.member.vmid)
+        check(
+            manager.application_certificate(net.member, desk),
+            "Unverified application certificate",
+        )
+    return net, pin
+
+
+CLONES = Path("/root/dod-full-clones")
+
+
+def application_pin(before, after, label, revision):
+    from maintenance.identity import asset
+    from pilot import manager
+
+    current = before.site.profiles()
+    future = after.site.profiles()
+    check(
+        future[:-1] == current
+        and future[-1].application
+        and future[-1].desktop == label,
+        "Expected a single appended application",
+    )
+    net = guest_network.GuestNetwork(after.site, label)
+    member = net.member
+    (desk,) = (d for d in after.desks.values() if d.vmid == member.vmid)
+    member.require_desk(desk)
+    installation, _ = manager.application_boot(member, desk, CLONES)
+    state = installation["state"]
+    check(
+        state["revision"] == revision
+        and state["roster"] == after.fingerprint()
+        and asset(desk) not in after.clinic["bindings"],
+        "Unexpected application boot evidence",
+    )
+    return net, {
+        "site": after.site.fingerprint(),
+        "label": label,
+        "uuid": desk.uuid,
+        "member": member.fingerprint(),
+        "lab": False,
+    }
+
+
 def verify_clone(net, pin):
     m = net.member
     vm = str(m.vmid)
@@ -105,6 +175,16 @@ def verify_clone(net, pin):
         and fields["agent"] == "enabled=1",
         "Expected an unlocked secondary clone",
     )
+    if not pin["lab"] and m.application:
+        import hashlib
+
+        config = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+        check(
+            private(CLONES / vm / "clone.json")
+            == {"vmid": m.vmid, "uuid": pin["uuid"], "config": config}
+            and output("qm", "config", vm, "--current", "1") == raw,
+            "Changed application VM configuration",
+        )
     if pin["lab"]:
         check(
             m.application
@@ -123,7 +203,14 @@ def load(vm):
     pin = private(PINS / (vm + ".json"))
     check(type(pin["lab"]) is bool, "Invalid network mode")
     site = deployment.load(deployment.MANAGER, owner=0)
-    net, current = resolve(site, pin["label"], pin["lab"])
+    if not pin["lab"] and pin["site"] != site.fingerprint():
+        # An inactive pin can resolve only its original, reviewed application.
+        # Once assigned, normal roster lookups take over without repinning.
+        check(all(m.vmid != int(vm) for m in site.profiles()), "Unexpected live pin")
+        revision = private(CLONES / vm / "application.json")["state"]["revision"]
+        net, current = staged(site, pin["label"], revision)
+    else:
+        net, current = resolve(site, pin["label"], pin["lab"])
     check(
         site.node == socket.gethostname()
         and str(net.member.vmid) == vm
@@ -132,6 +219,21 @@ def load(vm):
     )
     verify_clone(net, pin)
     return net
+
+
+def check_services(net):
+    """An active transient relay alone cannot survive a manager reboot."""
+    vm = net.member.vmid
+    check(
+        output("systemctl", "is-enabled", f"dod-secondary-relay@{vm}.service")
+        == "enabled"
+        and all(
+            output("systemctl", "is-active", f"dod-secondary-{role}@{vm}.service")
+            == "active"
+            for role in ("bridge", "relay")
+        ),
+        "Expected persistent, running secondary network",
+    )
 
 
 def check_link(net, *, stopped=False):
@@ -203,6 +305,7 @@ def main():
     elif args.action == "serve":
         serve(net)
     else:
+        check_services(net)
         check_link(net)
         check_listeners(net)
         print("PASS pinned VM, isolated bridge and exact relay listeners")

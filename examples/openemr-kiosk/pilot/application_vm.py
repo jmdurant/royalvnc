@@ -292,7 +292,11 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
         leaf = roster.private(record)["leaf"].encode()
         check(sha(leaf) == inputs["leaf"], "Different guest certificate")
         tls.validate(tls.cert(ca), tls.cert(leaf), desk.peer, datetime.now(UTC))
-    with enrollment.setup_network(net, pin):
+    managed = inputs["managed"]
+    inspect = enrollment.clone_record if managed else enrollment.inspect_clone
+    with enrollment.setup_network(
+        net, pin, inspect=inspect, managed_site=proposed if managed else None
+    ):
         if action == "verify":
             verify(
                 files, member, desk, ca, manager, leaf, inputs["client"], inputs["pin"]
@@ -317,7 +321,8 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
             enrollment.enroll(site, proposed, inputs, [net], sys.stdin)
         with enrollment.employee_lock():
             check(
-                enrollment.capture(site, proposed, inputs, [net]) == inputs["retained"],
+                enrollment.capture(site, proposed, inputs, [net], managed=managed)
+                == inputs["retained"],
                 "Different inventory",
             )
             check(
@@ -337,13 +342,16 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
                         "leaf": leaf.decode(),
                     },
                 )
-        enrollment.controller_only(net, running=True)
+        if managed:
+            enrollment.managed_network(proposed, member, running=True)
+        else:
+            enrollment.controller_only(net, running=True)
     if action == "verify":
         # An installation receipt does not prove the VM can start by itself.
-        # Publish evidence only after normal shutdown and relay cleanup.
+        # Publish evidence only after shutdown and confirming the final relay state.
         with enrollment.employee_lock():
             enrollment.checked_site(site, proposed, inputs)
-            check(enrollment.inspect_clone(member) == pin, "Guest changed after boot")
+            check(inspect(member) == pin, "Guest changed after boot")
             expected = {
                 "state": state,
                 "sources": inputs["sources"],
@@ -376,6 +384,8 @@ def main():
         and member.application
         and member.desktop == request["desktop"]
         and action in ("rehearse", "install", "verify")
+        and type(request["managed"]) is bool
+        and (not request["managed"] or action == "verify")
         and os.geteuid() == 0,
         "Check target",
     )
@@ -389,9 +399,12 @@ def main():
     phase("review")
     with open("/run/dod-clinic-guests.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with enrollment.reviewed_site(site, proposed) as inputs:
+        with enrollment.reviewed_site(
+            site, proposed, managed=request["managed"]
+        ) as inputs:
             inputs.update(
                 action=action,
+                managed=request["managed"],
                 client=sha(enroll_guest.client()),
                 pin=sha(tls.read(Path("/root/nb/ca.crt"))),
                 peers=request["peers"],

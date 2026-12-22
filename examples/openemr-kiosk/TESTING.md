@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 enrolled application network
+
+Installed the [persistent controller relay](pilot/EMPLOYEES.md#retain-the-network-of-an-inactive-application) for the verified application on VM 124. The manager matched the inactive review to the installed application, checked the original VM configuration, checked current Google eligibility and verified the guest certificate. Systemd enabled the relay. Stopped and re-created the bridge and relay from the saved identity while the VM was stopped. The separate linked lab guest retained its own network.
+
+The first startup review deferred the VM before it booted. In a diagnostic run, two extra Proxmox CLI configuration reads coincided with a decline from 3,229 MiB available to 3,168 MiB. Available memory recovered to 3,223 MiB three seconds later. This guest requires 2,048 MiB plus 128 MiB overhead and the existing 1,024 MiB reserve. Reused the existing Proxmox API and verified both current and saved configuration against the node file and clone receipt. The next review measured 3,267 MiB available at the decision. The reserve and guest settings were unchanged.
+
+Two managed cold boots passed, with another network restart between them. The enrolled peer reconnected, the launcher served the original certificate and refused access, the broker denied renewal and clinical handoff, and the guest shut down. The first run retained the same relay invocation before, during and after the boot. The second included the new check for boot activation and both running units. The original deployment and live assignments stayed in place. Neither test restarted the Proxmox manager or the Mac. Testing recovery of the complete stack and access through the employee chooser remains open.
+
 ## December 22 internal proxy preview
 
 The current Mac controller had two NetBird services and the exact active employee routes. All five browser names in the proposed profile passed validation. The private certificate for the Caddy connection to NetBird covered only the bookmark and original desktop. The [private preview](pilot/EMPLOYEES.md#prepare-the-internal-proxy-for-one-additional-application) staged a separate pair and trust copy for the three internal hosts. The installed renderer generated the candidate routes. A second read verified the same files. TLS handshakes over a local socket pair succeeded for all three names, rejected the original trust copy and rejected the clinic and login names. The repeatable check also exercises TLS in memory. No port was opened.

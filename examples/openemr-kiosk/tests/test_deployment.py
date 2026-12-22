@@ -1141,6 +1141,7 @@ class DeploymentTests(unittest.TestCase):
                 secondary_network, "load", return_value=SimpleNamespace(member=extra)
             )
         )
+        services = self.enterContext(patch.object(secondary_network, "check_services"))
         self.enterContext(patch.object(secondary_network, "check_link"))
         verify = self.enterContext(patch.object(secondary_network, "check_listeners"))
         self.enterContext(patch.object(policy, "proxy_source", return_value=app.proxy))
@@ -1177,6 +1178,14 @@ class DeploymentTests(unittest.TestCase):
             self.assertRaises(ValueError),
         ):
             inspect()
+        with (
+            patch.object(
+                secondary_network, "check_services", side_effect=ValueError("disabled")
+            ),
+            self.assertRaisesRegex(ValueError, "disabled"),
+        ):
+            inspect()
+        self.assertTrue(services.called)
         verify.side_effect = ValueError("Wrong relay")
         with self.assertRaises(ValueError):
             inspect()

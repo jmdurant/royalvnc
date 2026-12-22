@@ -4,6 +4,7 @@ import io
 import json
 import runpy
 import tarfile
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,8 @@ from uuid import uuid4
 from maintenance.identity import asset
 from pilot import application_bundle as bundle
 from pilot import application_vm as vm
-from pilot import deployment, roster
+from pilot import deployment, manager, roster
+from pilot import secondary_network as network
 from proxmox.desktop import ApplicationDesktop
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +61,111 @@ class ApplicationGuestTests(unittest.TestCase):
             clinic={"bindings": {}},
             access={"bindings": {asset(self.desk): {"google_id": "1234"}}},
         )
+
+    def test_verified_application_network_survives_assignment_without_repinning(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(network, "CLONES", root))
+        self.records.site = self.proposed
+        self.records.fingerprint = lambda: "c" * 64
+        rev = "a" * 24
+        pin = {"vmid": self.desk.vmid, "uuid": self.desk.uuid, "config": "b" * 64}
+        installation = {
+            "state": {
+                "revision": rev,
+                "roster": self.records.fingerprint(),
+                "asset": asset(self.desk),
+            },
+            "sources": "d" * 64,
+        }
+        folder = root / str(self.desk.vmid)
+        folder.mkdir(mode=0o700)
+        roster.save(folder / "clone.json", pin)
+        manager.record_application_boot(
+            folder, self.member, self.desk, pin, installation
+        )
+        before = SimpleNamespace(site=self.site)
+        args = (before, self.records, self.member.desktop, rev)
+        net, staged = network.application_pin(*args)
+        self.assertEqual(net.member, self.member)
+        self.assertFalse(staged["lab"])
+        with (
+            patch("broker.assignment.directory", return_value=self.records.desks),
+            patch.object(
+                deployment.Deployment,
+                "require_assignments",
+                return_value={self.desk.grant: self.member},
+            ),
+        ):
+            self.assertEqual(
+                network.resolve(self.proposed, self.member.desktop, False)[1], staged
+            )
+        for label, revision in (
+            (self.site.desktop, rev),
+            (self.member.desktop, "0" * 24),
+        ):
+            with self.assertRaises(ValueError):
+                network.application_pin(before, self.records, label, revision)
+        with (
+            patch.dict(self.records.clinic["bindings"], {asset(self.desk): {}}),
+            self.assertRaises(ValueError),
+        ):
+            network.application_pin(*args)
+        with (
+            patch.object(self.records, "fingerprint", return_value="e" * 64),
+            self.assertRaises(ValueError),
+        ):
+            network.application_pin(*args)
+        (folder / "verified-boot.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            network.application_pin(*args)
+
+    def test_staged_lookup_refuses_any_change_to_an_assigned_vm(self):
+        member = self.member
+        vmid = str(member.vmid)
+        pin = {
+            "lab": False,
+            "member": member.fingerprint(),
+            "label": member.desktop,
+            "uuid": self.desk.uuid,
+            "site": self.proposed.fingerprint(),
+        }
+        rev = "a" * 24
+        with (
+            patch.object(
+                network.deployment, "load", return_value=self.site
+            ) as installed,
+            patch.object(network.socket, "gethostname", return_value=self.site.node),
+            patch.object(
+                network,
+                "private",
+                side_effect=lambda path: (
+                    pin.copy()
+                    if path.parent == network.PINS
+                    else {"state": {"revision": rev}}
+                ),
+            ),
+            patch.object(network, "verify_clone") as check,
+            patch.object(
+                network,
+                "staged",
+                return_value=(SimpleNamespace(member=member), pin.copy()),
+            ) as staged,
+        ):
+            self.assertEqual(network.load(vmid).member, member)
+            staged.assert_called_once_with(self.site, member.desktop, rev)
+            for k, v in (
+                ("site", "wrong"),
+                ("uuid", str(uuid4())),
+                ("member", "other"),
+            ):
+                with patch.dict(pin, {k: v}), self.assertRaises(ValueError):
+                    network.load(vmid)
+            installed.return_value = self.proposed
+            staged.reset_mock()
+            with patch.dict(pin, {"site": "wrong"}), self.assertRaises(ValueError):
+                network.load(vmid)
+            staged.assert_not_called()
+            check.assert_called_once()
 
     def test_one_append_only(self):
         target = TOOL["target"]

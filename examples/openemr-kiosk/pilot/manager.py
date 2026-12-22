@@ -449,6 +449,32 @@ def record_application_boot(folder, member, desk, pin, installation):
             activation.persist(target, data)
 
 
+def application_boot(member, desk, root):
+    """Validate the local boot evidence even when the manager VPN is still starting."""
+    from pilot import roster
+
+    member.require_desk(desk)
+    if not member.application:
+        raise ValueError("Expected named application")
+    folder = root / str(member.vmid)
+    roster.check_file(root, folder=True)
+    roster.check_file(folder, folder=True)
+    installed = roster.private(folder / "application.json")
+    clone = roster.private(folder / "clone.json")
+    state = installed["state"]
+    proof = roster.private(folder / "verified-boot.json")
+    digest = hashlib.sha256(json.dumps(installed, sort_keys=True).encode()).hexdigest()
+    if (
+        proof
+        != {"member": member.fingerprint(), "installation": digest, "clone": clone}
+        or clone["vmid"] != member.vmid
+        or clone["uuid"] != desk.uuid
+        or state["asset"] != asset(desk)
+    ):
+        raise ValueError("Different application boot receipt")
+    return installed, clone
+
+
 def application_certificate(
     member, desk, *, root=Path("/root/dod-full-clones"), now=None
 ):
@@ -458,30 +484,17 @@ def application_certificate(
     from cryptography import x509
     from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 
-    from pilot import peer_tls, roster
+    from pilot import peer_tls
 
     member.require_desk(desk)
     if not member.application:
         raise ValueError("Expected named application")
     try:
-        folder = root / str(member.vmid)
-        roster.check_file(root, folder=True)
-        roster.check_file(folder, folder=True)
-        installed = roster.private(folder / "application.json")
-        clone = roster.private(folder / "clone.json")
+        installed, _ = application_boot(member, desk, root)
         state = installed["state"]
-        proof = roster.private(folder / "verified-boot.json")
-        digest = hashlib.sha256(
-            json.dumps(installed, sort_keys=True).encode()
-        ).hexdigest()
         ca = peer_tls.read(peer_tls.CA)
         if (
-            proof
-            != {"member": member.fingerprint(), "installation": digest, "clone": clone}
-            or clone["vmid"] != member.vmid
-            or clone["uuid"] != desk.uuid
-            or state["asset"] != asset(desk)
-            or state["ca"] != hashlib.sha256(ca).hexdigest()
+            state["ca"] != hashlib.sha256(ca).hexdigest()
             or state["manager"] != peer_tls.address()
         ):
             return False
@@ -542,6 +555,7 @@ def inspect_applications(site, primary, desk, apps, provider):
         net = secondary_network.load(str(member.vmid))
         if net.member != member:
             raise ValueError("Unexpected application network")
+        secondary_network.check_services(net)
         secondary_network.check_link(net)
         secondary_network.check_listeners(net)
         report["directory"] &= policy.subject(key) == uid

@@ -48,6 +48,7 @@ def target(current, candidate, label):
 
 
 def run(args):
+    require(not args.managed_network or args.action == "verify")
     site = deployment.load()
     path = args.candidate
     candidate = deployment.load(path)
@@ -95,6 +96,7 @@ def run(args):
             proc,
             dict(
                 action=args.action,
+                managed=args.managed_network,
                 candidate=candidate.settings(),
                 current=site.fingerprint(),
                 desktop=member.desktop,
@@ -142,6 +144,11 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--controller-login", action="store_true")
+    parser.add_argument(
+        "--managed-network",
+        action="store_true",
+        help="Verify over the installed application bridge and leave it running",
+    )
     parser.add_argument("--begin")
     args = parser.parse_args()
     os.umask(0o077)
