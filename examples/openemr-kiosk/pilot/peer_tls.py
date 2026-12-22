@@ -1,4 +1,4 @@
-"""Maintain the private TLS identities of one retained manager and launcher.
+"""Check shared-site certificates or renew a single manager and launcher pair.
 
 Run on the Linux manager. The pinned guest gets this code over SSH and only
 public certificates. Signing keys never leave their original hosts.
@@ -6,6 +6,7 @@ public certificates. Signing keys never leave their original hosts.
 
 import argparse
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -356,6 +357,55 @@ def wake_for_renewal(provider, desk):
     raise RuntimeError("Guest did not reconnect for certificate renewal")
 
 
+def check_site(site, now, days):
+    """Check every installed identity. Never mutate trust during a shared session."""
+    from broker.assignment import changing
+    from pilot import manager as vm
+    from proxmox import prewarm
+
+    require(not changing(CONFIG / "maintenance"), "Roster change pending")
+    primary, desk, apps = vm.clinic_and_apps(site)
+    require(all(m.application for m, _ in apps), "Unsupported clinical roster")
+    assignments = [(primary, desk), *apps]
+    desks = {d.grant: d for _, d in assignments}
+    invocation = prewarm.broker_receipt(desks)
+    for member, assigned in assignments:
+        vm.checked_provider(member, assigned)
+
+    ca = read(CA)
+    root = cert(ca)
+    broker = cert(read(BROKER))
+    ip = address()
+    require(read(TLS / "broker.crt") == broker.public_bytes(PEM), "Broker copy changed")
+    validate(root, broker, ip, now)
+    local_key(CONFIG / "server.key", broker)
+    live(ip, 8445, ca, broker)
+    primary_leaf = cert(read(TLS / "guests.crt"))
+    validate(root, primary_leaf, desk.peer, now)
+    leaves = [broker, primary_leaf]
+    for member, assigned in apps:
+        proof, _ = vm.application_boot(member, assigned, Path("/root/dod-full-clones"))
+        require(
+            proof["state"]["ca"] == hashlib.sha256(ca).hexdigest()
+            and proof["state"]["manager"] == ip,
+            "Application boot proof differs from the broker",
+        )
+        leaf = cert(proof["leaf"].encode("ascii"))
+        validate(root, leaf, assigned.peer, now)
+        leaves.append(leaf)
+    require(
+        not changing(CONFIG / "maintenance")
+        and vm.clinic_and_apps(site) == (primary, desk, apps)
+        and prewarm.broker_receipt(desks) == invocation,
+        "Roster changed during certificate check",
+    )
+    require(
+        min(c.not_valid_after_utc for c in [root, *leaves])
+        > now + timedelta(days=days),
+        "Shared roster renewal due. Schedule coordinated certificate maintenance.",
+    )
+
+
 def manager(args):
     sys.path.insert(0, "/opt/dod-workspace")
     from access import policy
@@ -368,13 +418,20 @@ def manager(args):
         cfg.assignment == "https" and cfg.fingerprint() == args.profile,
         "Manager profile mismatch",
     )
-    provider, desk = vm.target(cfg)
     now = datetime.now(UTC)
-    key = asset(desk)
     require(
         7 <= args.days <= 180 and 1 <= args.renew_before < args.days,
         "Invalid renewal or certificate lifetime",
     )
+    if cfg.additional_desktops:
+        require(args.action == "due", "Shared roster requires coordinated maintenance")
+        check_site(cfg, now, args.renew_before)
+        print(
+            "Verified the live broker and recorded guest certificates. No renewal due."
+        )
+        return
+    provider, desk = vm.target(cfg)
+    key = asset(desk)
     if args.action == "due":
         if not due(now, args.renew_before):
             print("No renewal due.")

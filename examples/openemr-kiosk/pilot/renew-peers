@@ -101,22 +101,35 @@ print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.read_text())).hexdigest())
 INSTALL = r"""set -euo pipefail
 umask 077
 cd /opt/dod-workspace
-python3 -B -c '
+exec 8>/run/dod-peer-tls-install.lock
+flock -n 8
+mode=$(python3 -B -c '
 from pilot import manager, deployment
 import cryptography,sys
 cfg=deployment.load(deployment.MANAGER,owner=0)
 if cfg.assignment!="https" or cfg.fingerprint()!=sys.argv[1]:
     sys.exit("Profile mismatch")
-manager.target(cfg)
-' "$1"
+if cfg.additional_desktops:
+    print("site")
+else:
+    manager.target(cfg)
+    print("single")
+' "$1")
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 cat >"$stage/peer_tls.py"
-python3 -B "$stage/peer_tls.py" check --profile "$1" >/dev/null
-install -m600 "$stage/peer_tls.py" pilot/peer_tls.py
+case "$mode" in
+  site) action=due ;;
+  single) action=check ;;
+  *) exit 1 ;;
+esac
+# The candidate checks the exact full profile and takes the maintenance lock.
+python3 -B "$stage/peer_tls.py" "$action" --profile "$1" --days "$2" --renew-before "$3" >/dev/null
+exec 9>/run/dod-peer-tls.lock
+flock -n 9
 cat >"$stage/dod-peer-tls.service" <<UNIT
 [Unit]
-Description=Renew the private broker and launcher certificates while idle
+Description=Check private desktop certificates and renew a single idle pair
 After=network-online.target dod-workspace.service
 
 [Service]
@@ -138,7 +151,17 @@ AccuracySec=30s
 [Install]
 WantedBy=timers.target
 UNIT
-for f in dod-peer-tls.service dod-peer-tls.timer; do install -m644 "$stage/$f" /etc/systemd/system/; done
+systemd-analyze verify "$stage/dod-peer-tls.service" "$stage/dod-peer-tls.timer"
+backup=$(mktemp -d /root/dod-peer-tls.XXXXXXXX)
+for file in pilot/peer_tls.py /etc/systemd/system/dod-peer-tls.{service,timer}; do
+    if test -e "$file"; then cp -p "$file" "$backup/"; fi
+done
+install -m600 "$stage/peer_tls.py" pilot/peer_tls.py.next
+mv -T pilot/peer_tls.py.next pilot/peer_tls.py
+for f in dod-peer-tls.service dod-peer-tls.timer; do
+    install -m644 "$stage/$f" "/etc/systemd/system/$f.next"
+    mv -T "/etc/systemd/system/$f.next" "/etc/systemd/system/$f"
+done
 systemctl daemon-reload
 systemctl enable dod-peer-tls.timer
 systemctl restart dod-peer-tls.timer
@@ -225,7 +248,12 @@ def main():
             check=True,
             timeout=125,
         )
-        print("Installed certificate timer on the assigned manager.")
+        if cfg.additional_desktops:
+            print(
+                "Installed shared certificate checks. Renewal requires coordinated maintenance."
+            )
+        else:
+            print("Installed certificate timer on the assigned manager.")
         return
     if args.action == "due":
         print(manager("due").strip())

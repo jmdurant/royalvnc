@@ -1,5 +1,6 @@
 """Private workspace certificate renewal, with generated test keys only."""
 
+import hashlib
 import ipaddress
 import os
 import tempfile
@@ -240,6 +241,68 @@ class PeerTLSTests(unittest.TestCase):
         provider.ready.side_effect = RuntimeError("Clone identity changed")
         with self.assertRaisesRegex(RuntimeError, "identity changed"):
             tls.wake_for_renewal(provider, desk)
+
+    def test_shared_timer_checks_all_pins_without_waking_or_writing(self):
+        from proxmox import prewarm
+
+        ctx = self.enterContext
+        primary = SimpleNamespace(application="")
+        extra = SimpleNamespace(application="Workspace status")
+        desk = SimpleNamespace(peer=self.ip, grant="clinic")
+        app = SimpleNamespace(peer=self.ip, grant="other")
+        site = Mock()
+        pairs = (primary, desk, [(extra, app)])
+        ctx(patch.object(tls, "CONFIG", self.path))
+        ctx(patch.object(manager, "clinic_and_apps", return_value=pairs))
+        provider = ctx(patch.object(manager, "checked_provider"))
+        receipt = ctx(patch.object(prewarm, "broker_receipt", return_value="same"))
+        ctx(patch.object(tls, "address", return_value=self.ip))
+        ctx(patch.object(tls, "local_key"))
+        ca = self.ca.public_bytes(tls.PEM)
+        leaf = self.leaf.public_bytes(tls.PEM)
+        ctx(
+            patch.object(
+                tls, "read", side_effect=lambda path: ca if path == tls.CA else leaf
+            )
+        )
+        proof = {
+            "state": {"ca": hashlib.sha256(ca).hexdigest(), "manager": self.ip},
+            "leaf": leaf.decode(),
+        }
+        ctx(patch.object(manager, "application_boot", return_value=(proof, {})))
+        listener = ctx(patch.object(tls, "live"))
+        mutate = ctx(patch.object(tls, "install"))
+        guest = ctx(patch.object(tls, "remote"))
+        tls.check_site(site, self.now, 4)
+        self.assertEqual(provider.call_count, 2)
+        listener.assert_called_once_with(self.ip, 8445, ca, self.leaf)
+        receipt.assert_called_with({"clinic": desk, "other": app})
+        with (
+            patch.dict(proof["state"], manager="100.88.10.5"),
+            self.assertRaisesRegex(ValueError, "boot proof"),
+        ):
+            tls.check_site(site, self.now, 4)
+        with (
+            patch.dict(proof["state"], ca="f" * 64),
+            self.assertRaisesRegex(ValueError, "boot proof"),
+        ):
+            tls.check_site(site, self.now, 4)
+        near = tls.issue(self.leaf, self.key, self.now, 3).public_bytes(tls.PEM)
+        with (
+            patch.dict(proof, leaf=near.decode()),
+            self.assertRaisesRegex(ValueError, "renewal due"),
+        ):
+            tls.check_site(site, self.now, 4)
+        receipt.side_effect = ["a", "b"]
+        with self.assertRaisesRegex(ValueError, "Roster changed"):
+            tls.check_site(site, self.now, 4)
+        (self.path / "maintenance").mkdir()
+        (self.path / "maintenance/roster.pending").touch()
+        with self.assertRaisesRegex(ValueError, "pending"):
+            tls.check_site(site, self.now, 4)
+        guest.assert_not_called()
+        mutate.assert_not_called()
+        provider.return_value.ready.assert_not_called()
 
     def test_no_work_outside_renewal_window(self):
         with patch.object(tls, "read", return_value=self.leaf.public_bytes(tls.PEM)):

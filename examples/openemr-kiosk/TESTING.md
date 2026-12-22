@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 two-application manager restart
+
+Parked the idle rehearsal controller, kept the employee controller and used each guest's idle lock before shutdown. All 27 VMs were stopped. Updated the chooser on the broker, retained the manager configuration, clinic and LaunchAgent backups, unloaded the two Mac agents and gracefully stopped the Proxmox manager. Changed only its memory from 5 to 8 GiB. Validated the configuration, preserved the 52 GiB disk and installed the updated clinic recovery page. Loading the agents brought the manager and both secondary network services back. No Mac reboot took place.
+
+During startup the clinic and proxy approval were initially unavailable. The agents recovered without intervention. All 19 checks, both assignment matches, all nine signed-out routes, the Caddy rehearsal and the Google S256 redirect passed. The local plan admitted both VMs with 5,971 MiB available. The subsequent live requests started OpenEMR and Workspace status seven seconds apart. The clinical request still used stale MFA and issued no clinical token. The second desktop was active with handoff disabled. Power overlap alone does not demonstrate two usable sessions.
+
+The private certificate timer was still pinned to the old one-desktop profile. Updated the [timer installation](pilot/renew-peers) to verify the complete profile, the live broker and the recorded launcher credentials. The manual check and the installed systemd service both passed. The timer remained active with zero failed manager units. The shared check raises an error when renewal is due. Only a single enrolled pair supports unattended replacement. All 699 Python tests passed.
+
 ## December 22 employee chooser and first application session
 
 The tester saw both choices after signing in at the workspace bookmark. Neither VM started on the chooser. Selecting Workspace status started only its assigned VM. The tester confirmed the page worked. The active guest reported a temporary profile, disabled clinical handoff and no clinic service. The broker had no OpenEMR registration for this VM. After the session ended, the kiosk was inactive and the profile directory was gone. The guest stayed powered on while idle.
