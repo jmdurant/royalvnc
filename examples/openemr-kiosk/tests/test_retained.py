@@ -83,6 +83,48 @@ class LoginAgentTests(unittest.TestCase):
         self.assertEqual(set(backup.iterdir()), {backup / name for name in old})
         self.assertEqual(profile.read_text(), "{}")
 
+    def test_upgrade_and_rollback_before_local_controllers_preserve_exact_files(self):
+        agent = self.updater()
+        root = self.base.resolve()
+        incoming = root / "incoming"
+        incoming.mkdir()
+        template = agent["TEMPLATE"]
+        cfg = SimpleNamespace(controller_transport="tailscale")
+        current = dict.fromkeys(agent["FILES"], b"# current\n")
+        earlier = {k: v for k, v in current.items() if k != template}
+        agent["write"](root, earlier)
+        agent["write"](incoming, current)
+        with patch.dict(agent, ROOT=root, HERE=incoming):
+            before = agent["bundle"](root)
+            self.assertEqual(agent["changes"](cfg, before, current), [template])
+            agent["install"](current, before)
+            self.assertEqual(agent["bundle"](root), current)
+            self.assertEqual((root / template).stat().st_mode & 0o777, 0o600)
+            agent["install"](before, current)
+            self.assertEqual(agent["bundle"](root), earlier)
+            self.assertFalse((root / template).exists())
+            (root / template).symlink_to("gone")
+            with self.assertRaises(ValueError):
+                agent["bundle"](root)
+            (incoming / template).unlink()
+            with self.assertRaises(ValueError):
+                agent["bundle"](incoming)
+
+    def test_lima_refresh_requires_the_same_template_as_the_running_instance(self):
+        agent = self.updater()
+        cfg = SimpleNamespace(controller_transport="lima", controller="control-lab")
+        vm = self.base / ".lima" / cfg.controller / "lima.yaml"
+        vm.parent.mkdir(parents=True)
+        vm.write_bytes(b"selected")
+        with patch.object(workspace, "HOME", self.base):
+            for candidate in ({}, {"controller.yaml": b"other"}):
+                with self.assertRaises(ValueError):
+                    agent["changes"](cfg, {}, candidate)
+            self.assertEqual(
+                agent["changes"](cfg, {}, {"controller.yaml": b"selected"}),
+                ["controller.yaml"],
+            )
+
     def test_agent_upgrade_requires_health_from_current_deployment(self):
         agent = self.updater()
         status = self.base / "health.json"

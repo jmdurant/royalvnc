@@ -20,6 +20,7 @@ import workspace
 HERE = Path(__file__).resolve().parent
 ROOT = workspace.BASE
 JOB = "gui/" + str(os.getuid())
+TEMPLATE = "controller.yaml"
 FILES = (
     "workspace.py",
     "deployment.py",
@@ -28,6 +29,7 @@ FILES = (
     "revoke-clinic.php",
     "status_view.py",
     "status.html",
+    TEMPLATE,
 )
 
 
@@ -35,6 +37,9 @@ def bundle(folder):
     data = {}
     for name in FILES:
         path = folder / name
+        if name == TEMPLATE and folder != HERE and not os.path.lexists(path):
+            # Installations and backups made before local controllers had no template.
+            continue
         if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
             raise ValueError("Check the agent code paths")
         if folder != HERE:
@@ -57,6 +62,35 @@ def write(folder, data):
             pending.replace(folder / name)
         finally:
             pending.unlink(missing_ok=True)
+
+
+def install(data, previous):
+    write(ROOT, data)
+    if (
+        TEMPLATE in previous
+        and TEMPLATE not in data
+        and os.path.lexists(ROOT / TEMPLATE)
+    ):
+        # Restore the absence of a template only if this is the expected copy.
+        path = ROOT / TEMPLATE
+        clinic.owned(path)
+        clinic.require(
+            path.stat().st_nlink == 1 and path.read_bytes() == previous[TEMPLATE]
+        )
+        path.unlink()
+    clinic.require(bundle(ROOT) == data)
+
+
+def changes(cfg, old, new):
+    if cfg.controller_transport == "lima":
+        # Never silently change a commissioned VM's trust in its exact template.
+        current = workspace.HOME / ".lima" / cfg.controller / "lima.yaml"
+        clinic.require(
+            TEMPLATE in new
+            and not current.is_symlink()
+            and current.read_bytes() == new[TEMPLATE]
+        )
+    return [name for name in FILES if old.get(name) != new.get(name)]
 
 
 def validate(app):
@@ -156,8 +190,8 @@ def main():
     app = workspace.Workspace(deployment.load())
     old = bundle(ROOT)
     new = bundle(args.restore or HERE)
+    changed = changes(app.cfg, old, new)
     validate(app)
-    changed = [name for name in FILES if old[name] != new[name]]
     print("Changed files", ", ".join(changed) or "none", flush=True)
     if not args.apply or not changed:
         return
@@ -171,8 +205,7 @@ def main():
     try:
         stop_clinic()
         idle(app)
-        write(ROOT, new)
-        clinic.require(bundle(ROOT) == new)
+        install(new, old)
         start()
         validate(app)
     except BaseException:  # noqa: BLE001 - restore prior files even on an interrupted update
@@ -186,7 +219,7 @@ def main():
             == 0
         ):
             stop_clinic()
-        write(ROOT, old)
+        install(old, new)
         start()
         sys.exit(
             "Update failed. Restored the previous code and observed healthy agents."
