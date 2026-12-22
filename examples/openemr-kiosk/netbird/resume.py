@@ -24,7 +24,7 @@ def command(*args):
     ).strip()
 
 
-def select(rows, spec, root, port):
+def select(rows, spec, root, port, *, moved=False):
     """Return only the known failed container ID. No other state authorizes a start."""
     require(
         len(rows) == 3 and spec["name"] == PROJECT and set(spec["services"]) == SERVICES
@@ -40,7 +40,7 @@ def select(rows, spec, root, port):
             and labels["com.docker.compose.project"] == PROJECT
             and labels["com.docker.compose.project.working_dir"] == str(root)
             and labels["com.docker.compose.project.config_files"]
-            == str(root / "compose.yaml")
+            == str(root / ("compose.local.yaml" if moved else "compose.yaml"))
             and row["Config"]["Image"] == image
             and re.fullmatch(r"[\w./:-]+@sha256:[a-f0-9]{64}", image)
             and row["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped"
@@ -72,22 +72,38 @@ def select(rows, spec, root, port):
     return management["Id"]
 
 
-def resume(pilot, fingerprint):
+def resume(pilot, fingerprint, *, moved=False):
     root = Path.cwd()
     cfg = pilot.profile()
     require(
         root == pilot.ROOT
         and cfg.fingerprint() == fingerprint
-        and cfg.domain == "local.example.invalid"
-        and cfg.ssh_user == "dodcontrol"
-        and pilot.configured_origin() == pilot.local_origin()
+        and (
+            (
+                root == Path.home() / "dod-netbird-pilot"
+                and os.getuid() == 1000
+                and cfg.assignment == "https"
+                and not cfg.platform_ip
+                and pilot.configured_origin() == cfg.origin("login")
+                and (root / "private" / "retained-proxy" / "credential.json").is_file()
+            )
+            if moved
+            else (
+                cfg.domain == "local.example.invalid"
+                and cfg.ssh_user == "dodcontrol"
+                and pilot.configured_origin() == pilot.local_origin()
+            )
+        )
         and root.stat().st_uid == os.getuid()
         and not root.stat().st_mode & 0o077
         and not pilot.PRIVATE.is_symlink()
         and not os.path.lexists(pilot.PRIVATE / "tls-rehearsal")
         and not any(pilot.PRIVATE.glob("proxy-test-*"))
     )
-    spec = json.loads(command("docker", "compose", "config", "--format", "json"))
+    extra = ["-f", "compose.local.yaml"] if moved else []
+    spec = json.loads(
+        command("docker", "compose", *extra, "config", "--format", "json")
+    )
     ids = command(
         "docker",
         "ps",
@@ -98,7 +114,7 @@ def resume(pilot, fingerprint):
     ).splitlines()
     require(len(ids) == 3)
     rows = json.loads(command("docker", "inspect", *ids))
-    failed = select(rows, spec, root, cfg.controller_port)
+    failed = select(rows, spec, root, cfg.controller_port, moved=moved)
     if failed is None:
         print("No failed namespace join. Left the controller unchanged.")
         return
@@ -109,13 +125,14 @@ def resume(pilot, fingerprint):
 
 if __name__ == "__main__":
     try:
-        if os.getuid() == 0 or len(sys.argv) != 2:
+        moved = sys.argv[2:] == ["--moved"]
+        if os.getuid() == 0 or (len(sys.argv) != 2 and not moved):
             sys.exit("Run as the controller owner with its profile fingerprint")
         sys.path.insert(0, str(Path.cwd()))
         import pilot
 
         with (pilot.PRIVATE / ".lab-maintenance.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            resume(pilot, sys.argv[1])
+            resume(pilot, sys.argv[1], moved=moved)
     except Exception as error:  # noqa: BLE001 - never write Docker output or operator inputs to the journal
         sys.exit(f"Controller startup check failed ({type(error).__name__})")

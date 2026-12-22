@@ -197,7 +197,9 @@ def main():
     app = workspace.Workspace(deployment.load())
     old = bundle(ROOT)
     new = bundle(args.restore or HERE)
-    changed = changes(app.cfg, old, new)
+    changed = changes(app.local or app.cfg, old, new)
+    if app.local and b"def local_binding(" not in new["workspace.py"]:
+        raise ValueError("Move the controller back before restoring remote-only agents")
     validate(app)
     print("Changed files", ", ".join(changed) or "none", flush=True)
     if not args.apply or not changed:

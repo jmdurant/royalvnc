@@ -12,6 +12,7 @@ Use this runbook for a private, synthetic pilot. The names, addresses, IDs and p
 | Code or module update | Verify the kit and run current tests below. Install only the changed component. | Original baseline and rollback copy |
 | Directory unavailable | Inspect the timer and policy results before considering consent again. | Existing OAuth client and credentials |
 | Lost manager or new isolated installation | Follow the one-time steps below with new keys. Keep old resources isolated until recovery is verified. | Unassigned template, verified code and private build inputs |
+| Move the existing single-desktop controller to the Mac | Use the [retained controller transfer](CONTROLLER-MOVE.md) and a dedicated VM. | Existing deployment, peers, user assignments, callbacks, TLS names and original Linux volume |
 | Additional employee | Plan a new assignment and network capacity. Do not copy an enrolled machine. | Current desk and its identity |
 
 ## Inventory and one-time prerequisites

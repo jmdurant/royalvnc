@@ -1,0 +1,207 @@
+"""Verify the offline controller copy, existing identity and Mac-only browser path."""
+
+import io
+import json
+import tarfile
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from netbird import mac_gateway
+from pilot import controller_move as move
+from pilot import deployment, workspace
+
+
+class ControllerMoveTests(unittest.TestCase):
+    def setUp(self):
+        self.site = replace(
+            deployment.load(move.ROOT / "pilot/deployment.example.json"),
+            assignment="https",
+            domain="employee.example.org",
+            zone="example.org",
+            desktop="chart",
+            https_port=22443,
+        )
+        self.target = replace(
+            self.site,
+            controller="retained-mac",
+            controller_transport="lima",
+            ssh_user="ops",
+        )
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+
+    def test_binding_changes_only_the_controller_location(self):
+        file = self.base / "controller-local.json"
+        self.assertIsNone(workspace.local_binding(self.site, file))
+        file.write_text(json.dumps(move.binding(self.site, self.target)))
+        file.chmod(0o600)
+        self.assertEqual(workspace.local_binding(self.site, file), self.target)
+        with self.assertRaises(ValueError):
+            workspace.local_binding(replace(self.site, desktop="changed"), file)
+        with (
+            patch.object(workspace, "BASE", self.base),
+            patch.object(deployment, "MAC", file),
+            patch.object(deployment, "load", return_value=self.site),
+        ):
+            app = workspace.Workspace(self.site)
+            self.assertEqual(app.cfg.fingerprint(), self.site.fingerprint())
+            with (
+                patch.object(
+                    workspace, "local_ssh", return_value=(["ssh"], "vm")
+                ) as ssh,
+                patch.object(app, "manager_ssh", return_value=["ssh"]),
+            ):
+                first, _ = app.supervisor_links()
+                ssh.assert_called_once_with(
+                    self.target.controller, self.site.manager, "ops"
+                )
+                self.assertIn("127.0.0.1:22443:127.0.0.3:22443", first)
+                self.assertNotIn("127.0.0.1:22443:127.0.0.1:22443", first)
+            with (
+                patch.object(
+                    workspace.socket,
+                    "gethostbyname_ex",
+                    return_value=("test", [], ["127.0.0.1"]),
+                ),
+                patch.object(workspace, "output", return_value="204") as command,
+            ):
+                self.assertTrue(app.probe("workspace"))
+                self.assertEqual(command.call_count, 1)
+                self.assertEqual(command.call_args.args[0][0], "/usr/bin/curl")
+            with patch.object(
+                workspace.socket,
+                "gethostbyname_ex",
+                return_value=("test", [], ["100.75.10.1"]),
+            ):
+                self.assertFalse(app.probe("workspace"))
+        file.chmod(0o644)
+        with self.assertRaises(ValueError):
+            workspace.local_binding(self.site, file)
+
+    def test_local_names_round_trip_without_changing_unrelated_names(self):
+        original = "127.0.0.1 localhost\n10.1.2.3 other.example.org\n"
+        local = move.edit_hosts(original, self.site, True)
+        self.assertEqual(move.edit_hosts(local, self.site, True), local)
+        self.assertEqual(move.edit_hosts(local, self.site, False), original)
+        for name in self.site.plan()["dns"]:
+            self.assertEqual(local.count(name), 1)
+        with self.assertRaises(ValueError):
+            move.edit_hosts(
+                original + "127.0.0.1 CHART.EMPLOYEE.EXAMPLE.ORG.\n", self.site, True
+            )
+        with self.assertRaises(ValueError):
+            move.edit_hosts(local + local, self.site, False)
+
+    def test_disallow_foreign_or_incomplete_volume(self):
+        def volume(names):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w") as archive:
+                for name in names:
+                    info = tarfile.TarInfo(name)
+                    info.size = 16
+                    archive.addfile(info, io.BytesIO(b"SQLite format 3\x00"))
+            return data.getvalue()
+
+        files = ["./store.db", "./idp.db", "./access_logs.db", "./events.db"]
+        self.assertEqual(len(move.check_backup(volume(files))), 4)
+        for invalid in (
+            files[:-1],
+            files + ["./store.db"],
+            files + ["../store.db"],
+            files + ["./store.db-wal"],
+            files + ["./other"],
+        ):
+            with self.assertRaises(ValueError):
+                move.check_backup(volume(invalid))
+
+    def test_gateway_preserves_private_clinic_and_certificate_boundaries(self):
+        path = move.ROOT / "pilot"
+        config = mac_gateway.caddy((path / "Caddyfile").read_text(), self.site)
+        for host in self.site.plan()["dns"]:
+            self.assertIn(f"https://{host}:22443", config)
+        self.assertEqual(config.count("tls /run/site/"), 4)
+        self.assertEqual(config.count("127.0.0.1 {$DOD_CONTROLLER_IP}"), 1)
+        self.assertNotIn("CLOUDFLARE", config)
+        self.assertIn(
+            "expression " + chr(96) + '{http.request.local.host} == "127.0.0.1"', config
+        )
+        self.assertIn("respond @clinic 403", config)
+        compose = mac_gateway.edge_compose((path / "edge-compose.yaml").read_text())
+        self.assertNotIn("DNS_FILE", compose)
+        self.assertIn("./private/site:/run/site:ro", compose)
+
+    def test_verify_new_original_never_starts_while_destination_uncertain(self):
+        with (
+            patch.object(move, "BINDING", self.base / "controller-local.json"),
+            patch.object(move, "BASE", self.base),
+            patch.object(move, "preflight"),
+            patch.object(move, "verify_files"),
+            patch.object(move, "hosts"),
+            patch("pilot.observe.drained"),
+            patch.object(workspace.Workspace, "employees", return_value={"running": 0}),
+            patch.object(move, "remote", return_value=b"created"),
+            patch.object(
+                move, "status", return_value=[["running", "unless-stopped"]] * 6
+            ),
+            patch.object(move, "stop_original"),
+            patch.object(move, "volume", side_effect=RuntimeError()),
+            patch.object(move, "stop_new", side_effect=ValueError("unknown")),
+            patch.object(move, "restore_original") as restart,
+        ):
+            (self.base / "credentials.tar").write_bytes(b"test")
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                move.private_move(self.site, self.target, None, None)
+            restart.assert_not_called()
+
+    def test_rehearsal_cannot_touch_staged_or_installed_employee_vm(self):
+        with patch.object(workspace, "BASE", self.base):
+            folder = self.base / "controller-local"
+            folder.mkdir()
+            (folder / "destination.json").write_text(json.dumps(self.target.settings()))
+            (folder / "credentials.tar").touch()
+            with self.assertRaises(ValueError):
+                workspace.require_lab_machine(self.site, self.target.controller)
+            workspace.require_lab_machine(self.site, "separate-vm")
+            (folder / "credentials.tar").unlink()
+            file = self.base / "controller-local.json"
+            file.write_text(json.dumps(move.binding(self.site, self.target)))
+            file.chmod(0o600)
+            with self.assertRaises(ValueError):
+                workspace.local_operator(self.site, self.target.controller)
+
+    def test_staged_browser_only_forwards_browser_traffic(self):
+        from pilot import operator_listener
+
+        with patch.object(operator_listener, "_connection") as listener:
+            with operator_listener.staged_browser(self.target, ["ssh"], "host") as ip:
+                self.assertEqual(str(ip), "127.0.0.1")
+            listener.assert_called_once_with(
+                ["ssh"], "host", "127.0.0.1", 22443, "127.0.0.1:22443:127.0.0.3:22443"
+            )
+            with (
+                self.assertRaises(ValueError),
+                operator_listener.staged_browser(self.site, ["ssh"], "host"),
+            ):
+                pass
+
+    def test_new_desktop_during_approval_restores_names_without_stopping_services(self):
+        with (
+            patch.object(move, "BASE", self.base),
+            patch.object(move, "BINDING", self.base / "binding"),
+            patch.object(move, "preflight"),
+            patch.object(move, "hosts") as hosts,
+            patch("pilot.observe.drained"),
+            patch.object(workspace.Workspace, "employees", return_value={"running": 1}),
+            patch.object(move, "stop_original") as stop,
+            patch.object(move, "stop_new") as rollback,
+        ):
+            (self.base / "credentials.tar").write_bytes(b"x")
+            with self.assertRaises(ValueError):
+                move.private_move(self.site, self.target, None, None)
+            self.assertEqual([c.args[1] for c in hosts.call_args_list], [True, False])
+            stop.assert_not_called()
+            rollback.assert_not_called()

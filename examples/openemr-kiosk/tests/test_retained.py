@@ -55,7 +55,7 @@ class LoginAgentTests(unittest.TestCase):
         profile = root / "deployment.json"
         profile.write_text("{}")
         versions = []
-        app = Mock()
+        app = Mock(local=None)
         verify = Mock(side_effect=[None, ValueError("health failed")])
         with (
             patch.dict(

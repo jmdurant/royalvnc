@@ -86,6 +86,30 @@ def forward(cfg, ssh, host, target, *, local=False):
     ip = preflight(cfg, local=local)
     port = cfg.https_port
     spec = forwarding(cfg, ip, target, local=local)
+    with _connection(ssh, host, ip, port, spec):
+        yield ip
+    require(preflight(cfg, local=local) == ip)
+
+
+@contextlib.contextmanager
+def staged_browser(cfg, ssh, host):
+    """Use only the public browser listener of a staged Mac controller."""
+    require(
+        cfg.controller_transport == "lima"
+        and cfg.assignment == "https"
+        and not cfg.platform_ip
+        and not cfg.additional_desktops
+        and 1024 <= cfg.https_port <= 65535
+    )
+    port = cfg.https_port
+    ip = "127.0.0.1"
+    spec = f"{ip}:{port}:{lab_gateway.INNER}:{port}"
+    with _connection(ssh, host, ip, port, spec):
+        yield ipaddress.IPv4Address(ip)
+
+
+@contextlib.contextmanager
+def _connection(ssh, host, ip, port, spec):
     # The VM command also bounds the lifetime if the parent is interrupted.
     cmd = [*ssh, "-4", "-L", spec, host, "printf 'ready\\n'; exec sleep 35"]
     with subprocess.Popen(
@@ -118,7 +142,6 @@ def forward(cfg, ssh, host, target, *, local=False):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-    require(preflight(cfg, local=local) == ip)
 
 
 def loopback(cfg, ssh, host, certs, check):

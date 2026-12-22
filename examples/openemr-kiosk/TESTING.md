@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 retained controller copy
+
+The [transfer procedure](pilot/CONTROLLER-MOVE.md) prepared a dedicated Apple Silicon Linux VM on the encrypted internal Mac disk. The installed profile and VM assignments are unchanged. The new machine has its own SSH host key. All 34 private deployment files matched the retained archive and all 16 code files matched the checkout. The database is excluded from this comparison and requires a cold transfer. No public DNS, Google project, enrollment or certificate trust settings changed.
+
+The gateway verified all four original HTTPS names inside Linux, including the login path from the controller network. On the Mac the real browser port reached the same four names over a pinned loopback connection. It returned 204 for the four TLS probes and 403 for the private clinic status, site, API and token requests. After a graceful stop of the destination VM, the supervisor startup routine returned in 8.9 seconds. The Mac browser checks finished at 9.2 seconds from that start. Three gateway services recovered automatically. The destination management container remained in the created state with automatic restart disabled. This measures a staged gateway restart only. The Mac did not reboot.
+
+The administrator prompt for local hostname resolution expired before the transfer. The original six pilot services were still running, the Mac hosts file had no new entry, and neither the binding nor a cold database copy existed. The refreshed Mac agents passed 19 service checks and five signed-out routes with zero desktops running. The repeatable preflight passed again. [Resume from preflight](pilot/CONTROLLER-MOVE.md#resume-a-prepared-transfer) with the enrolled controller still on Alienware. The local controller startup with a restored database, signed-out Google response, employee MFA, search, logout and live rollback remain to be verified.
+
 ## December 22 local and remote browser access
 
 The [single-Mac HTTPS test](pilot/LOCAL-CONTROLLER.md#choose-how-to-reach-the-mac) passed with the synthetic controller and no VPN calls in the test. The Mac bound its loopback address and forwarded only to the two browser listeners inside Linux, one at a time. Direct and platform Caddy passed the same four hostname checks, discovery, five sign-in redirects, private route denials and rejection of a mismatched certificate as the socket tests. The installed employee pilot continued to run separately.

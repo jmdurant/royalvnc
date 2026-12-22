@@ -46,6 +46,24 @@ class ReaderTests(unittest.TestCase):
             ],
         }
         proxy_source.verify_helper(info, identity, image, profile)
+        classic = dict(info, Image="sha256:" + "e" * 64)
+        for resolved in (classic["Image"], digest, "invalid"):
+            with (
+                self.subTest(resolved=resolved),
+                patch.object(
+                    proxy_source.subprocess,
+                    "check_output",
+                    side_effect=[json.dumps([classic]).encode(), resolved + "\n"],
+                ) as inspect,
+            ):
+                if resolved == classic["Image"]:
+                    self.assertEqual(
+                        proxy_source.helper(identity, image, profile), identity
+                    )
+                else:
+                    with self.assertRaises(ValueError):
+                        proxy_source.helper(identity, image, profile)
+                self.assertEqual(inspect.call_args.args[0][-1], image)
         for path, value in (
             (("Id",), "d" * 64),
             (("Image",), "other"),

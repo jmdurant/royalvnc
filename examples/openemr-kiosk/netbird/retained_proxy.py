@@ -228,6 +228,11 @@ def launch(cfg, record):
         "--name",
         name,
         "--network=host",
+        *(
+            ["--add-host", cfg.host("login") + ":127.0.0.3"]
+            if (pilot.ROOT / "compose.local.yaml").is_file()
+            else []
+        ),
         "--restart=unless-stopped",
         "--label",
         "dod.profile=" + cfg.fingerprint(),

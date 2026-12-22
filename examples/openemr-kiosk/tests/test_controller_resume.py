@@ -89,6 +89,22 @@ class RecoveryTests(unittest.TestCase):
         ):
             resume.resume(self.pilot, self.cfg.fingerprint())
 
+    def test_moved_controller_requires_its_own_compose_file(self):
+        def identify(moved):
+            return resume.select(
+                self.rows, self.spec, self.root, self.port, moved=moved
+            )
+
+        with self.assertRaises(ValueError):
+            identify(True)
+        for row in self.rows:
+            row["Config"]["Labels"]["com.docker.compose.project.config_files"] = str(
+                self.root / "compose.local.yaml"
+            )
+        self.assertEqual(identify(True), self.rows[2]["Id"])
+        with self.assertRaises(ValueError):
+            identify(False)
+
     @patch.object(resume, "command")
     def test_retry_only_existing_management_and_check_issuer(self, command):
         self.run_check(command)

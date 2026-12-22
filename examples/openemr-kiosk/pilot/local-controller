@@ -919,6 +919,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     site = deployment.load()
+    workspace.require_lab_machine(site, args.machine)
     cfg = profile(site, args.machine)
     creating = args.command in ("create", "create-operator")
     if creating != (args.disk_root is not None):
@@ -931,7 +932,11 @@ def main():
         parser.error("Supply --binary or --image only for an edge check")
     peer = None
     if args.from_controller:
-        if args.command != "vpn-operator" or site.controller_transport != "tailscale":
+        if (
+            args.command != "vpn-operator"
+            or site.controller_transport != "tailscale"
+            or workspace.Workspace(site).local
+        ):
             parser.error(
                 "Use --from-controller with vpn-operator and a remote pilot only"
             )

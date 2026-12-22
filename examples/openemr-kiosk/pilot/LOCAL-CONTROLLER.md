@@ -301,6 +301,8 @@ After all tests are idle, park only the candidate with `limactl stop "$NEXT"`. R
 
 ## Moving the employee bookmark later
 
+For the retained single-desktop site, use the [offline controller transfer](CONTROLLER-MOVE.md). Its dedicated VM has the enrolled credentials and must never be used for a lab exercise. See the [current transfer status](../TESTING.md#december-22-retained-controller-copy). The alternative below commissions a new deployment.
+
 1. Keep the distributed installation as a rollback target. Choose a tested offline migration or a separate site with fresh identities. Never run two copies of a controller database. Leave this synthetic lab available for future tests.
 2. Provide a private listener reachable before NetBird sign-in. Select [direct or platform Caddy](CADDY.md). The [operator setup](#prepare-a-separate-controller-operator) aligns the controller login, proxy UID and permissions. Use a separate, reviewed employee profile. Never transfer rehearsal keys or use an example domain as a live issuer. The current gateway installer expects a Tailscale address on the Linux gateway. The Mac's own VPN address does not automatically belong to its VM.
 3. The supervisor accepts `"controller_transport": "lima"`, with `controller` set to the separate VM name and `ssh_user` set to its Lima login. Pin the host while it is still separate from the installed site. Verify the private gateway, clinic sockets, route reader, proxy and the [full profile](SETUP.md#configure-a-site) on the candidate. The default remote transport remains available. The lab commands intentionally refuse a commissioned employee controller.

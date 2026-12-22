@@ -322,14 +322,14 @@ LIMITS = [
 IDLE = ["/usr/bin/sleep", "infinity"]
 
 
-def verify_helper(info, identity, image, profile, *, running=True):
+def verify_helper(info, identity, image, profile, *, running=True, resolved=None):
     """Pin the idle container by ID, not by its recyclable name."""
     host, cfg = info["HostConfig"], info["Config"]
     (mount,) = info["Mounts"]
     if not (
         re.fullmatch("[0-9a-f]{64}", identity)
         and info["Id"] == identity
-        and info["Image"] == image.split("@")[1]
+        and info["Image"] == (resolved or image.split("@")[1])
         and cfg["Image"] == image
         and cfg["Labels"]["dod.reader.profile"] == profile
         and cfg["User"] == UID
@@ -359,7 +359,18 @@ def helper(identity, image, profile, *, running=True):
     (info,) = json.loads(
         subprocess.check_output(["docker", "container", "inspect", identity], timeout=3)
     )
-    verify_helper(info, identity, image, profile, running=running)
+    # Docker's containerd store may report the pinned manifest, while
+    # the classic store records the selected architecture's image config ID.
+    resolved = None
+    if info["Image"] != image.split("@")[1]:
+        resolved = subprocess.check_output(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            timeout=3,
+            text=True,
+        ).strip()
+        if not re.fullmatch("sha256:[0-9a-f]{64}", resolved):
+            raise ValueError("Unexpected local reader image identity")
+    verify_helper(info, identity, image, profile, running=running, resolved=resolved)
     return identity
 
 

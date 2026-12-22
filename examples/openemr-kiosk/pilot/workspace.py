@@ -459,9 +459,21 @@ def local_ssh(machine, manager, user):
     ], user + "@" + alias
 
 
-def local_operator(site, machine):
-    if machine in (site.controller, site.manager):
+def require_lab_machine(site, machine):
+    reserved = {site.controller, site.manager}
+    binding = BASE / "controller-local.json"
+    if os.path.lexists(binding):
+        reserved.add(local_binding(site, binding).controller)
+    # The destination has live material even before the binding is installed.
+    folder = BASE / "controller-local"
+    if os.path.lexists(folder / "credentials.tar"):
+        reserved.add(deployment.load(folder / "destination.json").controller)
+    if machine in reserved:
         raise ValueError("Choose a separate controller lab")
+
+
+def local_operator(site, machine):
+    require_lab_machine(site, machine)
     row = lima_controller(machine, site.manager)
     from dataclasses import replace
 
@@ -475,9 +487,58 @@ def local_operator(site, machine):
     )
 
 
+def local_binding(cfg, path):
+    """The machine running an enrolled site can change without reassigning guests."""
+    from dataclasses import replace
+
+    if not os.path.lexists(path):
+        return None
+    info = path.lstat()
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or info.st_uid != os.getuid()
+        or info.st_nlink != 1
+        or info.st_mode & 0o077
+        or info.st_size > 2048
+    ):
+        raise ValueError("Check the private local controller binding")
+    data = json.loads(path.read_bytes(), object_pairs_hook=deployment.unique)
+    if (
+        not isinstance(data, dict)
+        or set(data) != {"profile", "controller", "ssh_user"}
+        or cfg.controller_transport != "tailscale"
+        or cfg.assignment != "https"
+        or cfg.platform_ip
+        or cfg.additional_desktops
+        or cfg.https_port < 1024
+        or data["profile"] != cfg.fingerprint()
+        or data["controller"] == cfg.controller
+    ):
+        raise ValueError("Binding does not match this enrolled site")
+    target = replace(
+        cfg,
+        controller_transport="lima",
+        controller=data["controller"],
+        ssh_user=data["ssh_user"],
+    )
+    operator_template(b"", target.ssh_user)
+    return target
+
+
 class Workspace:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.local = None
+        binding = BASE / "controller-local.json"
+        if (
+            os.path.lexists(binding)
+            and getattr(cfg, "controller_transport", None) == "tailscale"
+            and deployment.MAC.exists()
+        ):
+            installed = deployment.load()
+            if installed.fingerprint() == cfg.fingerprint():
+                self.local = local_binding(cfg, binding)
         self.desk = BASE / cfg.desktop
         self.ssh_config = HOME / ".lima" / cfg.manager / "ssh.config"
 
@@ -564,12 +625,13 @@ class Workspace:
         )
 
     def ensure_controller(self):
-        if self.cfg.controller_transport != "lima":
+        target = self.local or self.cfg
+        if target.controller_transport != "lima":
             return
-        machine = self.cfg.controller
+        machine = target.controller
         row = lima_controller(machine, self.cfg.manager)
         controller_key(machine)
-        if self.cfg.ssh_user != row["config"]["user"]["name"]:
+        if target.ssh_user != row["config"]["user"]["name"]:
             raise ValueError("Check the configured controller operator")
         if row["status"] == "Stopped":
             disk = (HOME / ".lima" / machine / "disk").resolve(strict=True)
@@ -587,8 +649,9 @@ class Workspace:
             raise ValueError("Different controller host")
 
     def controller_ssh(self):
-        if self.cfg.controller_transport == "lima":
-            return local_ssh(self.cfg.controller, self.cfg.manager, self.cfg.ssh_user)
+        target = self.local or self.cfg
+        if target.controller_transport == "lima":
+            return local_ssh(target.controller, target.manager, target.ssh_user)
         peers = json.loads(output(["/usr/local/bin/tailscale", "status", "--json"]))[
             "Peer"
         ]
@@ -626,8 +689,14 @@ class Workspace:
             ):
                 raise ValueError("Untrusted manager relay directory")
             extra = relay_flags(self.cfg, BASE, MANAGER_LINKS, manager=True)
+        browser = []
+        if self.local:
+            # The VM's .1 listener permits private clinic operations. Mac
+            # browsers must reach only the separate .3 listener in the VM.
+            port = self.cfg.https_port
+            browser = ["-L", f"127.0.0.1:{port}:127.0.0.3:{port}"]
         return [
-            [*ssh, "-N", "-L", forward(self.cfg.controller_port), host],
+            [*ssh, "-N", "-L", forward(self.cfg.controller_port), *browser, host],
             [
                 *manager,
                 "-N",
@@ -841,7 +910,9 @@ class Workspace:
                 )
         host = self.cfg.host(label)
         origin = self.cfg.origin(label)
-        if self.cfg.platform_ip:
+        if self.local:
+            ip = "127.0.0.1"
+        elif self.cfg.platform_ip:
             ip = self.cfg.platform_ip
         elif self.cfg.controller_transport == "lima":
             # The browser must reach the gateway on its own VPN interface.
@@ -851,7 +922,8 @@ class Workspace:
         else:
             ip = output(["/usr/local/bin/tailscale", "ip", "-4", self.cfg.controller])
         if (
-            not self.cfg.platform_ip
+            not self.local
+            and not self.cfg.platform_ip
             and ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10")
         ) or set(socket.gethostbyname_ex(host)[2]) != {ip}:
             return False
