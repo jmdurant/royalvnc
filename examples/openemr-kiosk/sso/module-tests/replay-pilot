@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge) ;;
-    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge|--pair-vms) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--pair|--pair-edge|--pair-vms [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -34,15 +34,10 @@ if [ "$1" = --check ]; then exit 0; fi
 
 # Use the cached dependencies. The clinic creates a new local socket and keys.
 export COMPOSER_DISABLE_NETWORK=1
-unset DOD_PAIR_EDGE
-if [ "$1" = --pair-edge ]; then
-    export DOD_PAIR_EDGE=1
-    set -- --pair
-fi
 driver="$here/run-lab"
 scopes=oauth-client-profiles.json
 case "$1" in
-    --search-only|--pair)
+    --search-only|--pair|--pair-edge|--pair-vms)
         : "${DOD_SEARCH_CANDIDATE:?Set the absolute path to the isolated search-only candidate}"
         [[ "$DOD_SEARCH_CANDIDATE" == /* ]] || exit 2
         scopes="$DOD_SEARCH_CANDIDATE/oauth-client-profiles.json"
@@ -56,7 +51,7 @@ expected=limit(json.loads(Path("oauth-client-profiles.json").read_bytes()))
 if json.loads(Path(sys.argv[1]).read_bytes())!=expected:
     raise SystemExit("Expected the isolated search-only profile from the provider build")
 PY
-        if [ "$1" = --pair ]; then set -- --pair; else set --; fi
+        if [ "$1" = --search-only ]; then set --; else set -- "$1"; fi
         ;;
     --module) driver=./baseline/sso/module-tests/run-lab; set -- ;;
     --current) set -- ;;

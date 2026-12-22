@@ -47,10 +47,10 @@ with tempfile.TemporaryDirectory(prefix="dod-pair-", dir="/tmp") as tmp:
          "--entrypoint","/usr/bin/timeout",image,"240","caddy","run","--config","/test/Caddyfile","--adapter","caddyfile"]
     with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL) as process:
         try:
-            until=time.monotonic()+25
+            until=time.monotonic()+50
             while not all((folder/"ingress"/name).is_socket() for name in request["sockets"]):
                 if process.poll() is not None or time.monotonic()>until:
-                    raise ValueError("Isolated edge did not start")
+                    raise ValueError(f"Isolated edge did not start (docker exit {process.poll()})")
                 time.sleep(.1)
             print(json.dumps([tmp,(root/"test.crt").read_text()]),flush=True)
             if select.select([sys.stdin],[],[],210)[0]:
@@ -124,7 +124,7 @@ def isolated_edge(root, shared, employees):
         try:
             proc.stdin.write(json.dumps(request) + "\n")
             proc.stdin.flush()
-            if not select.select([proc.stdout], [], [], 65)[0]:
+            if not select.select([proc.stdout], [], [], 100)[0]:
                 raise TimeoutError("Waiting for private edge")
             reply = proc.stdout.readline(8192)
             if not reply:
@@ -133,6 +133,7 @@ def isolated_edge(root, shared, employees):
             if not re.fullmatch(r"/tmp/dod-pair-[a-zA-Z0-9_]{8}", remote):
                 raise ValueError("Untrusted private socket path")
             edge.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            edge.cert = cert
             edge.context.load_verify_locations(cadata=cert)
             forwards = []
             for path in edge.sockets.values():

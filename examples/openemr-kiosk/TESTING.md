@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 21 two Proxmox guests on one clinic
+
+The [paired VM drill](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) used two dedicated linked clones, each with two virtual CPUs and 1152 MiB RAM. The two bridges have separate network namespaces and no default route. Each test client verified the HTTPS certificate and its own VM identity. Both rejected browser and token endpoints, unsigned requests and the other clinician's bearer. Two overlapping authorizations produced separate empty search receipts and distinct OpenEMR audit users.
+
+The first setup waited for end-of-input before acknowledging the relay. Switched to one startup record and reserved EOF for shutdown. A later attempt timed out starting the test container. Extended the startup allowance. Checked the protected enrollment markers before dropping privileges, keeping the requests unprivileged. The first successful run observed three local broker denials in 5.4 ms and the refused VM retry and completed cleanup by 2.123 seconds. These times include test transport and observation overhead. The second clinician could still search. Disabling that clinician in the empty clinic revoked the remaining access and refresh credentials. No persistent consent remained.
+
+Both relays, the isolated proxy and the temporary clinic were closed. Gracefully shut down both VMs, verified removal of their network namespaces, bridges and temporary sockets, and kept the clones. All 19 health and five signed-out route checks passed with the commissioned desktop still off. Google responses, Directory changes and guest lease events were fixtures. The Proxmox guests made the HTTPS API requests. The test did not run two live Google logins or two Flutter browsers.
+
+Restarted the same two test guests with the new startup readiness checks. The full replay passed a second time. Local suspension checks again took 5.4 ms. The refused VM retry and cleanup were observed by 2.131 seconds. The local suite passed 289 tests, including rollback after a partial pair startup.
+
 ## December 21 paired clinic over HTTPS
 
 Used the [private proxy drill](sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians) on the Mac and Alienware with the running pilot's Caddy 2.11.9 image in a separate, networkless container. The first attempt established all four TLS connections but stopped before consent because the client compared a string with a path. Keeping paths typed until the Unix socket call fixed it. The next complete run passed separate browser and broker routing, two distinct API sockets, overlapping grants, crossed token denials, separate empty search receipts and two distinct OpenEMR audit users.

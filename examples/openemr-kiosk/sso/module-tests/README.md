@@ -37,7 +37,38 @@ sso/module-tests/replay-pilot --pair-edge "$KIT"
 
 The [route renderer](../../pilot/clinic_routes.py) binds separate [Caddy Unix listeners](https://caddyserver.com/docs/caddyfile/directives/bind) for the browser, broker and each assignment. Each desktop has one fixed API upstream. The [edge drill](pair_edge.py) uses separate SSH forwards and verifies TLS on every connection against a fresh, disposable certificate. No system trust changes, published ports, deployed keys or DNS token are involved. The container has no network adapter. Only its temporary links to the empty test database carry requests. Expect both employees to search despite incorrect incoming routing headers, denials on crossed tokens, a successful second employee search after the first is suspended and a final cleanup message.
 
-The single-guest installer still uses one combined socket. Keep these routes separate from the deployed edge. Do not give a desktop access to another guest's socket, the broker socket or the entire links directory. Verify real guest transport and concurrent Google sessions separately before any multi-user rollout.
+The single-guest installer still uses one combined socket. Keep these routes separate from the deployed edge. Do not give a desktop access to another guest's socket, the broker socket or the entire links directory.
+
+### Search from two isolated Proxmox guests
+
+Use the same Mac environment as the private proxy test. Work from `examples/openemr-kiosk` with the retained manager running, its unassigned template stopped, at least 3,050,000 KiB available on the manager and space for the temporary Mac clinic. The manager needs `socat`, `iproute2`, the QEMU guest agent on the template and the pinned SSH setup. Keep the [offline browser pair](../../tests/OFFLINE-PAIR.md) separate. Never attach those guests or an enrolled desktop to this test.
+
+Set up the shell function below. It runs the [management helper](../../tests/clinic_guests.py) on the manager selected by the local deployment profile. If a different test subnet is needed, export `DOD_PAIR_PREFIX` as a /30 inside TEST-NET-1 before creating the pair and use the same value throughout.
+
+```sh
+MANAGER=$(python3 -B -c 'from pilot.deployment import load; print(load().manager)')
+TEMPLATE=$(python3 -B -c 'from pilot.deployment import load; print(load().template)')
+clinic_guests() {
+    limactl shell --workdir=/tmp "$MANAGER" -- sudo -n python3 -IBu - \
+        --prefix "${DOD_PAIR_PREFIX:-192.0.2.0/30}" "$@" < tests/clinic_guests.py
+}
+```
+
+Only for a new pair, run `clinic_guests create "$TEMPLATE"` once. Record the two printed VM numbers privately as `A` and `B`. If interrupted, inspect those IDs before creating anything else. For repeat runs, use the stopped `dod-clinic-<id>` clones. Keep their base template.
+
+```sh
+(
+    set -eu
+    clinic_guests start "$A" "$B"
+    trap 'clinic_guests stop "$A" "$B"' EXIT
+    clinic_guests check "$A" "$B"
+    DOD_PAIR_VMS="$A,$B" sso/module-tests/replay-pilot --pair-vms "$KIT"
+)
+```
+
+Startup waits for the guest agent and cloud-init. The [guest probes](pair_vms.py) check each machine's UUID, network and enrollment state. Each guest has its own private bridge and Linux network namespace with no default route. Both can use the same address because neither link is shared. A temporary relay in each namespace goes to just that assignment's HTTPS API listener. It cannot select an upstream by changing request headers. The probe runs unprivileged, checks the disposable certificate and receives only the synthetic test bearer on guest-agent standard input. It checks the empty response inside the guest. Expect distinct audit users, crossed-token rejection and successful searches by the second clinician after the first loses access.
+
+Confirm both relays, temporary proxy and clinic close, and both VMs stop. After an interruption check for active relays first and rerun `clinic_guests stop "$A" "$B"`. It refuses active relays, unexpected bridge peers and forced shutdown. No guest disk is deleted. The test uses synthetic Google responses and simulated lease changes. It does not exercise two Flutter sessions, the deployed NetBird routes or live Directory suspension.
 
 To replay the saved provider baseline on the pilot Mac without a live login, use the [private kit and verification command](../../PILOT-PLAN.md#keep-the-harness-between-runs). Preserve the template directories in the optional modules, including hidden placeholders. Keep the kit separate from every run's temporary clinic and credentials.
 

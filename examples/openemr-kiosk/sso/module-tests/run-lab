@@ -11,7 +11,21 @@ if [ "$(id -u)" = 0 ]; then echo 'Run as a non-root local user.' >&2; exit 2; fi
 live=0
 retained=0
 pair=0
+unset DOD_PAIR_EDGE
+if [ "${1:-}" = --pair-vms ]; then
+    : "${DOD_PAIR_VMS:?Set DOD_PAIR_VMS to two isolated clinic VM numbers, separated by a comma}"
+    shift
+    set -- --pair-edge "$@"
+else
+    unset DOD_PAIR_VMS
+fi
+if [ "${1:-}" = --pair-edge ]; then
+    export DOD_PAIR_EDGE=1
+    shift
+    set -- --pair "$@"
+fi
 if [ "${1:-}" = --pair ]; then
+    unset PYTHONOPTIMIZE
     pair=1
     shift
     [[ "$#" -ge 3 && "$1" != --* ]] || exit 2

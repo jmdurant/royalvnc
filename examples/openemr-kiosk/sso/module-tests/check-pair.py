@@ -55,6 +55,7 @@ class LocalHTTP(http.client.HTTPConnection):
     """Use local sockets by default or the isolated TLS edge when requested."""
 
     edge = None
+    guests = None
 
     def __init__(
         self, host, port=None, *, timeout=15, context=None, role="token", address=SHARED
@@ -133,14 +134,23 @@ def gateway(employees):
 
                 edge = isolated_edge(lab.lab, SHARED, employees)
             with edge as test, patch.object(LocalHTTP, "edge", test):
-                yield
+                if test and "DOD_PAIR_VMS" in os.environ:
+                    from pair_vms import connected
+
+                    with (
+                        connected(test, employees) as guests,
+                        patch.object(LocalHTTP, "guests", guests),
+                    ):
+                        yield
+                else:
+                    yield
         finally:
             stop.set()
             thread.result(timeout=20)
 
 
 class Employee:
-    def __init__(self, record, number):
+    def __init__(self, record, number, machine=None):
         self.record = record
         self.client = record["client"]
         self.desk = ProxmoxDesktop(
@@ -149,8 +159,8 @@ class Employee:
             f"100.80.1.{number + 1}",
             f"100.80.2.{number + 1}",
             os.uname().nodename,
-            100 + number,
-            str(uuid4()),
+            machine[0] if machine else 100 + number,
+            machine[1] if machine else str(uuid4()),
         )
         (DESKS / f"desk-{number}.json").write_text(json.dumps(asdict(self.desk)))
         self.key = asset(self.desk)
@@ -314,6 +324,11 @@ class Employee:
         assert self.handle(self.claim)[0] == "425 Too Early"
 
     def api(self, bearer=None, address=None):
+        if LocalHTTP.guests and address != SHARED:
+            status = LocalHTTP.guests.query(
+                address or self.address, bearer or self.auth
+            )
+            return status, {}, None
         return request(
             SEARCH,
             role="api",
@@ -325,7 +340,12 @@ class Employee:
         before = self.timing()
         start = time.time_ns()
         status, _, body = self.api()
-        assert status == 200 and json.loads(body)["total"] == 0
+        assert status == 200
+        if LocalHTTP.guests:
+            # The guest itself verified the empty Bundle before reporting success.
+            assert body is None
+        else:
+            assert json.loads(body)["total"] == 0
         # The handler publishes immediately after writing the response.
         # Observe every success before checking for a later denied request.
         deadline = time.monotonic() + 2
@@ -391,7 +411,7 @@ class Employee:
         before = self.timing()
         status, _, body = self.api()
         assert status == 403, status
-        assert b"Bundle" not in body
+        assert body is None or b"Bundle" not in body
         assert self.timing() == before
         wait_for_cleanup(self)
         cleared = time.monotonic()
@@ -413,13 +433,22 @@ def wait_for_cleanup(e):
 
 
 def run():
+    if not __debug__:
+        raise RuntimeError("Enable assertions for clinic checks")
+    if "DOD_PAIR_VMS" in os.environ and os.environ.get("DOD_PAIR_EDGE") != "1":
+        raise ValueError("VM checks require the isolated HTTPS edge")
     assert Path("pair-lab").is_file() and not Path("retained-clinic").exists()
     DESKS.mkdir(mode=0o700)
     policy.SUSPENSIONS.mkdir(mode=0o700)
     suspension.BOOT.write_text(str(uuid4()))
     records = json.loads(Path("pair.json").read_bytes())
     assert set(records) == {"workspace-test", "workspace-secondary"}
-    a, b = (Employee(row, n) for n, row in enumerate(records.values()))
+    machines = [None, None]
+    if "DOD_PAIR_VMS" in os.environ:
+        from pair_vms import inventory
+
+        machines = inventory()
+    a, b = (Employee(row, n, machines[n]) for n, row in enumerate(records.values()))
     clients = {e.client: e.binding for e in (a, b)}
     broker = Handoff(
         {
@@ -662,7 +691,7 @@ def exercise(a, b, broker):
     with patch.object(a.adapter, "cgi", withdraw_on_return):
         status, _, body = a.api()
     assert status == 403, status
-    assert b"Bundle" not in body
+    assert body is None or b"Bundle" not in body
     assert a.timing() == before
     assert policy.subject(a.key) is None and a.guest_access() == "403 Forbidden"
     assert a.tokens() == (0, 0) and a.native_status() in (401, 403)

@@ -1,5 +1,7 @@
 # Repeat the two-VM browser check
 
+For simultaneous API requests from real guests, use the [separate clinic pair](../sso/module-tests/README.md#search-from-two-isolated-proxmox-guests). Keep this browser pair offline.
+
 Use a private Proxmox test manager with the [unassigned template](../proxmox/README.md#restore-the-local-lab-artifact), QEMU guest agent, Chromium, Selkies and the template's original loopback Flutter fixture. The test VMs must never have network adapters, assignments, real accounts or real data. Their local HTTP claim endpoint returns a synthetic, unsigned identity for the browser test. It cannot contact Google, the broker or the clinic. Do not install the fixture in an employee VM or a template.
 
 ## Prepare once

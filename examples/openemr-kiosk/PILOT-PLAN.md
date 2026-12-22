@@ -1,20 +1,60 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Next milestone** — verify that two employees can work in separate desktops at once. The [paired broker and clinic](TESTING.md#december-21-two-employee-broker-and-revocation) and [two isolated guests](TESTING.md#december-21-two-offline-proxmox-guests) passed separately. Connect the pieces in a separate test deployment, keep the existing employee assignment available and verify that ending one session leaves the other usable. Investigate the [proxy and Directory interruptions](TESTING.md#recovery-instructions-and-follow-up-health) before relying on a shared service.
-
-Repeat the [Chrome login, search and logout](TESTING.md#december-21-chrome-on-the-search-only-release) in Safari on the current [reduced provider](TESTING.md#retained-search-only-release). Use the [employee trial procedure](pilot/SETUP.md#time-a-fresh-employee-login) to collect warm and cold observations during functional checks. Keep the commissioned manager and clone. Test the [employee route](pilot/SETUP.md#employee-route-acceptance) after a Mac restart when the operator schedules one.
-
-In the [earlier trials](TESTING.md#assigned-desktop-with-a-recurring-directory-check) the cold VM took 21 seconds to reach the launcher. On a running VM, Flutter received its grant 35 seconds after binding and the tester confirmed the dashboard later. The starting events differ between these trials. Keep the measurements separate.
+**Current milestone · Phase 3** — Two real Proxmox guests used the [same empty OpenEMR clinic](TESTING.md#december-21-two-proxmox-guests-on-one-clinic) over separate HTTPS routes. Revoking the first synthetic clinician left the second able to search. Next, connect the two Flutter desktops to these routes with separate launcher sessions. Then repeat with two Google accounts.
 
 ## Five-phase status on December 21
 
-| Phase | Evidence so far | Remaining acceptance work |
-| --- | --- | --- |
-| 1. Repeatable workspace | Retained Proxmox manager, unassigned template, enrolled VM, on-demand wake, idle shutdown, [trusted employee bookmark](pilot/SETUP.md#employee-route-acceptance), clinic and supervisor login agents. [Recovery drill](TESTING.md#december-21-login-agent-recovery) and [private controller update](TESTING.md#december-21-private-netbird-connection-stability). | Mac reboot deferred. Repeat once scheduled. Rehearse recovery from the saved inputs on a separate host. Use the [trust inventory and edge drill](TESTING.md#december-21-controller-certificate-inventory) to prepare a full private controller rotation before its January expiry. |
-| 2. Employee experience | [Stock OpenEMR with our SSO module](sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction), one Google confirmation when required, trusted Safari search and logout, [warm Chrome search and logout](TESTING.md#december-21-chrome-on-the-search-only-release), [cold Chrome through timed cleanup](TESTING.md#december-21-cold-chrome-login-and-live-revocation), [Chrome launcher checks](TESTING.md#december-21-employee-startup-and-approval-expiry). | Five warm and five cold runs per tested configuration on the current release. Compare prompt time, grant delivery, keyboard readiness and search response separately. Record interruptions and use observed timings without a fixed performance cutoff. Check real Safari and Chrome, physical iOS and Android, prompt counts and each session ending. |
-| 3. Security validation | [Two-employee broker and revocation](TESTING.md#december-21-two-employee-broker-and-revocation), [browser profile destruction on two VMs](TESTING.md#december-21-two-offline-proxmox-guests), [live guest revocation and stale MFA denial](TESTING.md#reopening-and-revoking-the-assigned-test-desktop), retained [session and revocation drills](TESTING.md#december-21-retained-session-and-route-recheck), reduced scope, [clipboard and file tests](TESTING.md#december-21-clipboard-file-transfer-and-release-timing), isolated [browser rollback](TESTING.md#december-21-browser-update-and-rollback) and [fresh clones of the new and recovery templates](TESTING.md#december-21-offline-image-replacement-and-recovery). | Two separately authenticated desktops at once. Measure actual Directory suspension and verify API rejection of existing tokens. Exercise controls and profile cleanup across real browsers. Review all service logs and verify a commissioned replacement with routing and rollback. |
-| 4. Telehealth | Earlier [VPN workspace calls](TESTING.md#vpn-workspace-calls-on-2026-12-20), [isolated managed viewer](TESTING.md#december-21-managed-viewer-and-offline-media) and [faster hang-up checks](TESTING.md#december-21-faster-release-while-capturing). | A real two-party encrypted appointment on the current deployment with physical devices, latency, acoustic echo, video, release, mute and recovery. The VM is a trusted endpoint. |
-| 5. Operations | [Manager suspension](TESTING.md#december-21-manager-suspension), [operator dashboard](pilot/README.md#operator-dashboard) with storage warnings, [offline image build and inventory](proxmox/IMAGE-UPDATE.md), [advisory timers](pilot/SETUP.md#schedule-advisory-checks), [one preassigned warm-up](TESTING.md#december-21-pre-shift-wake), [24 offline provider launches](TESTING.md#concurrent-flutter-timing) and [earlier concurrent lab sessions](tests/media/README.md#concurrent-sessions-on-arm64). | Complete employee provisioning and offboarding across providers, automate isolated assignment, size a warm pool, validate concurrency on target hardware and rehearse staged replacement of an enrolled desktop. Address base OS updates before rollout. No recurring warm-up schedule is enabled. |
+A check means the named test passed within the stated scope. Open boxes are the remaining work. The [test record](TESTING.md) includes failed attempts and timing details. This is a synthetic, search-only pilot.
+
+### 1. Repeatable workspace
+
+- [x] Keep the Proxmox manager, clean template, assigned desktop, Flutter build, [recovery kit](#keep-the-harness-between-runs) and test harness available.
+- [x] Automate [VM provisioning](proxmox/README.md), wake on demand, reuse and idle shutdown.
+- [x] Install a reusable bookmark and login agents. Verify [recovery after restarting the agents](TESTING.md#december-21-login-agent-recovery).
+- [x] Configure dedicated vr2fit.com hostnames through the [deployment profile](pilot/SETUP.md#configure-a-site). Verify trusted HTTPS without browser exceptions in Safari and Chrome.
+- [x] Automate health checks and verify the five [signed-out routes](pilot/SETUP.md#employee-route-acceptance).
+- [ ] **Deferred by request.** Restart the Mac, log in to macOS, open the bookmark, authenticate with Google, search and sign out without manual setup.
+- [ ] Rehearse clean recovery on another host and [rotate the private controller certificate](TESTING.md#december-21-controller-certificate-inventory) before expiry.
+
+### 2. Employee experience
+
+- [x] Handle [Google account confirmation in the workspace module](sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) on stock OpenEMR.
+- [x] Reopen during a valid sign-in without another Google prompt. Keep the per-session permission review and verify expired proof is refused.
+- [x] Show startup progress. Verify a [cold Chrome launch](TESTING.md#december-21-cold-chrome-login-and-live-revocation), [warm Chrome search and logout](TESTING.md#december-21-chrome-on-the-search-only-release) and [earlier Safari search and logout](TESTING.md#safari-through-the-retained-https-bookmark).
+- [x] Measure [concurrent Flutter startup](TESTING.md#concurrent-flutter-timing) and record the live grant and search timeline. There is no fixed time cutoff.
+- [ ] Repeat Safari on the current search-only build. Verify explicit logout, idle timeout, revocation and fresh sign-in guidance in both desktop browsers.
+- [ ] Test the full employee flow on a physical iPhone or iPad and an Android device, including keyboard, permissions and reconnect.
+- [ ] Repeat warm and cold trials, separate user prompt time from VM, grant, Flutter and search time, and optimize the slowest measured step.
+
+### 3. Security validation
+
+- [x] Revoke a [live assigned test session](TESTING.md#reopening-and-revoking-the-assigned-test-desktop). Verify kiosk and profile cleanup, token revocation and denial of the old session.
+- [x] Verify [two offline browser profiles](TESTING.md#december-21-two-offline-proxmox-guests) are independent and destroyed after use.
+- [x] Test two simultaneous synthetic grants from separate VMs. Deny swapped and revoked tokens, discard a response after withdrawal, verify separate audit users and keep the other clinician working.
+- [x] Test [clipboard, file transfer](TESTING.md#december-21-clipboard-file-transfer-and-release-timing) and session restrictions in the lab. Reduce the provider to [patient read access](TESTING.md#retained-search-only-release) and check [clinic logging](TESTING.md#december-21-search-completion-and-audit-checks).
+- [x] Exercise an isolated [browser rollback](TESTING.md#december-21-browser-update-and-rollback) and launch fresh clones from [candidate and recovery images](TESTING.md#december-21-offline-image-replacement-and-recovery).
+- [ ] **Next.** Connect the Flutter browsers and real desktop leases to the paired clinic. Then sign in two Google users, search concurrently and end one session while the other continues.
+- [ ] Measure live Google Directory suspension through rejection of an existing token. Investigate [proxy and Directory interruptions](TESTING.md#recovery-instructions-and-follow-up-health).
+- [ ] Repeat clipboard, transfer, session and profile checks on employee devices. Review OAuth permissions, audit events and sensitive data exposure across all services.
+- [ ] Replace an enrolled desktop and roll back while verifying identity, routing and access.
+
+### 4. Telehealth
+
+- [x] Exercise [encrypted calls over the VPN](TESTING.md#vpn-workspace-calls-on-2026-12-20) with synthetic media. Check [managed capture](TESTING.md#december-21-managed-viewer-and-offline-media) and [hang-up timing](TESTING.md#december-21-faster-release-while-capturing).
+- [ ] Pass a physical camera and microphone through the workspace to the provider app.
+- [ ] Complete a two-party Jitsi E2EE appointment on the current deployment. Verify both directions and encryption at both endpoints. The VM is the provider endpoint.
+- [ ] Measure latency, echo, video quality and mute behavior. Verify physical camera and microphone release after hang-up.
+- [ ] Interrupt and restore connectivity during a call and check media recovery and final cleanup.
+
+### 5. Scale and administration
+
+- [x] Verify [manager suspension](TESTING.md#december-21-manager-suspension), a [local operator dashboard](pilot/README.md#operator-dashboard), storage alerts and [pre-warming one assigned VM](TESTING.md#december-21-pre-shift-wake).
+- [x] Run 24 offline Flutter launches and [concurrent media tests](tests/media/README.md#concurrent-sessions-on-arm64).
+- [x] Build and inventory offline images and enable [scheduled advisory checks](TESTING.md#december-21-advisory-monitoring-and-package-correction).
+- [ ] Automate employee enrollment, isolated desktop assignment and removal across Google, NetBird, Proxmox and OpenEMR.
+- [ ] Build and size a warm pool. Benchmark concurrent sign-ins, searches and appointments on the target hardware.
+- [ ] Extend the dashboard to manage employees and assignments with audited actions.
+- [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.
 
 **Before the next image build**, check [free space on both volumes](pilot/README.md#operator-dashboard) and the [recovery trial failures](TESTING.md#combined-image-browser-exercise). Reuse the existing networkless guests for diagnostics. Keep the current deployment on its commissioned VM. The new templates remain offline pending kernel, package, startup and enrollment checks.
 
