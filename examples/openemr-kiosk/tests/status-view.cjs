@@ -43,12 +43,23 @@ async function check() {
                 scheduled:true,overdue:false,inventory_overdue:false,release_labelled:true,
                 packages_checked:now(),upstream_checked:now(),inventory_collected:now(),
                 kev_matches:0,fixable_matches:0,running_kernel_fixable:0,running_kernel_kev:0,
-                review:false,kernel_selections_matched:2});
+                review:false,kernel_selections_matched:2,arm64_desktops:1,efi_grub_matched:1});
             render();
         });
         assert.match(await text('#audit'), /Booted expected kernel2 of 2/);
         assert.match(await text('#audit'), /Checks current/);
-        await page.evaluate(() => { delete data.advisories.kernel_selections_matched; render(); });
+        assert.match(await text('#audit'), /Arm64 boot files match packages1 of 1/);
+        await page.evaluate(() => { data.advisories.efi_grub_matched = 0; render(); });
+        assert.match(await text('#audit'), /verify both EFI boot paths/);
+        assert.match(await text('#audit'), /Review required/);
+        await page.evaluate(() => { delete data.advisories.efi_grub_matched; delete data.advisories.arm64_desktops; render(); });
+        assert.match(await text('#audit'), /Arm64 boot files match packagesCheck unavailable/);
+        assert.match(await text('#audit'), /Review required/);
+        await page.evaluate(() => {
+            Object.assign(data.advisories, {arm64_desktops:0,efi_grub_matched:0});
+            delete data.advisories.kernel_selections_matched; render();
+        });
+        assert.doesNotMatch(await text('#audit'), /Arm64 boot files/);
         assert.match(await text('#audit'), /Booted expected kernelCheck unavailable/);
         assert.match(await text('#audit'), /Review required/);
         await page.evaluate(() => { data.advisories.kernel_selections_matched = 1; render(); });

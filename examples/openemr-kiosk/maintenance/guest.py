@@ -61,6 +61,62 @@ def inventory(*, allow_unlabelled=False):
     }
 
 
+def efi_grub():
+    """Compare the Debian Arm64 cloud image's installed EFI files with its packages."""
+    import hashlib
+    import stat
+
+    def digest(filename):
+        path = Path(filename)
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 16 * 1024**2:
+            raise ValueError("Unexpected boot file")
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").digest()
+
+    try:
+        filesystem = subprocess.check_output(
+            ["findmnt", "-nro", "FSTYPE", "--mountpoint", "/boot/efi"],
+            timeout=3,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        if filesystem != "vfat":
+            return "unavailable"
+        efi = "/boot/efi/EFI/"
+        for packaged, installed in (
+            (
+                "/usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed",
+                (efi + "BOOT/grubaa64.efi", efi + "debian/grubaa64.efi"),
+            ),
+            (
+                "/usr/lib/grub/arm64-efi/normal.mod",
+                ("/boot/grub/arm64-efi/normal.mod",),
+            ),
+            (
+                "/usr/lib/shim/shimaa64.efi.signed",
+                (efi + "BOOT/BOOTAA64.EFI", efi + "debian/shimaa64.efi"),
+            ),
+            (
+                "/usr/lib/shim/mmaa64.efi.signed",
+                (efi + "BOOT/mmaa64.efi", efi + "debian/mmaa64.efi"),
+            ),
+        ):
+            wanted = digest(packaged)
+            if any(digest(path) != wanted for path in installed):
+                return "different"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return "unavailable"
+    return "matched"
+
+
+def desktop_inventory(identity, *, allow_unlabelled=False):
+    snapshot = inventory(allow_unlabelled=allow_unlabelled)
+    if snapshot["architecture"] == "arm64":
+        snapshot["efi_grub"] = efi_grub()
+    return dict(asset=identity, **snapshot)
+
+
 def request(op, asset, ticket):
     if __package__:
         from launcher import idle
@@ -71,7 +127,7 @@ def request(op, asset, ticket):
     if identity != asset or not re.fullmatch("[0-9a-f]{64}", identity):
         raise ValueError("Incorrect assignment")
     if op == "inventory":
-        return dict(asset=identity, **inventory())
+        return desktop_inventory(identity)
     if op not in ("drain", "release") or not re.fullmatch("[0-9a-f]{32}", ticket):
         raise ValueError("Unknown operation")
     with idle.launch_lock():

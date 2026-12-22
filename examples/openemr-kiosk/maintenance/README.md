@@ -38,6 +38,12 @@ Exit 10 means review needed. The unit deliberately reports a failed run so monit
 
 Reports are root-only in `/var/lib/dod-fleet`. Each asset JSON includes the full package inventory, findings and unmatched source names. Keep private history before replacing reports. `refresh.json` tracks the latest scan and `upstream.json` retains advisory IDs, dates and review links. The manager downloads public feeds without sending package lists. It rejects Debian data older than three days and KEV releases older than 14 days. An unchanged but older feed can require investigation. Schedule enough memory for the full tracker. The lab scanner peaked near 510 MiB.
 
+### Verify Arm64 boot files
+
+Refresh the guest inventory code on both VMs before testing a switch. The Arm64 cloud layout requires a mounted FAT EFI partition, the signed Debian GRUB package and byte-for-byte matches for GRUB, shim, the key manager and the installed normal module. Both the default and Debian paths matter. A successful package install can leave stale EFI programs. A different, missing or unreadable file or a legacy inventory without this result blocks replacement. An alternative Arm64 boot layout needs its own verification before use. The AMD64 path retains its kernel and package checks and has no EFI coverage here.
+
+This compares files within a guest, which can report its own state. It does not authenticate the contents of a compromised guest or prove Secure Boot is enabled. The [offline image test](../proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) additionally compares both GRUB programs against a separate package archive verified against the signed index.
+
 ## Replace one workspace
 
 1. Build and test a clean clone or AMI using the [maintenance procedure](../MAINTENANCE.md) and [test guide](../TESTING.md). Verify browser input, capture, session cleanup and protected visits separately. Use the standard bind command to place a new assignment in `/etc/dod-fleet/candidates` with the same filename as the active assignment. Keep the same email, host, proxy and provider and, for AWS, the same account and region. Use a new peer, VM identity and certificate. Keep the candidate inaccessible to employees while preparing it. Enroll it as above. Both guests must be reachable during maintenance.

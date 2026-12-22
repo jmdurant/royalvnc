@@ -37,6 +37,8 @@ The optional `routes` command tests all five [signed-out entry points](SETUP.md#
 
 **Booted expected kernel** counts desktops whose running kernel image and installed kernel metapackage had matching package versions at inventory time. An old kernel can still be running after a successful install. If the count is low, check the individual desktop reports before replacement. Older manager reports show **Check unavailable** until the [monitor is updated](SETUP.md#schedule-advisory-checks). The count alone says nothing about outstanding fixes.
 
+**Arm64 boot files match packages** counts Arm64 guests where both EFI paths, loaders and the installed GRUB module matched their packaged files at inventory time. Missing checks and differences require review. Refresh the [monitor](SETUP.md#schedule-advisory-checks) and collect a live inventory before relying on an older report. A match does not verify firmware settings. The row is omitted for a fleet without Arm64 desktops.
+
 **Can start now** counts the eligible sleeping desktops that fit the [warm-up limits](SETUP.md#warm-up-capacity) at the latest sample. **Deferred for capacity** counts the remaining eligible sleeping desktops. Zero in both rows is normal when the selected desktop is running. The number of eligible employees can exceed current capacity. The manager RAM figure covers the Linux manager inside Lima. The running limit is an operator ceiling, and the actual start count also depends on resource use and the reviewed list.
 
 An optional [pre-shift warm-up](SETUP.md#prepare-an-assigned-desktop-before-a-shift) starts the commissioned VM ahead of sign-in. The default remains on demand. Both paths leave Google authentication and the OpenEMR grant to the employee.

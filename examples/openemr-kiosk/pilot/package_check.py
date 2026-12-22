@@ -28,7 +28,7 @@ if (cfg.fingerprint()!=expected['profile'] or cfg.guest!=socket.gethostname()
         or (ROOT/'asset').read_text().strip()!=expected['asset']
         or Path('/sys/class/dmi/id/product_uuid').read_text().strip().lower()!=expected['uuid']):
     sys.exit(1)
-print(json.dumps(dict(asset=expected['asset'],**inventory(allow_unlabelled=True))))
+print(json.dumps(desktop_inventory(expected['asset'],allow_unlabelled=True)))
 """
 
 
@@ -58,6 +58,8 @@ def guest_inventory(cfg, desk):
     script = (
         HEADER
         + inspect.getsource(guest.inventory)
+        + inspect.getsource(guest.efi_grub)
+        + inspect.getsource(guest.desktop_inventory)
         + "\nexpected="
         + repr(expected)
         + "\n"
@@ -166,6 +168,7 @@ def status(profile, label=None):
     checked = min(r["checked"] for r in reports)
     collected = min(r["collected"] for r in reports)
     live = sum(r["live"] for r in reports)
+    arm64 = [r["snapshot"] for r in reports if r["snapshot"]["architecture"] == "arm64"]
     overdue = now - checked >= 26 * 3600 or now - notices["checked"] >= 7 * 3600
     timers = {}
     for op in ("watch", "refresh"):
@@ -189,6 +192,8 @@ def status(profile, label=None):
         "kernel_selections_matched": sum(
             fleet.boot_matches_packages(r["snapshot"]) for r in reports
         ),
+        "arm64_desktops": len(arm64),
+        "efi_grub_matched": sum(fleet.efi_matches_packages(snap) for snap in arm64),
         "overdue": overdue,
         "desktops": len(reports),
         "live_inventories": live,

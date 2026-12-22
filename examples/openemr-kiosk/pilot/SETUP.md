@@ -522,6 +522,8 @@ These checks exclude the manager, templates, unassigned guests, the Mac and cont
 
 The package panel breaks out matches for each guest's booted Linux source revision at inventory time. The installed totals retain matches for older fallback kernels. If the monitor cannot identify a running kernel or match its source, it reports partial coverage and requests review. The field `kernel_selections_matched` counts guests where the exact running image package revision matches the Debian cloud or generic kernel metapackage for that architecture. A missing package or a different revision flags the desktop for review, even with no pending reboot. Check the last collection time before interpreting cached data. See the [offline kernel rehearsal](../proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update) and [Debian fallback test](../proxmox/IMAGE-UPDATE.md#verify-a-fallback-after-the-full-debian-update).
 
+For Arm64, compare `efi_grub_matched` with `arm64_desktops`. A missing or lower count requires a live inventory and [EFI file review](../maintenance/README.md#verify-arm64-boot-files). The manager sends the read-only probe through the guest agent. A cached report predating this check cannot establish a match. The [independent template procedure](../proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) checks the signed package archive separately before any enrollment.
+
 ## Prepare an assigned desktop before a shift
 
 Use the [employee administration procedure](EMPLOYEES.md) to compare the configured assignment, Directory decision, active broker and pre-warm list before relying on a schedule.

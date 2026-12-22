@@ -108,11 +108,17 @@ def advisories(data):
     if not isinstance(data, dict):
         raise TypeError("Missing advisory report")
     matched = data.get("kernel_selections_matched")
+    arm64 = data.get("arm64_desktops")
+    efi = data.get("efi_grub_matched")
     if not (
         1 <= count(data["desktops"]) <= 8
         and count(data["live_inventories"]) <= data["desktops"]
         and count(data["kernels_tracked"]) <= data["desktops"]
         and (matched is None or count(matched) <= data["desktops"])
+        and (
+            (arm64 is None and efi is None)
+            or count(efi) <= count(arm64) <= data["desktops"]
+        )
         and count(data["running_kernel_kev"]) <= count(data["kev_matches"])
         and count(data["running_kernel_fixable"]) <= count(data["fixable_matches"])
         and (data["live_inventories"] == data["desktops"]) == flag(data["live"])
@@ -149,6 +155,8 @@ def advisories(data):
             )
         },
         "kernel_selections_matched": matched,
+        "arm64_desktops": arm64,
+        "efi_grub_matched": efi,
         "scheduled": all(flag(data["timers"][key]) for key in ("watch", "refresh")),
     }
 

@@ -58,12 +58,14 @@ class PackageCheckTests(unittest.TestCase):
             "release": "unlabelled",
             "architecture": "arm64",
             "kernel": "6.12.10+deb13-cloud-arm64",
+            "efi_grub": "matched",
             "kernel_source": "6.12",
             "reboot": False,
             "packages": {
                 "chromium": "159",
                 "linux-image-6.12.10+deb13-cloud-arm64": "6.12.10-1",
                 "linux-image-cloud-arm64": "6.12.10-1",
+                "grub-efi-arm64-signed": "1",
             },
             "sources": [["chromium", "159"], ["linux", "6.12"]],
         }
@@ -424,6 +426,7 @@ class PackageCheckTests(unittest.TestCase):
             payload = {**view, "checked": int(time.time()), "private": app.email}
             safe = status_view.advisories(payload)
             self.assertEqual(safe["kernel_selections_matched"], 2)
+            self.assertEqual((safe["efi_grub_matched"], safe["arm64_desktops"]), (2, 2))
             previous = payload.copy()
             del previous["kernel_selections_matched"]
             self.assertIsNone(
@@ -437,6 +440,9 @@ class PackageCheckTests(unittest.TestCase):
                 {"desktops": True},
                 {"live_inventories": 3},
                 {"kernel_selections_matched": True},
+                {"efi_grub_matched": True},
+                {"arm64_desktops": 1},
+                {"arm64_desktops": 3},
                 {"kernel_selections_matched": 3},
                 {"live": True},
             ):

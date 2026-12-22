@@ -199,7 +199,8 @@ function render() {
     const kernelsComplete = a.kernels_tracked === a.desktops;
     const matched = a.kernel_selections_matched;
     const bootVerified = matched === a.desktops;
-    const review = a.review || oldInventory || !a.live || !a.release_labelled || !kernelsComplete || !bootVerified;
+    const efiVerified = a.arm64_desktops != null && a.efi_grub_matched === a.arm64_desktops;
+    const review = a.review || oldInventory || !a.live || !a.release_labelled || !kernelsComplete || !bootVerified || !efiVerified;
     item(audit,'span',issue?'Check schedule and feeds':review?'Review required':'Checks current',
         'tag '+(issue?'bad':review?'warn':'good'));
     row(audit,'Desktops checked',a.desktops);
@@ -218,6 +219,13 @@ function render() {
         bootVerified?'':'warn');
     if (matched != null && !bootVerified) {
         item(audit,'p','Check the booted version against the installed kernel packages before replacing a desktop.','note');
+    }
+    if (a.arm64_desktops !== 0) {
+        row(audit,'Arm64 boot files match packages',a.efi_grub_matched == null ? 'Check unavailable' :
+            a.efi_grub_matched+' of '+a.arm64_desktops,efiVerified?'':'warn');
+        if (!efiVerified) {
+            item(audit,'p','Refresh the inventory and verify both EFI boot paths before replacing a desktop.','note');
+        }
     }
     row(audit,'Upstream check',date(a.upstream_checked));
     row(audit,'Upstream notices',a.upstream_changed+' changed · '+a.upstream_tracked+' tracked');

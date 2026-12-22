@@ -184,6 +184,15 @@ def boot_matches_packages(snapshot):
     )
 
 
+def efi_matches_packages(snapshot):
+    # Only Arm64 uses the specific cloud EFI layout checked by the probe.
+    return snapshot.get("architecture") == "amd64" or (
+        snapshot.get("architecture") == "arm64"
+        and snapshot.get("efi_grub") == "matched"
+        and bool(snapshot["packages"].get("grub-efi-arm64-signed"))
+    )
+
+
 def needs_review(report):
     snap = report["snapshot"]
     return bool(
@@ -193,6 +202,7 @@ def needs_review(report):
         or not report["live"]
         or not covers_kernel_and_browser(report)
         or not boot_matches_packages(snap)
+        or not efi_matches_packages(snap)
     )
 
 
@@ -254,6 +264,8 @@ def refresh(collect=None, *, assets=None):
             snapshot["reboot"],
             "kernel selection matches",
             boot_matches_packages(snapshot),
+            "Arm64 EFI",
+            snapshot.get("efi_grub", "unchecked"),
             flush=True,
         )
     save(
@@ -292,6 +304,10 @@ def eligible(desk, release, expected):
     require(
         boot_matches_packages(snap),
         "Booted kernel differs from the installed kernel selection",
+    )
+    require(
+        efi_matches_packages(snap),
+        "Arm64 EFI files missing or inconsistent with packages",
     )
     require(snap["release"] != "unlabelled", "No commissioned release label")
     require(
@@ -589,6 +605,8 @@ def main():
                     data["fixable"],
                     "kernel selection matches",
                     boot_matches_packages(data["snapshot"]),
+                    "Arm64 EFI",
+                    data["snapshot"].get("efi_grub", "unchecked"),
                     "fingerprint",
                     data["fingerprint"],
                 )

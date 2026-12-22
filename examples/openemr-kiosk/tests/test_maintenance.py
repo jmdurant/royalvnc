@@ -104,9 +104,11 @@ class LifecycleTests(unittest.TestCase):
             "reboot": False,
             "architecture": "arm64",
             "kernel": "6.12.10+deb13-cloud-arm64",
+            "efi_grub": "matched",
             "packages": {
                 "linux-image-6.12.10+deb13-cloud-arm64": "6.12.10-1",
                 "linux-image-cloud-arm64": "6.12.10-1",
+                "grub-efi-arm64-signed": "1",
             },
             "kernel_source": "6.12",
             "sources": [["linux", "6.12"], ["chromium", "156"]],
@@ -325,6 +327,81 @@ class LifecycleTests(unittest.TestCase):
                         {"packages": packages | {"linux-image-" + abi: "6.12.9-1"}},
                     ):
                         self.assertFalse(fleet.boot_matches_packages(snapshot | change))
+
+    def test_signed_efi_paths_must_agree_even_on_cached_or_approved_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def file(filename):
+                return root / filename.lstrip("/")
+
+            for path in (
+                "usr/lib/grub/arm64-efi-signed/grubaa64.efi.signed",
+                "boot/efi/EFI/BOOT/grubaa64.efi",
+                "boot/efi/EFI/debian/grubaa64.efi",
+                "usr/lib/grub/arm64-efi/normal.mod",
+                "boot/grub/arm64-efi/normal.mod",
+                "usr/lib/shim/shimaa64.efi.signed",
+                "boot/efi/EFI/BOOT/BOOTAA64.EFI",
+                "boot/efi/EFI/debian/shimaa64.efi",
+                "usr/lib/shim/mmaa64.efi.signed",
+                "boot/efi/EFI/BOOT/mmaa64.efi",
+                "boot/efi/EFI/debian/mmaa64.efi",
+            ):
+                dest = file(path)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"new")
+            with (
+                patch.object(guest, "Path", side_effect=file),
+                patch.object(
+                    guest.subprocess, "check_output", return_value="vfat"
+                ) as mount,
+            ):
+                self.assertEqual(guest.efi_grub(), "matched")
+                for name in ("BOOT", "debian"):
+                    target = file("boot/efi/EFI/" + name + "/grubaa64.efi")
+                    target.write_bytes(b"old")
+                    self.assertEqual(guest.efi_grub(), "different")
+                    target.unlink()
+                    self.assertEqual(guest.efi_grub(), "unavailable")
+                    target.write_bytes(b"new")
+                mount.return_value = "ext4"
+                self.assertEqual(guest.efi_grub(), "unavailable")
+                mount.side_effect = subprocess.TimeoutExpired("findmnt", 3)
+                self.assertEqual(guest.efi_grub(), "unavailable")
+
+    def test_efi_mismatch_or_missing_report_blocks_release(self):
+        for state in (None, "different", "unavailable", True, "matched"):
+            snap = self.snapshot.copy()
+            if state is None:
+                del snap["efi_grub"]
+            else:
+                snap["efi_grub"] = state
+            if state == "matched":
+                snap["packages"] = snap["packages"].copy()
+                del snap["packages"]["grub-efi-arm64-signed"]
+            report = self.report | {"snapshot": snap, "fixable": 0}
+            self.assertTrue(fleet.needs_review(report))
+            expected = fleet.fingerprint(report)
+            fleet.save(self.path, report | {"fingerprint": expected})
+            fleet.save(
+                self.root / "refresh.json",
+                self.receipt | {"scanned": {asset(self.new): expected}},
+            )
+            with (
+                self.subTest(state=state),
+                self.assertRaisesRegex(fleet.Refusal, "Arm64 EFI"),
+            ):
+                fleet.eligible(self.new, "test2", expected)
+        self.remote.assert_not_called()
+        with (
+            patch.object(guest, "inventory", return_value={"architecture": "amd64"}),
+            patch.object(guest, "efi_grub") as probe,
+        ):
+            amd64 = guest.desktop_inventory("desktop")
+            self.assertNotIn("efi_grub", amd64)
+            self.assertTrue(fleet.efi_matches_packages(amd64))
+            probe.assert_not_called()
 
     def test_unflagged_fallback_denied_even_with_live_scan_and_review(self):
         packages = self.snapshot["packages"] | {
