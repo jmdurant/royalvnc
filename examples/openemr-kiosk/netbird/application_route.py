@@ -1,0 +1,207 @@
+"""Inspect the existing pilot and plan one additional application for its tester."""
+
+import contextlib
+import hashlib
+import io
+import json
+import re
+import subprocess
+import sys
+
+if __package__:
+    from . import (
+        enroll,
+        enrollment_login,
+        pilot,
+        proxy_check,
+        proxy_source,
+        retained_proxy,
+    )
+else:
+    import enroll
+    import enrollment_login
+    import proxy_check
+    import proxy_source
+    import retained_proxy
+
+    import pilot
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Unexpected application route")
+
+
+def tester(site, groups, users, connector):
+    group = groups[site.tester_group]
+    (user,) = [u for u in users if group in (u["auto_groups"] or [])]
+    uid = proxy_source.google_subject(user["id"], connector)
+    require(
+        uid
+        and user["idp_id"] == connector
+        and user["role"] == "user"
+        and user["status"] == "active"
+        and user["is_blocked"] is False
+        and user["pending_approval"] is False
+        and user["is_service_user"] is False
+        and sorted(user["auto_groups"]) == sorted((groups["DOD users"], group))
+    )
+    return uid
+
+
+def inventory(before, after, groups, peers, services):
+    """Keep the existing services exact and the intended guest unassigned."""
+    require(
+        before.assignment == "https"
+        and not before.additional_desktops
+        and after.profiles()[:-1] == before.profiles()
+    )
+    member = after.profiles()[-1]
+    require(
+        member.application
+        and not member.provider_client
+        and member.tester_group.casefold() not in {g.casefold() for g in groups}
+    )
+    ids = {}
+    addresses = {}
+    roles = [
+        (before, "frontend"),
+        (before, "broker"),
+        (before, "guests"),
+        (member, "guests"),
+    ]
+    require(len(peers) == len(roles))
+    for profile, role in roles:
+        name = profile.peer_prefix + "-" + role
+        (peer,) = [p for p in peers if p["name"] == name]
+        identifier, address = enroll.validate_peer(
+            peer, name, groups["DOD " + role], online=role != "guests"
+        )
+        require(identifier not in ids.values() and address not in addresses.values())
+        key = name if role == "guests" else role
+        ids[key] = identifier
+        addresses[key] = address
+    specs = proxy_check.service_specs(ids, groups, deployment=before)
+    require(
+        len(services) == len(specs)
+        and len({s["id"] for s in services}) == len(services)
+    )
+    for spec in specs:
+        (actual,) = [s for s in services if s["domain"] == spec["domain"]]
+        retained_proxy.validate_service(spec, actual)
+        require(
+            actual["proxy_cluster"] == before.domain
+            and actual["terminated"] is False
+            and actual["private"] is False
+            and actual["listen_port"] == 0
+            and actual["port_auto_assigned"] is False
+            and all(
+                not t.get("options") and t["access_action"] == "inherit"
+                for t in actual["targets"]
+            )
+        )
+    return ids, addresses
+
+
+def plan(site, candidate, groups, users, connector, peers, services, source, nonce):
+    ids, addresses = inventory(site, candidate, groups, peers, services)
+    uid = tester(site, groups, users, connector)
+    new = candidate.profiles()[-1]
+    old_peer = site.peer_prefix + "-guests"
+    new_peer = new.peer_prefix + "-guests"
+    require(
+        source["profile"] == site.fingerprint()
+        and source["peers"] == {old_peer: addresses[old_peer]}
+        and source["owners"]
+        == {
+            old_peer: hashlib.sha256(
+                f"{source['nonce']}:{old_peer}:{uid}".encode()
+            ).hexdigest()
+        }
+        and source["ip"] not in addresses.values()
+        and re.fullmatch("[a-f0-9]{32}", nonce)
+    )
+    # Never present an uncreated NetBird group as a live controller report.
+    request = {"name": new.tester_group, "peers": []}
+    # Resolve the plan by group name. Only a later transaction may bind the group's ID.
+    names = {g: g for g in (*groups, new.tester_group)}
+    spec = proxy_check.service_specs(ids, names, deployment=candidate)[-1]
+    require(
+        spec["domain"] == new.host("desktop")
+        and spec["auth"]
+        == {"bearer_auth": {"enabled": True, "distribution_groups": [new.tester_group]}}
+    )
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            [
+                site.fingerprint(),
+                candidate.fingerprint(),
+                ids,
+                addresses,
+                groups,
+                request,
+                spec,
+                sorted(s["id"] for s in services),
+            ],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    return {
+        "service_plan": fingerprint,
+        "frontend": addresses["frontend"],
+        "application_peer": addresses[new_peer],
+        "tester": hashlib.sha256(
+            f"{nonce}:application-review:{new_peer}:{uid}".encode()
+        ).hexdigest(),
+        "active": source,
+    }
+
+
+def inspect(request):
+    site = pilot.profile()
+    after = pilot.deployment.parse(request["candidate"])
+    require(
+        site.fingerprint() == request["current"]
+        and after.fingerprint() == request["after"]
+    )
+    pin = hashlib.sha256((pilot.PRIVATE / "tls.crt").read_bytes()).hexdigest()
+    with enrollment_login.session(site, pin, review_only=True):
+        with contextlib.redirect_stdout(io.StringIO()):
+            providers, groups, users = pilot.inspect_pilot()
+        (provider,) = providers
+        (cluster,) = pilot.api(proxy_check.CLUSTERS)
+        (token,) = [row for row in pilot.api(proxy_check.TOKENS) if not row["revoked"]]
+        record = pilot.check_private(retained_proxy.TOKEN)
+        require(
+            provider["type"] == "google"
+            and cluster["address"] == site.domain
+            and cluster["online"] is True
+            and cluster["connected_proxies"] == 1
+            and record["profile"] == site.fingerprint()
+            and record["id"] == token["id"]
+            and record["name"] == token["name"] == site.peer_prefix + "-proxy"
+            and not token.get("expires_at")
+            and not any(
+                k["valid"] or k["name"] == after.profiles()[-1].peer_prefix + "-guests"
+                for k in pilot.api(enroll.KEYS) or []
+            )
+        )
+        source = json.loads(
+            subprocess.check_output(
+                [sys.executable, "-B", "proxy_source.py", "source"], timeout=25
+            ),
+            object_pairs_hook=pilot.deployment.unique,
+        )
+        result = plan(
+            site,
+            after,
+            groups,
+            users,
+            provider["id"],
+            pilot.api(enroll.PEERS),
+            pilot.api(proxy_check.SERVICES),
+            source,
+            request["nonce"],
+        )
+        require(pilot.profile() == site)
+    print(json.dumps(result))

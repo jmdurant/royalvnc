@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 application route review
+
+The [controller and manager comparison](pilot/EMPLOYEES.md#match-the-current-tester-to-one-proposed-application) passed on the retained Mac. The existing Google tester owned the proposed application assignment. Both NetBird guests were offline. The saved frontend, broker route, peer address, original guest assignment, proposed application, enabled network, staged proxy and live Directory approvals agreed. The new group name was available. The controller had two active services and one connected proxy.
+
+The two-desktop plan passed twice with the stored review digest. An intentionally incorrect digest stopped before manager confirmation. A subsequent live check verified one active desktop. No new NetBird group, membership or service was published. The two-tile Google session remains untested.
+
 ## December 22 enrolled application network
 
 Installed the [persistent controller relay](pilot/EMPLOYEES.md#retain-the-network-of-an-inactive-application) for the verified application on VM 124. The manager matched the inactive review to the installed application, checked the original VM configuration, checked current Google eligibility and verified the guest certificate. Systemd enabled the relay. Stopped and re-created the bridge and relay from the saved identity while the VM was stopped. The separate linked lab guest retained its own network.

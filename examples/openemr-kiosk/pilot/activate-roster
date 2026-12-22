@@ -201,8 +201,28 @@ def remove(args, folder):
         print("Sign-ins remain closed. Verify the remaining deployment before release.")
 
 
+def verify_route_plan(app, expected, revision, digest):
+    """Bind the operator's optional NetBird review to the actual preflight."""
+    from pilot import application_route
+
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise PreflightFailure("Expected an application route review digest.")
+    try:
+        actual = application_route.review(app, expected, revision)
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError):
+        raise PreflightFailure(
+            "Check the reviewed application, NetBird routes and persistent network."
+        ) from None
+    if actual != digest:
+        raise PreflightFailure(
+            "The application route review changed. Repeat the read-only review."
+        )
+
+
 def run(args):
     action, revision = args.action, args.revision
+    if args.route_review is not None:
+        need(action in ("plan", "load"))
     need(
         (action == "check" and revision == "-")
         or (action != "check" and re.fullmatch("[a-f0-9]{24}", revision))
@@ -234,7 +254,10 @@ def run(args):
             expected.clinicians()[0] == primary
             and expected.profiles()[: len(cfg.profiles())] == cfg.profiles()
         )
-        gateway_review(app, expected, loading=action == "load")
+        if args.route_review is None:
+            gateway_review(app, expected, loading=action == "load")
+        else:
+            verify_route_plan(app, expected, revision, args.route_review)
         review = admin.Review(candidate=args.candidate)
         rows = changes(review, revision, cfg)
         need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)
@@ -319,6 +342,11 @@ def main():
     )
     parser.add_argument("revision", nargs="?", default="-")
     parser.add_argument("--candidate", type=Path)
+    parser.add_argument(
+        "--route-review",
+        metavar="DIGEST",
+        help="Repeat the retained tester's private NetBird review before planning or loading",
+    )
     parser.add_argument("--original", type=Path)
     parser.add_argument("--outcome", choices=("original", "candidate"))
     args = parser.parse_args()

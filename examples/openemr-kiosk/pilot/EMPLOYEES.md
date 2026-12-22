@@ -203,6 +203,20 @@ The issuer checks the active zone and requires the new DNS name and its challeng
 
 The client transfers only the new certificate chain, private key and Caddy metadata over pinned connections. The recipient checks the key match, exact single hostname, trust and at least seven days of validity before adding the private folder. The active numbered files, Caddy process, DNS address records and Mac hosts file remain unchanged. Back up both copies. Include the new name in your renewal procedure before release. This command never overwrites a certificate or renews existing names.
 
+### Match the current tester to one proposed application
+
+For a transferred site with one clinical desktop, use this additional check before granting its employee a second desktop. Finish the [internal proxy preview](#prepare-the-internal-proxy-for-one-additional-application) and [managed application boot](#retain-the-network-of-an-inactive-application). Keep both VMs stopped. Use the same operator review as the installation. Run from the kiosk checkout with the clinic available.
+
+```sh
+python3 -B -m pilot.application_route --candidate "$CANDIDATE" --revision "$REVISION"
+# Save the printed digest as ROUTE_REVIEW after checking the selected revision.
+python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE" --route-review "$ROUTE_REVIEW"
+```
+
+The [controller review](../netbird/application_route.py) uses the existing private owner login with read-only API access. It checks the current assignment and services, Google tester, connected broker and frontend, two offline guest identities and availability of the new group name. The proposed service uses the existing target generator. A fresh comparison value lets the [manager](application_route.py) verify the Google identity against both grants. The manager also checks the approved roster, Directory decisions, absence of clinical handoff for the application, guest certificate and enabled network.
+
+The digest binds the existing and proposed roster, service plan, peer addresses, configured groups, service identities and proxy review. The extra check applies only to this single-employee addition. Pass the same `--route-review "$ROUTE_REVIEW"` option to `load` when ready for the coordinated change. Omitting it uses the regular roster preflight. No application group, membership or service is created by review. Verify the actual live route and membership separately during release.
+
 ### Load, verify and release an application assignment
 
 Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles manager changes for clinical desktops and named applications. The operator commissions the actual VM, network, controller, edge and Mac. For clinical additions, also follow [the registration and relay steps](#connect-a-second-clinical-desktop) throughout this procedure. For an employee leaving the organization, use the [removal procedure](#apply-a-secondary-employee-removal). Changing a grant for a current employee requires a separate migration.
