@@ -113,7 +113,11 @@ class ObservationTests(unittest.TestCase):
                 now[0] += seconds
 
             args = SimpleNamespace(
-                trial="warm", watch=11, search_watch=search_watch, cleanup_after=None
+                trial="warm",
+                watch=11,
+                search_watch=search_watch,
+                cleanup_after=None,
+                revoke_after_search=False,
             )
             login = {"assigned_login": observe.stamp(109)}
             row = self.baseline()
@@ -179,7 +183,11 @@ class ObservationTests(unittest.TestCase):
             now[0] += seconds
 
         args = SimpleNamespace(
-            trial="warm", watch=19, search_watch=10, cleanup_after=120
+            trial="warm",
+            watch=19,
+            search_watch=10,
+            cleanup_after=120,
+            revoke_after_search=False,
         )
         cfg = Mock()
         cfg.fingerprint.return_value = "current"
@@ -223,6 +231,173 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(result["login_to_search_response_s"], 4.88)
             guard.assert_called_once()
             self.assertEqual(now[0], 23)
+
+    def test_trial_revocation_needs_complete_response_and_an_exclusive_grant(self):
+        cfg = Mock()
+        cfg.fingerprint.return_value = "current"
+        row = self.baseline()
+        trial = observe.LoginTrial(row, self.initial, 95)
+        row.update(
+            assigned_login=observe.stamp(100),
+            mfa_accepted=1,
+            issued=1,
+            unrevoked=1,
+            consent_posts=1,
+            refresh_rows=1,
+            refresh_unrevoked=1,
+        )
+        trial.sample(row, self.initial, 105)
+        row.update(search_requests=1)
+        with patch.object(observe.subprocess, "run") as run:
+            self.assertIsNone(trial.sample(row, self.initial, 110))
+            with self.assertRaises(ValueError):
+                observe.revoke_after_search(cfg, trial, row)
+            self.assertTrue(trial.sample(row, self.completed, 120))
+            for key in (
+                "search_requests",
+                "issued",
+                "consent_posts",
+                "refresh_rows",
+                "refresh_unrevoked",
+                "unrevoked",
+                "capability_requests",
+            ):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    observe.revoke_after_search(cfg, trial, {**row, key: row[key] + 1})
+            run.assert_not_called()
+            observe.revoke_after_search(cfg, trial, row)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][-1], "--revoke-trial")
+            self.assertEqual(
+                json.loads(run.call_args.kwargs["input"]), ["current", 1, 1]
+            )
+
+    def test_revoke_trial_binds_guest_call_and_rejects_a_changed_search(self):
+        script = Path(observe.__file__).with_name("check-session")
+        cfg = Mock(assignment="https")
+        cfg.fingerprint.return_value = "current"
+        calls = []
+
+        def guest(*_, input, **kwargs):
+            req = json.loads(input)
+            calls.append(req["action"])
+            if req["action"] != "delivered":
+                self.assertEqual(req["digest"], "a" * 64)
+            return {
+                "delivered": b"a" * 64,
+                "verify": b"ready",
+                "revoke": b"800",
+                "idle": b"cleared",
+            }[req["action"]]
+
+        row = dict(
+            self.baseline(),
+            issued=1,
+            unrevoked=1,
+            refresh_rows=1,
+            refresh_unrevoked=1,
+            search_requests=2,
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(
+                sys.modules,
+                clinic=observe.clinic,
+                workspace=observe.workspace,
+                deployment=observe.deployment,
+                observe=observe,
+            ),
+            patch.object(sys, "argv", [str(script), "--revoke-trial"]),
+            patch.object(observe.clinic, "LAB", Path(temp)),
+            patch.object(observe.deployment, "load", return_value=cfg),
+            patch.object(observe.workspace, "Workspace") as app,
+            patch.object(observe, "counts", return_value=row),
+            patch.object(observe, "wait_for_revocation") as cleared,
+            patch.object(observe.clinic, "subject", return_value="tester") as subject,
+            patch.object(observe.subprocess, "check_output", side_effect=guest),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app.return_value.manager_ssh.return_value = []
+            (Path(temp) / "fixture.json").write_text("{}")
+            run = runpy.run_path(str(script))["run"]
+            for payload in (b'["current",1,1]', b'["current",2,2]', b'["other",1,2]'):
+                with (
+                    patch.object(
+                        sys, "stdin", SimpleNamespace(buffer=io.BytesIO(payload))
+                    ),
+                    self.assertRaises(ValueError),
+                ):
+                    run()
+            self.assertNotIn("revoke", calls)
+            cleared.assert_not_called()
+            calls.clear()
+            subject.side_effect = [
+                "tester",
+                "tester",
+                observe.subprocess.CalledProcessError(1, "active"),
+                "tester",
+            ]
+            data = io.BytesIO(b'["current",1,2]')
+            with patch.object(sys, "stdin", SimpleNamespace(buffer=data)):
+                run()
+            self.assertEqual(calls, ["delivered", "verify", "revoke", "idle"])
+            cleared.assert_called_once_with(cfg, row)
+            self.assertEqual(subject.call_args_list[-2].args[2:], ("active", "a" * 64))
+            self.assertEqual(subject.call_args_list[-1].args[2:], ("check",))
+
+    def test_trial_revocation_verifies_both_token_counts_without_other_changes(self):
+        row = dict(
+            self.baseline(),
+            issued=1,
+            unrevoked=1,
+            refresh_rows=1,
+            refresh_unrevoked=1,
+            search_requests=1,
+        )
+        partial = dict(row, unrevoked=0)
+        done = dict(partial, refresh_unrevoked=0)
+        with (
+            patch.object(observe, "counts", side_effect=[row, partial, done]) as counts,
+            patch.object(observe.time, "sleep"),
+        ):
+            observe.wait_for_revocation(None, row)
+            self.assertEqual(counts.call_count, 3)
+        for key in (
+            "issued",
+            "search_requests",
+            "logged_bodies",
+            "persistent_approvals",
+        ):
+            with (
+                patch.object(
+                    observe, "counts", return_value={**done, key: done[key] + 1}
+                ),
+                self.assertRaises(ValueError),
+            ):
+                observe.wait_for_revocation(None, row)
+        with (
+            patch.object(observe, "counts", return_value=partial),
+            patch.object(observe.time, "sleep"),
+            patch.object(observe.time, "monotonic", side_effect=[0, 5, 16]),
+            self.assertRaises(ValueError),
+        ):
+            observe.wait_for_revocation(None, row)
+
+    def test_revoke_after_search_is_explicit_and_excludes_the_timer(self):
+        trial = ["--trial", "cold", "--watch", "120"]
+        for args in (
+            ["--revoke-after-search"],
+            [*trial, "--revoke"],
+            [*trial, "--cleanup-after", "90", "--revoke-after-search"],
+        ):
+            with (
+                patch.object(sys, "argv", ["observe.py", *args]),
+                patch.object(observe.deployment, "load") as load,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                observe.main()
+            load.assert_not_called()
 
     def test_guard_refuses_stale_or_disappearing_logins_before_search(self):
         base = self.baseline()

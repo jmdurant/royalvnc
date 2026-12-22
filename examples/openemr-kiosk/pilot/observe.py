@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Observe the empty pilot. Only --cleanup-after schedules a desktop stop."""
+"""Observe the empty pilot. Closing a desktop requires an explicit test option."""
 
 import argparse
 import hashlib
@@ -270,18 +270,24 @@ class LoginTrial:
         }
 
 
-def arm_cleanup(cfg, trial, row, seconds):
-    """Only for an explicit, single synthetic login on the retained pilot."""
+def confirmed_grant(trial, row):
     if not {"login", "mfa_accepted", "issued"} <= trial.first.keys():
         return False
     login = datetime.strptime(trial.first["login"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
     clinic.require(
         login <= trial.first["mfa_accepted"] <= trial.first["issued"]
-        and 60 <= seconds <= 900
         and row["unrevoked"] == 1
         and row["issued"] == trial.base["issued"] + 1
         and row["consent_posts"] == trial.base["consent_posts"] + 1
     )
+    return True
+
+
+def arm_cleanup(cfg, trial, row, seconds):
+    """Only for an explicit, single synthetic login on the retained pilot."""
+    if not confirmed_grant(trial, row):
+        return False
+    clinic.require(60 <= seconds <= 900)
     subprocess.run(
         [
             sys.executable,
@@ -295,6 +301,50 @@ def arm_cleanup(cfg, trial, row, seconds):
         check=True,
     )
     return True
+
+
+def revoke_after_search(cfg, trial, row):
+    """Bind the guest operation to this completed search and new grant."""
+    clinic.require(
+        confirmed_grant(trial, row)
+        and {"completed", "search_requests"} <= trial.first.keys()
+        and row["search_requests"] == trial.base["search_requests"] + 1
+        and row["refresh_rows"] == trial.base["refresh_rows"] + 1
+        and row["refresh_unrevoked"] == 1
+        and row["capability_requests"] == trial.base["capability_requests"]
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(Path(__file__).with_name("check-session")),
+            "--revoke-trial",
+        ],
+        input=json.dumps(
+            [cfg.fingerprint(), row["issued"], row["search_requests"]]
+        ).encode(),
+        timeout=120,
+        check=True,
+    )
+
+
+def wait_for_revocation(cfg, before):
+    """Reject an overlapping grant, extra request or partial cleanup."""
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        row = counts(cfg)
+        verify_logging(row)
+        clinic.require(
+            all(
+                row[key] == before[key]
+                for key in FIELDS
+                if key not in ("unrevoked", "refresh_unrevoked")
+            )
+        )
+        if not row["unrevoked"] and not row["refresh_unrevoked"]:
+            return
+        time.sleep(0.2)
+    raise ValueError("Access or refresh cleanup not confirmed")
 
 
 def observe(args, cfg):
@@ -361,6 +411,8 @@ def observe(args, cfg):
             if armed and not result and not last["unrevoked"]:
                 sys.exit("Test grant ended before a complete search. Trial incomplete.")
             if result:
+                if args.revoke_after_search:
+                    revoke_after_search(cfg, trial, last)
                 return result
         if time.monotonic() >= end:
             if args.trial and not after_login and "assigned_login" not in snapshot:
@@ -426,7 +478,7 @@ def summary(folder):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--watch", type=int, default=0, help="Seconds to observe changes, up to 1800"
     )
@@ -435,10 +487,16 @@ def main():
         type=int,
         help="Trial observation seconds after detecting login (defaults to --watch)",
     )
-    parser.add_argument(
+    cleanup = parser.add_mutually_exclusive_group()
+    cleanup.add_argument(
         "--cleanup-after",
         type=int,
         help="End just this synthetic desktop 60 to 900 seconds after arming on grant",
+    )
+    cleanup.add_argument(
+        "--revoke-after-search",
+        action="store_true",
+        help="Revoke the assigned test desktop as soon as a fresh trial search completes",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -455,6 +513,8 @@ def main():
         "--series", help="Private local test series, e.g. safari-build-a"
     )
     args = parser.parse_args()
+    if args.revoke_after_search and not args.trial:
+        parser.error("--revoke-after-search requires --trial and --watch")
     if args.search_watch is not None and (
         not args.trial or not 1 <= args.search_watch <= 1800
     ):

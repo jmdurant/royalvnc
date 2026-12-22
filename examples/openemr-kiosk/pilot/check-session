@@ -282,7 +282,7 @@ else:
 
 
 def run():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "--timing",
         action="store_true",
@@ -298,6 +298,7 @@ def run():
         help="Test a one-shot timer on an empty kiosk",
     )
     endings.add_argument("--guard", type=int, help=argparse.SUPPRESS)
+    endings.add_argument("--revoke-trial", action="store_true", help=argparse.SUPPRESS)
     endings.add_argument(
         "--expire", action="store_true", help="Let the guest watchdog expire the lease"
     )
@@ -312,7 +313,12 @@ def run():
         help="Discard the one-desk pilot's cached Directory approval and verify a fresh check.",
     )
     args = parser.parse_args()
-    if args.timing and (args.guard is not None or args.idle_check or args.guard_drill):
+    if args.timing and (
+        args.guard is not None
+        or args.revoke_trial
+        or args.idle_check
+        or args.guard_drill
+    ):
         parser.error("Choose a separate run for --timing")
     cfg = deployment.load()
     app = Workspace(cfg)
@@ -358,14 +364,18 @@ def run():
         clinic.require(guest("idle") == "cleared")
         print("PASS kiosk idle, Chromium profile, capture and controller cleared")
         return
-    if args.guard is not None:
+    if args.guard is not None or args.revoke_trial:
         import observe
 
-        profile, issued = json.loads(sys.stdin.buffer.read(256))
+        profile, issued, *extra = json.loads(sys.stdin.buffer.read(256))
         clinic.require(
             profile == cfg.fingerprint() and type(issued) is int and issued > 0
         )
-        clinic.require(60 <= args.guard <= 900)
+        if args.revoke_trial:
+            (searches,) = extra
+            clinic.require(type(searches) is int and searches > 0)
+        else:
+            clinic.require(not extra and 60 <= args.guard <= 900)
         digest = guest("delivered")
         clinic.require(re.fullmatch("[0-9a-f]{64}", digest))
         clinic.require(clinic.subject(cfg, fixture, "active", digest) == uid)
@@ -376,6 +386,22 @@ def run():
             and row["unrevoked"] == 1
             and not row["persistent_approvals"]
         )
+        if args.revoke_trial:
+            clinic.require(
+                row["search_requests"] == searches and row["refresh_unrevoked"] == 1
+            )
+            clinic.require(guest("verify") == "ready")
+            started = time.monotonic()
+            elapsed = int(guest("revoke"))
+            clinic.require(0 < elapsed < 12000)
+            observe.wait_for_revocation(cfg, row)
+            confirmed = time.monotonic() - started
+            clinic.require(guest("idle") == "cleared")
+            denied(digest)
+            print(
+                f"PASS guest cleanup {elapsed} ms, both token counts clear by {confirmed:.3f}s, old session denied"
+            )
+            return
         clinic.require(guest("guard", args.guard) == "armed")
         print(f"Armed one-time test cleanup in {args.guard}s.", flush=True)
         return
@@ -442,5 +468,5 @@ if __name__ == "__main__":
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
         sys.exit(
             f"Session drill failed ({type(exc).__name__}). Check health, guest power and idle time. "
-            "After --revoke inspect /etc/dod-revoked on the guest before restoring access."
+            "After a revocation drill inspect /etc/dod-revoked on the guest before restoring access."
         )

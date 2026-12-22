@@ -570,6 +570,18 @@ The timer is off by default. With `--cleanup-after` (60–900 seconds), the obse
 
 If control stalls, resume from the visible page and check the field before sending any more keys. Avoid duplicate verification requests and searches. If arming failed or confirmation is missing, assume the desktop could still be open. End the session through the viewer when available. Check both token counts and the guest before trying again. The normal guest lease and maximum runtime still apply.
 
+**Optional live revocation drill.** Reserve the empty pilot for one tester who expects the desktop to close immediately after one search. Leave media off and save no work. Start this command before opening a fresh browser session. Choose the actual VM state. Keep the viewer connected through cleanup.
+
+```sh
+python3 -B pilot/observe.py --trial cold --watch 600 --search-watch 300 --revoke-after-search
+python3 -B pilot/observe.py
+python3 -B pilot/check-session --idle-check
+```
+
+The drill requires a new assigned login, accepted MFA, one permission submission, one new grant and a completed empty search. It checks the profile, counts, identity, delivered invocation and guest controls before applying the guest-local revocation marker to that desktop. The monitor must clear the profile and controller before normal lease expiry. The drill checks both token counts and denial of the original invocation. It changes no Google account or Directory membership. See the [first live test](../TESTING.md#reopening-and-revoking-the-assigned-test-desktop).
+
+Use this option separately from `--cleanup-after`. A failed or incomplete trial can leave a session open. End it through the viewer and check the guest. A failed revocation can leave the guest blocked. Inspect `/etc/dod-revoked` on that guest with the operator before restoring access. Never remove a separate suspension. A completed response may precede rendering in Flutter, so use a separate run to confirm the visible result.
+
 The trial uses NetBird's assigned login timestamp rounded down to a whole second. It records when the Mac first observes issuance and the assigned search request. Completion also requires the clinic to validate an empty HTTP 200 Bundle under an active grant and finish writing its reply to the private socket. The clinic keeps one private `search-timing.json` containing a random process marker, count and last completion time. A restart invalidates an in-flight trial. The observer rejects stale logins, missing health checks, live initial grants, persistent consent, duplicate requests and extra replies. A request without a completed response cannot pass.
 
 Keep the clinic adapter and observer from the same revision. Use a different series name for every browser, build or configuration change. Omit `--series` to leave no benchmark file. The optional series directories under `benchmarks/` in the private application folder are separated by deployment. Each trial records only warm or cold and elapsed response seconds. Failed, interrupted and unfinished attempts keep a null time and appear as incomplete. The summary separates the two start states and reports the median and slowest successful responses for each. Run one observer at a time.
