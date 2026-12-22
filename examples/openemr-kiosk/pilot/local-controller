@@ -398,12 +398,34 @@ def create(machine, root):
     print("Controller VM ready. Continue with pull, init and retain.")
 
 
+def lab_token(site, cfg, action):
+    need(action in ("credentials", "renew-token", "rotate-token"))
+    ssh, host = workspace.local_operator(site, cfg.controller).controller_ssh()
+    command = remote(cfg, ACTIONS["health"] + "exec python3 -B - " + action + "\n")
+    subprocess.run(
+        [*ssh, host, shlex.join(command[command.index("--") + 1 :])],
+        input=(ROOT / "netbird/lab_token.py").read_bytes(),
+        check=True,
+        timeout=125,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("machine")
     parser.add_argument(
         "command",
-        choices=["create", "pin", "supervise-check", "pull", "edge", *ACTIONS],
+        choices=[
+            "create",
+            "pin",
+            "supervise-check",
+            "pull",
+            "edge",
+            "credentials",
+            "renew-token",
+            "rotate-token",
+            *ACTIONS,
+        ],
     )
     parser.add_argument(
         "--disk-root", type=Path, help="existing private directory for a new VM"
@@ -428,6 +450,11 @@ def main():
         workspace.local_operator(site, args.machine).ensure_controller()
         print("PASS supervisor verified the local controller SSH identity")
         args.command = "health"
+    if args.command in ("credentials", "renew-token", "rotate-token", "verify"):
+        action = "renew-token" if args.command == "verify" else args.command
+        lab_token(site, cfg, action)
+        if args.command != "verify":
+            return
     if args.command == "wake" and state(cfg.controller) == "Stopped":
         disk = (instance(cfg.controller) / "disk").resolve(strict=True)
         need(

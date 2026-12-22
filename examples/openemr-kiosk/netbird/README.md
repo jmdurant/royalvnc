@@ -29,6 +29,14 @@ Bootstrap creates a recovery owner, encryption keys, a 30-day lab certificate an
 
 Caddy and management share the edge network namespace so that the embedded identity provider can reach its own HTTPS issuer. The backend listens on loopback. Test peers forward their own localhost traffic to Caddy without terminating TLS. This design is specific to the lab.
 
+### Recover a retained lab token
+
+The [Mac controller lab](../pilot/LOCAL-CONTROLLER.md#maintain-the-lab-token) renews a still-valid token when due before tests. For that lab alone, sign in as the recovery owner through the private loopback dashboard if the token expired or a rotation was interrupted. Inspect the owner's token names, IDs and expiry dates. Treat unexpected owners or tokens as a reason to stop and investigate.
+
+- For a single expired token, create a replacement valid for seven days named `dod-controller-lab-` followed by 16 random lowercase hexadecimal characters. As the Linux lab owner, use an owner-only editor on the VM to replace the token value in `private/pat.json`. Keep the single JSON field `token` and mode 0600.
+- After an interruption, first check the installed file using `python3 -B pilot.py verify` on the controller. If deletion of the old token might already have started, keep the working replacement. Reconcile the inventory with the dashboard and any `private/pat.next` file. Never copy a token into a command, remove an unidentified entry or assume the most recent one is installed.
+- Verify the working credential, retire only the identified superseded entry, and resolve any staged file privately. From the Mac run `credentials` and `check` again. Require one recognized, valid token and an empty lab. No employee controller token is involved.
+
 ## Keep private controller streams connected
 
 The pinned controller runs Caddy 2.11.9 on loopback. The default idle read timer can cut off a quiet bidirectional gRPC request after one minute. The [controller template](Caddyfile.in) uses a 30-minute idle read limit only for POST requests with a gRPC content type on the job, proxy mapping and signal streams. No additional routes are exposed. Browser login, viewer leases, the public-facing TLS service and Directory decision lifetimes are independent. See Caddy's [timeout options](https://caddyserver.com/docs/caddyfile/options#timeouts) and [per-request settings](https://caddyserver.com/docs/caddyfile/directives/timeouts).

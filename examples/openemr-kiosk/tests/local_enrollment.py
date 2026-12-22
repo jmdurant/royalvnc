@@ -29,7 +29,6 @@ def link(cfg):
     # No host TCP listener, DNS change, Tailscale login or employee controller.
     vm = cfg.controller
     site = deployment.load()
-    local["pin_controller"](vm, site.manager)
     ssh, host = workspace.local_operator(site, vm).controller_ssh()
     with tempfile.TemporaryDirectory(prefix="dod-nb-", dir="/tmp") as tmp:
         sock = Path(tmp) / "control"
@@ -95,6 +94,8 @@ def check(app, cfg, label):
     (row,) = proposed.additional_desktops
     need(row.desktop == label and isinstance(row, deployment.Application))
     candidate = replace(cfg, additional_desktops=(row,))
+    local["pin_controller"](cfg.controller, app.cfg.manager)
+    local["lab_token"](app.cfg, cfg, "renew-token")
     manager = harness(app)
     port = 49152 + secrets.randbelow(16384)
     need(

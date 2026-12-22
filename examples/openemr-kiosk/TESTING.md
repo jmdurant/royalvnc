@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 local controller credential and enrollment
+
+The [isolated controller](pilot/LOCAL-CONTROLLER.md#maintain-the-lab-token) replaced its one-day bootstrap credential before expiry. The first replacement worked, but the revocation check expected HTTP 401. This NetBird release returned 404 with a structured missing-token error. A second deliberate rotation verified access with the replacement, confirmed exactly one remaining entry and checked rejection of the previous credential. The helper rejects unrelated 404s. Repeating renewal outside the 48-hour window made no change.
+
+All 506 Python tests passed. The local network test allowed two paths and denied two, and verified five login redirects. Unassigned Proxmox VM 115 enrolled, removed the one-time key, reconnected as the same peer, cleared its volatile identity and stopped. The original test bridge and relay were restored. The lab again reported no peers, setup keys, active proxy credentials, clusters or services. The employee roster stayed unchanged. This exercise did not renew or change the employee controller.
+
 ## December 22 platform sign-in through the live gateway
 
 Ran [the platform sign-in rehearsal](pilot/CADDY.md#rehearse-employee-sign-in-before-switching-dns) from the Mac against the installed direct gateway on Alienware. The temporary outer Caddy used a private Unix socket and the installed image. Both hops verified the existing trusted certificates for all four names. The first container could not launch the deployed Caddy executable with all capabilities dropped. Matching the gateway image's `NET_BIND_SERVICE` file capability fixed startup. The rehearsal published no port.

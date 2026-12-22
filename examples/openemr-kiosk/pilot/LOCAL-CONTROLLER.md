@@ -26,7 +26,22 @@ python3 -B pilot/local-controller "$CONTROL" verify
 - `wake` checks the template and disk before starting a stopped VM, then brings up the existing Compose project without pulling images. `health` checks the local TLS issuer, three services, restart policies, loopback binding and disabled setup token issuance. Both work without an API token. The current Mac login agents start the employee pilot only.
 - `check` reads back policies and object counts through the admin API. `verify` uses disposable clients, an unapproved device flow and a temporary reverse proxy. Expect two permitted TCP paths, two blocked paths and five requests redirected to the correct authorization endpoint with S256. The simulated mobile client is a container. The test never follows a redirect to Google.
 - Keep the original lab owner, database volume, SSH identity and private directory together. The Linux service owner is a locked account named `dodcontrol` with Docker access. Treat that access as privileged. The NetBird recovery owner is separate. Lab files live under `/home/dodcontrol/dod-controller-lab` in the guest. Keep secrets out of the checkout and logs.
-- The [bootstrap and recovery instructions](../netbird/README.md) cover the one-day admin token and 30-day private localhost certificate. Renew admin access through the recovery owner when necessary. Expiry can block `check`, `verify`, `sleep` and enrollment even while the services are healthy. Do not re-enable bootstrap, discard the volume or disable TLS verification. The lab has no automatic certificate renewal yet.
+- The [bootstrap and recovery instructions](../netbird/README.md) cover the one-day setup token and 30-day private localhost certificate. The lab has no automatic certificate renewal. Keep TLS verification enabled.
+
+### Maintain the lab token
+
+Run while the lab is empty. These commands use the pinned SSH connection. The NetBird personal access token stays inside the lab VM. The recovery owner is independent of employee Google sign-in.
+
+```sh
+python3 -B pilot/local-controller "$CONTROL" credentials
+python3 -B pilot/local-controller "$CONTROL" renew-token
+```
+
+`credentials` checks the owner and reports expiry without changing the token. `renew-token` acts only in the last 48 hours of validity. Both `verify` and [guest enrollment](#enroll-a-real-test-guest) run this check before creating test objects. For a deliberate replacement outside that window use `python3 -B pilot/local-controller "$CONTROL" rotate-token`. Run it before shelving a lab whose token would expire during a short break.
+
+The helper accepts only the isolated localhost profile, the expected policies, an empty controller and exactly one recognized token. It uses the [NetBird token API](https://docs.netbird.io/api/resources/tokens) to create a seven-day replacement, confirms the same owner and installs it atomically with owner-only permissions. It retires the previous token only after readback succeeds. Expect `old_rejected` on a successful change. The helper also verifies the old token is refused.
+
+There is no background renewal. While idle, the token can expire. An expired token blocks `check`, `verify`, `sleep` and enrollment even if `health` passes. After expiry or an interrupted rotation, follow [owner recovery](../netbird/README.md#recover-a-retained-lab-token). Never re-enable bootstrap or discard the database to fix access.
 
 ### Enroll a real test guest
 
