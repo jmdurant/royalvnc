@@ -77,6 +77,38 @@ class StatusViewTests(unittest.TestCase):
             self.report["employees"] = {**row, **update}
             self.assertIsNone(status_view.payload(self.report)["employees"])
 
+    def test_warmup_budget_only_includes_plausible_aggregate_counts(self):
+        row = {
+            "checked": 110,
+            "assigned": 2,
+            "approved": 2,
+            "unavailable": 0,
+            "suspended": 0,
+            "running": 0,
+            "selected": 2,
+            "eligible": 2,
+            "warm": 0,
+        }
+        budget = {
+            "available_mib": 3400,
+            "reserve_mib": 1024,
+            "max_running": 1,
+            "startable": 1,
+            "deferred": 1,
+        }
+        report = {**row, "capacity": {**budget, "identity": "private"}}
+        self.assertEqual(status_view.employees(report)["capacity"], budget)
+        for change in (
+            {"available_mib": 1024},
+            {"reserve_mib": 0},
+            {"deferred": False},
+            {"startable": 2, "deferred": 0},
+            {"deferred": 0},
+            {"max_running": 9},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                status_view.employees({**row, "capacity": {**budget, **change}})
+
     def test_running_and_invalid_results(self):
         self.assertTrue(status_view.healthy({**self.checks, "vm": "running"}))
         for change in (

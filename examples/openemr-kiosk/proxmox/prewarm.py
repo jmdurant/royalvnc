@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -18,6 +19,7 @@ from proxmox.desktop import Proxmox, clone_uuid
 CONFIG = Path("/etc/dod-workspace")
 RECEIPT = Path("/run/dod-workspace/loaded")
 MAX_DESKS = 8
+MIB = 1024**2
 
 
 def require(ok):
@@ -90,6 +92,113 @@ def eligible(desk, expected, embedded):
     return bool(subject) and binding(desk, subject) == expected
 
 
+def limits():
+    """Optional local operator policy. A broken policy cannot grant capacity."""
+    path = CONFIG / "prewarm-limits.json"
+    defaults = {"max_running": MAX_DESKS, "reserve_mib": 1024, "overhead_mib": 128}
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return defaults
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 0
+        and info.st_nlink == 1
+        and not info.st_mode & 0o022
+        and 0 < info.st_size <= 4096
+    )
+
+    def unique(pairs):
+        require(len(dict(pairs)) == len(pairs))
+        return dict(pairs)
+
+    data = json.loads(path.read_bytes(), object_pairs_hook=unique)
+    require(
+        isinstance(data, dict)
+        and data.keys() == defaults.keys()
+        and all(type(v) is int and 0 < v <= 2**31 for v in data.values())
+        and data["max_running"] <= MAX_DESKS
+    )
+    return data
+
+
+def resources():
+    raw = Path("/proc/meminfo").read_text()
+    (available,) = re.findall(r"^MemAvailable:[ \t]+([0-9]+) kB$", raw, re.MULTILINE)
+    cpus = len(os.sched_getaffinity(0))
+    require(cpus > 0)
+    return int(available) // 1024, cpus
+
+
+def capacity(states, priority, policy_limits, available, cpus):
+    """Budget a local node, including running assignments outside the wake list."""
+    running = set()
+    costs = {}
+    free = available - policy_limits["reserve_mib"]
+    for desk, state in states.items():
+        memory, used, cores = (state[k] for k in ("maxmem", "mem", "cpus"))
+        require(
+            state["status"] in ("stopped", "running")
+            and type(cores) is int
+            and cores > 0
+            and type(memory) is int
+            and memory > 0
+            and type(used) is int
+            and used >= 0
+        )
+        size = (memory + MIB - 1) // MIB + policy_limits["overhead_mib"]
+        costs[desk] = size, cores
+        if state["status"] == "running":
+            running.add(desk)
+            cpus -= cores
+            # The host already accounts for resident pages. Keep room for
+            # any unallocated part of each guest, especially during boot.
+            free -= size - min(used, memory) // MIB
+
+    starts, deferred = set(), set()
+    for desk in priority:
+        if desk in running:
+            continue
+        size, cores = costs[desk]
+        if (
+            len(running) + len(starts) >= policy_limits["max_running"]
+            or free < size
+            or cpus < cores
+        ):
+            deferred.add(desk)
+            continue
+        starts.add(desk)
+        free -= size
+        cpus -= cores
+    return (
+        starts,
+        deferred,
+        {
+            "available_mib": available,
+            "reserve_mib": policy_limits["reserve_mib"],
+            "max_running": policy_limits["max_running"],
+            "startable": len(starts),
+            "deferred": len(deferred),
+        },
+    )
+
+
+def local_plan(provider, desks, priority, starting=()):
+    require(provider.api.host == "localhost")
+    states = {}
+    for desk in desks.values():
+        if desk.provider != "proxmox":
+            continue
+        require(desk.node == os.uname().nodename)
+        state = provider.api.request("GET", desk.path + "/status/current")
+        # A successful start submission can precede the first running sample.
+        # Keep its full budget until this batch exits, even if boot failed.
+        if desk in starting and state["status"] == "stopped":
+            state = {**state, "status": "running", "mem": 0}
+        states[desk] = state
+    return capacity(states, priority, limits(), *resources())
+
+
 def warm(provider, desks, rows, *, embedded, apply, timeout=150):
     """Check the complete plan first. Start once per clone, observe thereafter."""
     targets = select(desks, rows)
@@ -101,18 +210,42 @@ def warm(provider, desks, rows, *, embedded, apply, timeout=150):
 
     for desk in targets:
         require(clone_uuid(provider.api, desk.node, desk.vmid) == desk.uuid)
-    pending = set(targets)
+    verify()
+    approved = [
+        desk for desk, expected in targets.items() if eligible(desk, expected, embedded)
+    ]
+    # Only the node itself can use /proc and CPU affinity to size a pool.
+    # A remote broker keeps its existing reviewed-list behavior.
+    local = provider.api.host == "localhost"
+    if local:
+        starts, deferred, budget = local_plan(provider, desks, approved)
+    else:
+        # Never silently bypass an explicitly configured local policy.
+        require(not any(p.name == "prewarm-limits.json" for p in CONFIG.iterdir()))
+        starts, deferred, budget = set(approved), set(), {}
+    pending = set(approved) - deferred
     attempted = set()
     ready = set()
-    blocked = planned = 0
+    blocked = len(targets) - len(approved)
+    planned = 0
     started = time.monotonic()
     while pending:
         verify()
         for desk, expected in targets.items():
             if desk not in pending:
                 continue
-            wake = desk not in attempted
+            # If a desktop was already up, never restart it after a shutdown.
+            wake = desk in starts and desk not in attempted
             if wake:
+                if apply and local:
+                    # The initial plan reserves the whole batch. Never expand
+                    # it, even if the node frees memory between starts.
+                    fresh, delayed, _ = local_plan(provider, desks, [desk], attempted)
+                    if desk in delayed:
+                        pending.remove(desk)
+                        deferred.add(desk)
+                        continue
+                    wake = desk in fresh
                 verify()
             if not eligible(desk, expected, embedded):
                 pending.remove(desk)
@@ -140,6 +273,8 @@ def warm(provider, desks, rows, *, embedded, apply, timeout=150):
     return {
         "selected": len(targets),
         "planned": planned,
+        **{k: v for k, v in budget.items() if k not in ("startable", "deferred")},
+        "deferred": len(deferred),
         "tunnel_ready": len(ready) - lost,
         "blocked": blocked + lost,
         "pending": len(pending),
@@ -172,7 +307,7 @@ def main():
         apply=sys.argv[1] == "run",
     )
     print(json.dumps(result, sort_keys=True))
-    return 1 if result["pending"] or result["blocked"] else 0
+    return 1 if result["pending"] or result["blocked"] or result["deferred"] else 0
 
 
 if __name__ == "__main__":

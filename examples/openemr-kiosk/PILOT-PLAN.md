@@ -56,7 +56,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] Show aggregate employee approvals, suspensions and warm-up eligibility on the live operator page. Verify sleeping, booting and connected states.
 - [x] [Benchmark two simultaneous clinic searches](TESTING.md#december-21-parallel-clinic-searches). Verify that one desktop can finish a search while the clinic holds the other desktop's result and revokes its access.
 - [ ] Automate provisioning and offboarding across Google, NetBird, Proxmox and OpenEMR. Verify the external account and route changes before enabling a new assignment. Drain sessions before removing assignments and retire old guests before reuse.
-- [ ] Build and size a warm pool. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
+- [x] [Limit scheduled starts by CPU and RAM](TESTING.md#december-21-warm-up-capacity), show capacity on the operator page and verify deferral under load and recovery on the retained manager.
+- [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
 - [ ] Extend the dashboard to manage employees and assignments with audited actions.
 - [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.
 

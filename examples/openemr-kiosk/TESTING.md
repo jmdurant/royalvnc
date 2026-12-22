@@ -1,5 +1,24 @@
 # OpenEMR workspace test record
 
+## December 21 warm-up capacity
+
+Updated the installed [pre-shift job](pilot/SETUP.md#warm-up-capacity) and employee audit on the retained Proxmox manager. The single commissioned guest has two vCPUs and 2048 MiB of RAM. The four-CPU manager reported 5041144 KiB total memory, about 3.3 GiB available at idle and no swap. With the initial 1024 MiB manager reserve and 128 MiB allowance per guest, a new start requires 3200 MiB available. These are configurable planning assumptions. This pilot has room to pre-start one assigned desktop on the observed idle node.
+
+| Live check | Available MiB | Outcome |
+| --- | ---: | --- |
+| Initial plan | 3351 | One planned, all guests off |
+| Both isolated guests up | 2334 | One deferred in the plan |
+| Actual warm-up with both test guests up | 2344 | One deferred, no employee start |
+| Test guests shut down | 3267 | One planned |
+| Actual warm-up after recovery | 3286 | Assigned tunnel ready after 18.81 s |
+| Repeat with the desktop up | 2729 | Same QEMU process, tunnel ready after 0.12 s |
+
+The operator page reported one deferral at 2400 MiB, then a running guest and a connected tunnel during recovery. The idle-checked shutdown returned the desktop to sleep. The audit again allowed one scheduled start. All 19 service checks and five signed-out routes passed during the warm-up. No recurring timer was enabled.
+
+The first automated drill encountered a real deferral at 3185 MiB with all desktops stopped. The next attempt identified the failed systemd state left by that plan. Updated the dry-run harness to accept a prior exited plan, check only fresh journal results and report bounded retries of resource deferrals at idle. A subsequent drill observed 3273 MiB before starting the two isolated guests, 2385 MiB with both running and 3249 MiB after graceful shutdown. The assigned desktop remained off throughout that drill. The two test VMs still have their own private bridges during a run and are retained for reuse.
+
+The local suite passed 317 tests, including pending starts, competing assignments, CPU and RAM limits, a late drop in available memory, denied policy, stale receipts and cleanup after drill failure. The operator page passed the Chrome checks at five widths. The live pilot still has one enrolled employee desktop. The multiple-assignment scheduling checks used fixtures. These measurements do not establish production density or application readiness.
+
 ## December 21 parallel clinic searches
 
 The [paired replay](sso/module-tests/README.md#measure-concurrent-sign-in-and-searches) used the retained kit, one temporary empty OpenEMR database, PHP CGI, the workspace SSO module and two synthetic staff accounts. Each search used the fixed empty query. Both grants were active and the audit rows had to identify the correct OpenEMR user for **every** successful measured request.

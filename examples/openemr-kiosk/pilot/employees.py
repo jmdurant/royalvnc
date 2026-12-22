@@ -56,6 +56,8 @@ def inventory(desks, access, clinic, profile, entry, proxy, rows, pve):
     """Export counts only. Never start a guest or refresh a stale decision."""
     roster.validate(desks, access, clinic, profile, entry, proxy)
     selected = prewarm.select(desks, rows) if rows else {}
+    states = {}
+    eligible = set()
     totals = dict.fromkeys(
         (
             "assigned",
@@ -73,7 +75,8 @@ def inventory(desks, access, clinic, profile, entry, proxy, rows, pve):
         key = asset(desk)
         uid = access["bindings"][key]["google_id"]
         require(clone_uuid(pve.api, desk.node, desk.vmid) == desk.uuid)
-        state = pve.api.request("GET", desk.path + "/status/current")["status"]
+        states[desk] = pve.api.request("GET", desk.path + "/status/current")
+        state = states[desk]["status"]
         require(state in ("running", "stopped"))
         totals["assigned"] += 1
         totals["running"] += int(state == "running")
@@ -86,6 +89,7 @@ def inventory(desks, access, clinic, profile, entry, proxy, rows, pve):
             continue
         totals["approved"] += 1
         if desk in selected and prewarm.eligible(desk, selected[desk], True):
+            eligible.add(desk)
             totals["eligible"] += 1
             if state == "running" and pve.ready(desk, False):
                 totals["warm"] += 1
@@ -95,6 +99,15 @@ def inventory(desks, access, clinic, profile, entry, proxy, rows, pve):
             == expected
         )
     totals["selected"] = len(selected)
+    if rows:
+        require(pve.api.host == "localhost")
+        require(all(d.node == os.uname().nodename for d in desks.values()))
+        _, _, totals["capacity"] = prewarm.capacity(
+            states,
+            [d for d in selected if d in eligible],
+            prewarm.limits(),
+            *prewarm.resources(),
+        )
     return totals
 
 
@@ -205,8 +218,10 @@ def rehearse(fingerprint):
                 (version / "prewarm.list").read_bytes()
                 == peer_tls.read(CONFIG / "prewarm.list")
             )
-    require(audit(fingerprint) == before)
-    return before
+    # RAM availability can change during the live Directory lookup.
+    after = audit(fingerprint)
+    require(all(after[k] == v for k, v in before.items() if k != "capacity"))
+    return after
 
 
 def stage(source, retiring):

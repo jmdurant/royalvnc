@@ -37,6 +37,8 @@ async function check() {
         assert.match(await text('#storage'), /GiB/);
         assert.match(await text('#employees'), /Assigned employees\d+/);
         assert.match(await text('#warm'), /Tunnel connected\d+/);
+        assert.match(await text('#warm'), /Can start now\d+/);
+        assert.match(await text('#warm'), /Manager RAM available\d+ MiB/);
         assert.match(await text('#history'), /of \d+ samples/);
         assert.match(await text('#startup'), /Initial baseline|Restart observed/);
         for (const width of [1280, 900, 768, 390, 320]) {
@@ -51,12 +53,24 @@ async function check() {
         assert.match(await text('#employees'), /Locally suspended1/);
         assert.match(await text('#employees .bad'), /^1$/);
         assert.match(await text('#warm .warn'), /^1$/);
+        assert.match(await text('#warm'), /capacity unavailable/);
+        await page.evaluate(() => {
+            data.employees.running = 0;
+            data.employees.warm = 0;
+            data.employees.capacity = {startable:0, deferred:1, max_running:2,
+                available_mib:2120, reserve_mib:1024};
+            render();
+        });
+        assert.match(await text('#warm'), /Can start now0Deferred for capacity1/);
+        assert.match(await text('#warm'), /2120 MiB/);
+        assert.match(await text('#warm'), /1024 MiB/);
         await page.evaluate(() => {
             data.employees.checked = now()-180;
             render();
         });
         assert.match(await text('#employees'), /Awaiting/);
         assert.doesNotMatch(await text('#warm'), /Eligible now/);
+        assert.doesNotMatch(await text('#warm'), /Can start now|2120/);
         // Modify only this in-memory page to check fallback displays.
         await page.evaluate(() => {
             data.storage = {checked:now(),mac_mib:512,manager_mib:16384,reserve_mib:8192,low:true};

@@ -312,7 +312,15 @@ class RosterTests(unittest.TestCase):
         clinic = roster.private(current / "clinic.json")
         rows = (current / "prewarm.list").read_text().splitlines()
         pve = Mock()
-        pve.api.request.return_value = {"status": "running"}
+        pve.api.host = "localhost"
+        pve.api.request.return_value = {
+            "status": "running",
+            "mem": 128 * prewarm.MIB,
+            "maxmem": 1024 * prewarm.MIB,
+            "cpus": 2,
+        }
+        self.enterContext(patch.object(os, "uname", return_value=Mock(nodename="mgt")))
+        self.enterContext(patch.object(prewarm, "resources", return_value=(3000, 4)))
         pve.ready.return_value = True
         roster.save(
             policy.suspension("1"), {"asset": asset(desks[self.employee[0]["email"]])}
@@ -352,6 +360,13 @@ class RosterTests(unittest.TestCase):
                 "selected": 2,
                 "eligible": 1,
                 "warm": 1,
+                "capacity": {
+                    "available_mib": 3000,
+                    "reserve_mib": 1024,
+                    "max_running": 8,
+                    "startable": 0,
+                    "deferred": 0,
+                },
             },
         )
         pve.ready.assert_called_once_with(desks[self.employee[1]["email"]], False)

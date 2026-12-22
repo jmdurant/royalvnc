@@ -119,6 +119,16 @@ function render() {
         row(warm,'Selected for warm-up',roster.selected);
         row(warm,'Eligible now',roster.eligible,roster.eligible < roster.selected ? 'warn' : '');
         row(warm,'Tunnel connected',roster.warm);
+        const budget = roster.capacity;
+        if (budget) {
+            row(warm,'Can start now',budget.startable);
+            row(warm,'Deferred for capacity',budget.deferred,budget.deferred ? 'warn' : '');
+            row(warm,'Manager RAM available',budget.available_mib + ' MiB');
+            item(warm,'p','Scheduled starts leave ' + budget.reserve_mib +
+                ' MiB for the manager. Running desktop limit · ' + budget.max_running + '.','note');
+        } else if (roster.selected) {
+            item(warm,'p','Warm-up capacity unavailable.','note');
+        }
         item(warm,'p','A connected desktop still needs a sign-in and app check.','note');
     }
     const storage = id('storage'), space = data.storage;

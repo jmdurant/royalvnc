@@ -120,6 +120,72 @@ class ClinicGuestTests(unittest.TestCase):
                 close.call_args_list, [call("732", self.net), call("731", self.net)]
             )
 
+    def test_pressure_uses_fresh_dry_run_and_distinguishes_denials(self):
+        receipt = dict.fromkeys(("blocked", "pending", "planned", "tunnel_ready"), 0)
+        receipt.update(selected=1, deferred=1, available_mib=2010)
+        with (
+            patch.object(pair, "output") as read,
+            patch.object(pair.subprocess, "run") as run,
+            patch("builtins.print"),
+        ):
+            run.return_value.returncode = 1
+            read.side_effect = ["-- cursor: new", "", json.dumps(receipt)]
+            self.assertEqual(pair.warm_plan(), 1)
+            self.assertIn("new", read.call_args.args)
+            self.assertEqual(
+                run.call_args.args[0],
+                ["systemctl", "start", "dod-prewarm@plan.service"],
+            )
+            for data in ({"blocked": 1}, {"planned": 1}, {"selected": 2}):
+                read.side_effect = [
+                    "-- cursor: next",
+                    "",
+                    json.dumps({**receipt, **data}),
+                ]
+                with self.assertRaises(ValueError):
+                    pair.warm_plan()
+            read.side_effect = ["-- cursor: next", "", ""]
+            with self.assertRaises(ValueError):
+                pair.warm_plan()
+
+    def test_capacity_retry_is_bounded_and_never_retries_a_denial(self):
+        with patch.object(pair, "warm_plan") as plan, patch.object(pair.time, "sleep"):
+            plan.side_effect = [1, 0]
+            pair.wait_for_capacity()
+            plan.side_effect = [1] * 4
+            with self.assertRaises(RuntimeError):
+                pair.wait_for_capacity()
+            plan.side_effect = [ValueError("denied"), 0]
+            with self.assertRaises(ValueError):
+                pair.wait_for_capacity()
+
+    def test_pressure_drill_stops_both_guests_even_if_loaded_check_fails(self):
+        stopped = "VMID NAME STATUS\n731 a stopped\n732 b stopped"
+        vms = ["731", "732"]
+        with (
+            patch.object(pair, "output") as read,
+            patch.object(pair, "warm_plan", side_effect=[0, ValueError("denied")]),
+            patch.object(pair, "start") as boot,
+            patch.object(pair, "shutdown") as stop,
+        ):
+            read.side_effect = [stopped, "active"]
+            with self.assertRaises(ValueError):
+                pair.pressure(vms, self.net)
+            boot.assert_not_called()
+            read.side_effect = [
+                stopped,
+                "inactive",
+                "inactive",
+                "failed",
+                stopped,
+                stopped.replace("stopped", "running"),
+            ]
+            with self.assertRaisesRegex(ValueError, "denied"):
+                pair.pressure(vms, self.net)
+            self.assertEqual(
+                stop.call_args_list, [call("732", self.net), call("731", self.net)]
+            )
+
     def test_report_only_valid_success_times_on_the_matching_guest(self):
         module = runpy.run_path(
             str(Path(__file__).resolve().parents[1] / "sso/module-tests/pair_vms.py")

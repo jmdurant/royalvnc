@@ -6,6 +6,7 @@ import unittest
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from broker.assignment import directory
@@ -78,6 +79,22 @@ class PrewarmTests(unittest.TestCase):
             self.desks, self.desks.values(), self.handoff
         ).splitlines()
         self.provider = Mock()
+        self.provider.api.host = "localhost"
+        self.state = {
+            "status": "stopped",
+            "mem": 0,
+            "maxmem": 2048 * prewarm.MIB,
+            "cpus": 2,
+        }
+        self.provider.api.request.return_value = self.state
+        scope.enter_context(
+            patch.object(
+                prewarm.os, "uname", return_value=SimpleNamespace(nodename="node")
+            )
+        )
+        self.resources = scope.enter_context(
+            patch.object(prewarm, "resources", return_value=(8192, 4))
+        )
         self.provider.ready.return_value = True
 
     def warm(self, apply=True, timeout=150):
@@ -106,6 +123,119 @@ class PrewarmTests(unittest.TestCase):
             self.provider.ready.call_args_list,
             [call(self.first, True), call(self.second, True), call(self.first, False)],
         )
+
+    def test_priority_memory_reserve_and_cpu_limit(self):
+        self.rows.reverse()
+        for ram, cpus, slots in (
+            (3199, 4, 0),
+            (3200, 4, 1),
+            (5375, 4, 1),
+            (5376, 4, 2),
+            (8192, 3, 1),
+            (8192, 1, 0),
+        ):
+            with self.subTest(ram=ram, cpus=cpus):
+                self.resources.return_value = (ram, cpus)
+                result = self.warm(False)
+                self.assertEqual(
+                    (result["planned"], result["deferred"]), (slots, 2 - slots)
+                )
+                self.provider.ready.assert_not_called()
+        self.resources.return_value = (3400, 4)
+        result = self.warm()
+        self.assertEqual((result["tunnel_ready"], result["deferred"]), (1, 1))
+        self.provider.ready.assert_called_once_with(self.second, True)
+
+    def test_reserve_unallocated_memory_of_unselected_running_desktop(self):
+        self.rows = self.rows[1:]
+        self.resources.return_value = (4200, 4)
+        partial = {**self.state, "status": "running", "mem": 512 * prewarm.MIB}
+        self.provider.api.request.side_effect = [partial, self.state]
+        result = self.warm()
+        self.assertEqual(result["deferred"], 1)
+        self.provider.ready.assert_not_called()
+
+    def test_running_eligible_guest_is_observed_without_waking_under_pressure(self):
+        self.resources.return_value = (256, 2)
+        running = {**self.state, "status": "running"}
+        self.provider.api.request.side_effect = [running, self.state]
+        result = self.warm()
+        self.assertEqual((result["deferred"], result["tunnel_ready"]), (1, 1))
+        self.provider.ready.assert_called_once_with(self.first, False)
+
+    def test_running_limit_includes_unselected_and_unapproved_guests(self):
+        self.live.pop(asset(self.first))
+        self.provider.api.request.side_effect = [
+            {**self.state, "status": "running"},
+            self.state,
+        ]
+        rule = {**prewarm.limits(), "max_running": 1}
+        with patch.object(prewarm, "limits", return_value=rule):
+            result = self.warm()
+        self.assertEqual((result["blocked"], result["deferred"]), (1, 1))
+        self.provider.ready.assert_not_called()
+
+    def test_pressure_during_boot_accounts_for_pending_start(self):
+        self.resources.side_effect = [(6500, 4), (6500, 4), (4400, 4)]
+        self.provider.ready.side_effect = [False, True]
+        result = self.warm()
+        self.assertEqual((result["deferred"], result["tunnel_ready"]), (1, 1))
+        self.assertEqual(
+            self.provider.ready.call_args_list,
+            [call(self.first, True), call(self.first, False)],
+        )
+
+    def test_remote_broker_does_not_assume_its_own_ram_is_the_proxmox_nodes(self):
+        self.provider.api.host = "pve.example.invalid"
+        self.assertEqual(self.warm(False)["planned"], 2)
+        self.resources.assert_not_called()
+        (prewarm.CONFIG / "prewarm-limits.json").touch()
+        with self.assertRaises(ValueError):
+            self.warm()
+        self.provider.ready.assert_not_called()
+
+    def test_invalid_node_or_guest_resource_data_rejected_before_wake(self):
+        for data in ({"maxmem": True}, {"cpus": 0}, {"mem": -1}, {"status": "paused"}):
+            self.provider.api.request.side_effect = [self.state, {**self.state, **data}]
+            with self.assertRaises(ValueError):
+                self.warm()
+        with (
+            patch.object(
+                prewarm.os, "uname", return_value=SimpleNamespace(nodename="different")
+            ),
+            self.assertRaises(ValueError),
+        ):
+            self.warm()
+        self.provider.ready.assert_not_called()
+
+    def test_limit_file_cannot_disable_reserve_or_mask_a_duplicate(self):
+        path = prewarm.CONFIG / "prewarm-limits.json"
+        defaults = prewarm.limits()
+        info = SimpleNamespace(st_uid=0, st_nlink=1, st_mode=0o100640, st_size=128)
+        with patch.object(Path, "lstat", return_value=info):
+            path.write_text(json.dumps({**defaults, "max_running": 2}))
+            self.assertEqual(prewarm.limits()["max_running"], 2)
+            for key, value in (
+                ("max_running", 9),
+                ("reserve_mib", 0),
+                ("overhead_mib", True),
+                ("extra", 1),
+            ):
+                path.write_text(json.dumps({**defaults, key: value}))
+                with self.assertRaises(ValueError):
+                    prewarm.limits()
+            path.write_text('{"reserve_mib":3,' + json.dumps(defaults)[1:])
+            with self.assertRaises(ValueError):
+                prewarm.limits()
+            path.write_text(json.dumps(defaults))
+            info.st_mode = 0o100666
+            with self.assertRaises(ValueError):
+                prewarm.limits()
+        path.unlink()
+        path.symlink_to(self.receipt)
+        with self.assertRaises(ValueError):
+            self.warm()
+        self.provider.ready.assert_not_called()
 
     def test_held_and_stale_decisions_skip_without_fallback(self):
         (self.holds / asset(self.first)).touch()

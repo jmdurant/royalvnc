@@ -319,11 +319,100 @@ def start(vms, prefix):
         rollback.pop_all()
 
 
+def warm_plan():
+    """Run only the installed dry run. Never accept a previous journal entry."""
+    unit = "dod-prewarm@plan.service"
+    journal = ["journalctl", "--no-pager", "-u", unit]
+    cursor = output(*journal, "-n", "0", "--show-cursor").splitlines()[-1]
+    check(cursor.startswith("-- cursor: "), "No journal cursor")
+    result = subprocess.run(
+        ["systemctl", "start", unit], capture_output=True, timeout=60, check=False
+    )
+    output("journalctl", "--sync")
+    messages = output(
+        *journal, "--after-cursor", cursor.removeprefix("-- cursor: "), "-o", "cat"
+    )
+    (receipt,) = [
+        json.loads(line) for line in messages.splitlines() if line.startswith("{")
+    ]
+    deferred = receipt["deferred"]
+    check(
+        type(deferred) is int
+        and deferred in (0, 1)
+        and result.returncode == deferred
+        and receipt["selected"] == 1
+        and receipt["planned"] == 1 - deferred
+        and receipt["blocked"] == receipt["pending"] == receipt["tunnel_ready"] == 0,
+        "Unexpected capacity, policy or service result",
+    )
+    print(
+        "Warm-up plan",
+        receipt["available_mib"],
+        "MiB available,",
+        receipt["deferred"],
+        "deferred",
+        flush=True,
+    )
+    return deferred
+
+
+def wait_for_capacity():
+    # Only retry a verified resource deferral in the unloaded lab. Never
+    # retry a power command or hide a denied or stale policy decision.
+    for attempt in range(4):
+        if attempt:
+            time.sleep(5)
+        if not warm_plan():
+            return
+    raise RuntimeError("No capacity for the assigned desktop during the drill")
+
+
+def pressure(vms, prefix):
+    """Exercise the retained pilot's plan under real VM load during downtime."""
+
+    def running():
+        return {
+            line.split()[0]
+            for line in output("qm", "list").splitlines()[1:]
+            if line.split()[2] != "stopped"
+        }
+
+    check(not running(), "Drain the test manager first")
+    for unit in (
+        "dod-prewarm.timer",
+        "dod-prewarm@run.service",
+        "dod-prewarm@plan.service",
+    ):
+        state = output("systemctl", "show", "-p", "ActiveState", "--value", unit)
+        # A prior deferred plan exits nonzero. It is safe to run a fresh
+        # read-only plan once the previous one-shot has exited.
+        check(
+            state == "inactive"
+            or (unit == "dod-prewarm@plan.service" and state == "failed"),
+            "Pause scheduled warm-ups before this drill",
+        )
+    wait_for_capacity()
+    check(not running(), "Unexpected guest activity")
+    with ExitStack() as cleanup:
+        start(vms, prefix)
+        for vm in vms:
+            cleanup.callback(shutdown, vm, prefix)
+        check(running() == set(vms), "Unexpected guest activity")
+        check(warm_plan() == 1, "Expected a capacity deferral with both guests up")
+        check(running() == set(vms), "Unexpected guest activity")
+    check(not running(), "Guest still running after capacity test")
+    wait_for_capacity()
+    check(not running(), "Plan must not start a desktop")
+    print("PASS warm-up deferred under load and recovered with both guests stopped")
+
+
 def main():
     check(os.geteuid() == 0, "Run on the isolated lab manager")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prefix", default="192.0.2.0/30")
-    parser.add_argument("action", choices=("create", "start", "check", "stop"))
+    parser.add_argument(
+        "action", choices=("create", "start", "check", "stop", "pressure")
+    )
     parser.add_argument("ids", nargs="+")
     args = parser.parse_args()
     vms = args.ids
@@ -335,14 +424,17 @@ def main():
     check(len(vms) == len(set(vms)) == 2, "Select two distinct test guests")
     for vm in vms:
         verify(vm, prefix)
-        if args.action == "start":
+        if args.action in ("start", "pressure"):
             stopped(vm)
-    if args.action == "start":
+    if args.action in ("start", "pressure"):
         available = int(
             Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]
         )
         check(available > 3050000, "Insufficient free RAM on the manager")
-        start(vms, prefix)
+        if args.action == "pressure":
+            pressure(vms, prefix)
+        else:
+            start(vms, prefix)
     elif args.action == "stop":
         for vm in vms:
             shutdown(vm, prefix)

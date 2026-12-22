@@ -508,11 +508,34 @@ The manager can bring a preassigned Proxmox guest up before the employee opens t
 1. On the Mac, run `python3 -B pilot/workspace.py check` and check the deployed HTTPS profile, assigned guest and private routes. Confirm that the guest's `dod-idle.timer` is enabled. The current pilot supports one assigned desktop. Avoid overlap with a cold-start trial, maintenance, a pending sign-in or a deliberate shutdown.
 2. Run `python3 -B pilot/install-prewarm` from the checkout. This uses the existing pinned SSH path. The manager checks the clinic client, guest UUID, Directory decision, current broker invocation, proxy observation and absence of a maintenance hold. It installs the [job](../proxmox/dod-prewarm@.service) with the existing VM wake credential and an operator-reviewed list of assignment and identity fingerprints. It runs the plan only. A replacement assignment requires a fresh review and reinstall. No OAuth credentials go to the warm-up job.
 3. On the manager, run `sudo systemctl start dod-prewarm@plan.service` to check without starting any VM. For a single start use `sudo systemctl start dod-prewarm@run.service`. Review `sudo journalctl -u dod-prewarm@run.service -n 6 -o cat`. A ready tunnel means the expected VM and NetBird address were observed. Follow with the Mac health check and a [fresh employee trial](#time-a-fresh-employee-login) to test the application.
-4. A blocked or pending desktop fails the job. Check maintenance, assignments, proxy and Directory freshness before retrying. Changed or missing identity data never selects a spare VM. There is one start attempt per selected VM. The job does not power anything off if access changes while it is waiting. Access enforcement and the idle timer are independent.
+4. A blocked, pending or deferred desktop makes the job exit nonzero. Check maintenance, assignments, proxy and Directory freshness for a block. Check the tunnel for a pending start. For a deferral, [review node capacity](#warm-up-capacity) before scheduling another attempt. Changed or missing identity data never selects a spare VM. There is at most one start attempt per selected VM. The job does not power anything off if access changes while it is waiting. Access enforcement and the idle timer are independent.
 
 **Optional recurrence.** No schedule is installed by default. For an agreed shift, render the [timer template](../proxmox/dod-prewarm.timer.in) with a reviewed systemd calendar in place of `@SHIFT@`. For example, `Mon..Fri *-*-* 07:55:00 America/New_York` starts five minutes before an 8 a.m. weekday shift. Verify it with `systemd-analyze calendar` and `systemd-analyze verify`. Install the result under `/etc/systemd/system/dod-prewarm.timer`, run `sudo systemctl daemon-reload`, then `sudo systemctl enable --now dod-prewarm.timer`. Check the next start with `systemctl list-timers dod-prewarm.timer`. Missed starts do not run later. Use `sudo systemctl disable --now dod-prewarm.timer` before changing assignments or resuming on-demand operation.
 
-The [worker](../proxmox/prewarm.py) also accepts a bounded list of reviewed assignments on a general Proxmox broker. Multiple targets have only been tested with fixtures. The eight-entry guard limits a job's scope and says nothing about host capacity. The retained installer deliberately enforces one VM. Automatic employee assignment and a shared pool of unassigned VMs are separate work.
+### Warm-up capacity
+
+The [worker](../proxmox/prewarm.py) chooses from the reviewed list in file order. Each entry stays pinned to its employee and VM. The controller checks policy, UUID and the active broker before starting anything. On a local Proxmox broker (`DOD_PVE_HOST=localhost`) it also checks available RAM and CPU affinity. All assigned Proxmox desktops must belong to the local node. Give the wake token read access to their status through the existing VM-scoped permissions. No node-wide management token is needed.
+
+The optional `/etc/dod-workspace/prewarm-limits.json` on the manager overrides these defaults. Keep all three fields, use positive integers and install as a root-owned regular file with group `dod-workspace` and mode 0640. The warm-up job and employee audit read the file each time. A malformed, linked, unreadable or group-writable file fails the check. To restore the defaults, move the private override outside the configuration directory and repeat the plan.
+
+```json
+{"max_running": 8, "reserve_mib": 1024, "overhead_mib": 128}
+```
+
+- `max_running` caps the assigned Proxmox desktops that scheduled warm-up may leave running. Choose 1 through 8. The retained HTTPS profile still permits just one assigned desktop. The limit does not terminate sessions or block employee-initiated starts.
+- `reserve_mib` leaves space for the manager. `overhead_mib` adds an allowance per guest to its configured maximum memory. For example, one 2048 MiB desktop needs at least 3200 MiB available with these defaults. Reserve more for heavier workloads after measuring them.
+- The worker deducts running assignments' virtual CPUs and potential additional memory, including desktops outside the selected list. It checks every proposed start against a fresh reading, counting earlier start requests even before the guest reports running. A running desktop needs no start and can still report its tunnel status. A deferred assignment stays asleep until an independent request or later job.
+- These are admission estimates. Other processes can change the available memory between checks. CPU counts cover assigned guests, not unrelated workloads. Check the Mac volume and manager image store separately. A remote broker cannot size the node using its own RAM. It keeps the existing reviewed-list behavior and refuses a local policy override.
+
+For the retained lab only, use the [two isolated clinic guests](../sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) for a repeatable capacity check. Use the existing `clinic_guests` shell function and the two saved IDs. Start with all guests stopped, warm-up timer disabled, an eligible assignment and no employee activity. On this manager the two test guests should leave less free RAM than the configured desktop needs.
+
+```sh
+clinic_guests pressure "$A" "$B"
+```
+
+The [drill](../tests/clinic_guests.py) reads a new systemd plan before, during and after the guest workload. It expects one planned desktop, one capacity deferral and then one planned desktop. It uses the dry run only. On an unloaded host it repeats a verified deferral up to three times, five seconds apart, and reports every sample. A policy denial fails immediately. If a larger host has room throughout the test the expected deferral is unproven. The drill shuts down the test guests on exit and leaves the employee VM off. Check the actual VM inventory after an interruption.
+
+The [live pressure test](../TESTING.md#december-21-warm-up-capacity) covers one assigned guest and two unrelated test guests. Multiple approved starts in a single batch have only been exercised with fixtures. An interchangeable pool would also need verified employee binding and clean guest retirement.
 
 ## Recovery and restart drill
 

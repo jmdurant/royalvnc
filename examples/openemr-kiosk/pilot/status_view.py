@@ -169,6 +169,33 @@ def employees(record):
         and data["warm"] <= data["running"] <= data["assigned"]
     ):
         raise ValueError("Inconsistent assignment counts")
+    if "capacity" in record:
+        budget = {
+            k: count(record["capacity"][k])
+            for k in (
+                "available_mib",
+                "reserve_mib",
+                "max_running",
+                "startable",
+                "deferred",
+            )
+        }
+        sleeping = budget["startable"] + budget["deferred"]
+        if not (
+            budget["reserve_mib"] > 0
+            and 1 <= budget["max_running"] <= 8
+            and budget["startable"] <= max(0, budget["max_running"] - data["running"])
+            and data["eligible"] - data["running"]
+            <= sleeping
+            <= data["eligible"] - data["warm"]
+            and sleeping <= data["assigned"] - data["running"]
+            and (
+                not budget["startable"]
+                or budget["available_mib"] > budget["reserve_mib"]
+            )
+        ):
+            raise ValueError("Inconsistent warm-up capacity")
+        data["capacity"] = budget
     return data
 
 
