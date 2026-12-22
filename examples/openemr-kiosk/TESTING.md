@@ -1,5 +1,69 @@
 # OpenEMR workspace test record
 
+## December 21 offline image replacement and recovery
+
+Used the [replacement procedure](proxmox/IMAGE-UPDATE.md) and [two-guest harness](tests/OFFLINE-PAIR.md). The retained employee VM stayed off. No Mac restart, user sign-in, change to the provisioning default, NetBird route switch or promotion occurred. These template and guest numbers identify this lab run only. The three hashes below cover the unassigned template root disks in qcow2 format, not VMA archives.
+
+| Template | What changed | SHA-256 |
+| --- | --- | --- |
+| 9200 | Original retained before and after both builds | `7bf7013df0887d54419cc7bbfff2b3bc15bf99cb8130a3f81f3a7a962c69f5b6` |
+| 105 | Chromium 156.0.8078.149 to 156.0.8078.159 | `626d8edbdfd3b42a452ea199d56e48e1b96a1efa43a253f74753b2f8461e8c52` |
+| 110 | Same browser update and libbrotli1 from 1.1.0-2+b7 to 1.1.0-2+deb13u1 | `a29c688ce1c60e4eed6030b3f2b6c511a2d275844e761bbed2e10861e5e7461a` |
+
+The first build used the individual steps on helper 104. The automated command refused to boot helper 108 after Proxmox appended the update drive to the boot order. Splitting the boot-order change into a second request fixed that issue. The full command then ran on helper 109 with a new independent copy. Both builds passed read-only rehearsal, local installation, package audit, first-boot hook, disk and original digest checks. All helpers are isolated and stopped. Both templates remain unassigned.
+
+### Inventory results
+
+The first pair, 106 and 107, differed in exactly three Chromium binary packages. The second pair, 111 and 112, also differed in libbrotli1. Both pairs used 530 installed packages, 365 source/version pairs and running kernel source 6.12.111-1. The first manager comparison used Debian tracker data from December 21 at 22:45:11 UTC. The [repeatable scanner](tests/image_inventory.py) used the December 22 00:12:45 UTC refresh for the second pair. Both used CISA KEV catalog 2026.12.18.
+
+| Image | Source/advisory matches | With a listed fix | Chromium matches | KEV sources |
+| --- | ---: | ---: | ---: | --- |
+| Recovery | 4,984 | 3,825 | 26 | Brotli and OpenSSH |
+| Chromium update | 4,958 | 3,799 | 0 | Brotli and OpenSSH |
+| Combined update | 4,957 | 3,798 | 0 | OpenSSH |
+
+These are inventory matches. They do not establish applicability or a security clearance. The combined image still has 3,689 Linux matches with a listed fix, 139 unmatched source names and the previously recorded [OpenSSH review](#december-21-advisory-monitoring-and-package-correction). Keep all three images out of employee rollout. Repeat against fresh indexes after a kernel and base-system refresh.
+
+### Recovery browser exercise
+
+The new clone from 105 and recovery clone from 9200 each received a distinct machine ID, SSH host key, local TLS certificate and viewer password. With two virtual CPUs and 1152 MiB each, both failed the first concurrent provider trial. The previous boot's kiosk journal showed two Chromium network service crashes on the candidate, one on recovery and no claim. Both guest agents became unavailable. Their serial consoles still answered and both shut down gracefully. After restart the profiles and token files were gone but the extracted copies remained. The next attempt also lost agent contact during package verification before kiosk start. No launch timing is claimed for either attempt.
+
+After another graceful shutdown, one virtual CPU per guest and unchanged memory, both passed. The harness removed the marked extraction leftovers on idle guests. The new service timer includes browser startup, unlike the earlier navigation-only series. Both browsers used CanvasKit with the same provider release and isolated synthetic identity service.
+
+| Guest | Start | First frame from navigation | Staff ID from navigation | Service to probe |
+| --- | --- | ---: | ---: | ---: |
+| Chromium update | Concurrent | 3.497 s | 3.695 s | 6.834 s |
+| Recovery | Concurrent | 3.297 s | 3.516 s | 6.559 s |
+| Chromium update | Independent restart | 1.264 s | 1.563 s | 3.018 s |
+| Recovery | Independent restart | 1.267 s | 1.569 s | 3.152 s |
+
+Each neighbouring session kept its grant and systemd invocation through the other guest's restart. Both kiosks cleaned up and both VMs shut down. Boot history, cache warmth and QEMU huge-page coverage also changed. One virtual CPU has not been established as the cause of the difference. The exercise does not measure real Google authentication, remote input or search.
+
+### Combined image browser exercise
+
+Fresh clones 111 and 112 each used one virtual CPU and 1152 MiB. Both passed the inventory, host key, certificate, credential and machine identity checks. The first concurrent launch failed. Each guest's Chromium network service crashed after one HTTP request. Neither made a provider claim. Both guest agents stayed available for cleanup. A single CPU did not prevent the failure.
+
+The next attempt on the same VM boot reached the probe on both desktops and passed both independent restarts. The following paired start failed on the candidate after a single HTTP 200 synthetic claim. Its old probe emitted a generic failure about 110 seconds after the first logged event. The recovery guest reached the probe with a 22.528 s frame and 46.214 s staff write. Neither guest recorded another network-service crash on that attempt. The remaining round did not run. Both cleared their overrides, grants, profiles and listeners.
+
+| Guest | Start | First frame from navigation | Staff ID from navigation | Service to probe |
+| --- | --- | ---: | ---: | ---: |
+| Combined update | Concurrent retry | 24.917 s | 33.449 s | 37.940 s |
+| Recovery | Concurrent retry | 15.184 s | 16.331 s | 19.568 s |
+| Combined update | Independent restart | 16.667 s | 19.071 s | 24.640 s |
+| Recovery | Independent restart | 5.207 s | 7.398 s | 9.747 s |
+
+The [offline runner](tests/OFFLINE-PAIR.md#interpret-and-close-the-run) now reports browser storage, staff timeout, staff state and renderer errors separately and retains the other guest's timing after a failure. Five isolated Chrome fixtures exercised the success and failure labels. The original generic failure remains unclassified.
+
+After a graceful restart of both test VMs with the same CPU count, memory and installed images, all eight launches passed. Service to probe took 9.088 s on the candidate and 7.923 s on recovery for the initial simultaneous start. The two independent restarts and four subsequent paired launches took 2.988–3.404 s. All used CanvasKit, fresh profiles and one synthetic grant each. Both guests verified the neighbour's session, cleared the profiles, grants, listeners and overrides, and powered down. All three template disks passed a final QCOW2 and SHA-256 check.
+
+The [timing CSV](proxmox/recovery-5ef22a94.csv) includes only rounds that returned complete timing rows from both guests. Keep the failed trials above in the record. The median of the final eight service samples was 3.259 s. Do not combine the three series into a speedup or count these trials toward employee login acceptance.
+
+One follow-up is to measure [QEMU memory mapping](proxmox/startup.md#why-the-host-matters) across multiple boots on an otherwise quiet manager. During the slower combined-image retry, a sample showed 876,544 / 1,241,136 KiB and 1,067,008 / 1,319,580 KiB for anonymous huge pages / resident memory. During the successful boot, the corresponding samples were 1,159,168 / 1,194,736 KiB and 1,157,120 / 1,206,732 KiB. These were neither peak readings nor synchronized with a specific Flutter event. The manager kept its existing page policy throughout. The browser archive cache, boot state and diagnostic code changed across attempts. The cause of the stalls remains open.
+
+### Mac and manager storage
+
+The [operator dashboard](pilot/README.md#operator-dashboard) sampled 6,923 MiB free on the Mac volume holding Lima's sparse disk and 14,894 MiB inside Proxmox after the two builds. The new configurable 8,192 MiB warning appeared independently of the 19 successful service checks. The Mac supervisor alone was restarted after confirming no outstanding clinic grants. The saved URL and agent arguments matched the pre-update copies. The installed page passed Chrome checks at five widths, including low and stale capacity, refresh and local-only requests. The five signed-out route checks passed with the assigned VM asleep.
+
 ## December 21 two offline Proxmox guests
 
 The [offline pair procedure](tests/OFFLINE-PAIR.md) provisioned two new linked clones of the retained Arm64 template. Guest A was VM 102 and B was VM 103 on this manager. Each had two virtual CPUs, 1152 MiB, Debian 13, Chromium 156.0.8078.149, Selkies and only loopback networking. The employee VM remained stopped. The template stayed unchanged. The offline pair used the original browser version for both boots. The [separate browser update](#december-21-browser-update-and-rollback) remains on a different clone.
