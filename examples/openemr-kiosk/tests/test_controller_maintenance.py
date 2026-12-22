@@ -152,3 +152,55 @@ class MaintenanceTests(unittest.TestCase):
                 json.load(io.BytesIO(remote.call_args.kwargs["data"]))["ticket"],
                 "test-ticket",
             )
+
+    def test_pin_switch_never_skips_overlap_in_either_direction(self):
+        from pilot import controller_pins as pins
+
+        path = self.folder / "ca.crt"
+
+        def cert(label):
+            return f"-----BEGIN CERTIFICATE-----\n{label}\n-----END CERTIFICATE-----\n"
+
+        data = {"old": cert("first"), "new": cert("second")}
+        path.write_text(data["old"])
+        path.chmod(0o600)
+        original = Path.stat
+
+        def stat(obj, **kwargs):
+            row = list(original(obj, **kwargs))
+            row[4] = 0
+            return os.stat_result(row)
+
+        with (
+            patch.object(pins, "PIN", path),
+            patch.object(Path, "stat", stat),
+            patch.object(pins.subprocess, "run") as op,
+        ):
+            for step in ("new", "old"):
+                with self.assertRaises(ValueError):
+                    pins.update(dict(data, action=step), ["guests"])
+                pins.update(dict(data, action="overlap"), ["guests"])
+                self.assertEqual(path.read_text(), data["old"] + "\n" + data["new"])
+                pins.update(dict(data, action=step), ["guests"])
+                self.assertEqual(path.read_text(), data[step])
+            self.assertEqual(op.call_count, 8)
+            op.side_effect = [RuntimeError("failed"), None, None]
+            with self.assertRaises(RuntimeError):
+                pins.update(dict(data, action="overlap"), ["guests"])
+            self.assertEqual(path.read_text(), data["old"])
+
+    def test_recovery_checks_new_certificate_before_removing_overlap(self):
+        from unittest.mock import MagicMock
+
+        app = MagicMock(cfg=self.site)
+        record = {"ticket": "0" * 32, "old": "old", "new": "new"}
+        with (
+            patch.object(ops, "peer_action") as action,
+            patch.object(ops, "server"),
+            patch.object(ops, "served", side_effect=ValueError),
+            self.assertRaises(ValueError),
+        ):
+            try:
+                ops.switch_trust(app, record, True)
+            finally:
+                action.assert_called_once_with(app, record, "overlap")

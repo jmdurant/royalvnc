@@ -57,6 +57,44 @@ Verification reads the privately stored files, checks the site fingerprint and S
 - The snapshot includes sensitive keys, identity data and access records. Keep it encrypted and out of Git. It covers the controller only. Preserve the manager, clinical app, Mac binding and operational backups separately. Two directories on the same Mac share a failure domain. An independent encrypted backup and a rehearsal on a separate host are still needed.
 - Before a reverse migration, drain access and take a final cold backup. Reconcile offboarding and revoked access against current records before allowing sign-ins. Never start an overlapping controller identity.
 
+### Rehearse recovery in a separate Linux VM
+
+Start with a fresh, verified snapshot of the transferred single-desktop site. Set `CANDIDATE` to the absolute path of a [separate controller profile](LOCAL-CONTROLLER.md#prepare-a-separate-controller-operator) in the synthetic `example.invalid` zone. Use a dedicated empty VM with pinned SSH, no host shares, no swap, Docker, the pinned NetBird server image already cached and the Python cryptography package. This VM handles sensitive data. Keep the active controller running. Use the same working directory and client path as above.
+
+```sh
+python3 -B -m pilot.controller_restore --candidate "$CANDIDATE" --snapshot "$SNAPSHOT"
+```
+
+The operator rechecks the snapshot and streams the private configuration and database files into Linux shared memory. Three temporary servers boot in sequence with no external network, host ports or Docker logs. Each must serve discovery over its own loopback. The second boot uses three new secrets and the third restores the original inputs. Require the encrypted field checks and scratch cleanup to pass. This drill does not exercise public DNS, a Google login, the manager or loss of the whole Mac.
+
+### Rotate keys and controller trust
+
+Use only on the transferred single-desktop pilot with the reviewed NetBird 0.85.2 image and database layout. Schedule downtime, keep testers out and suspend other administration. Run the drill first. Keep the desktop **asleep** during key maintenance. The first command checks readiness. The second changes credentials and invalidates existing controller cookies.
+
+```sh
+python3 -B -m pilot.controller_maintenance keys
+python3 -B -m pilot.controller_maintenance keys --apply --candidate "$CANDIDATE" --snapshot "$SNAPSHOT"
+python3 -B -m pilot.controller_snapshot --capture
+```
+
+The operator repeats the isolated drill, compares the private inputs and pauses launches. The controller saves a cold copy under `/root/dod-before-keys-*`, checks a staged database with newly encrypted fields, changes the storage, relay and cookie keys together and verifies service recovery. Preserve configuration and database as a pair. Record the **new** snapshot identifier after each change. Restrict and encrypt all old copies, including any parked service.
+
+Rotate the localhost controller certificate separately. This time the assigned guest must be **running and idle** so every peer can receive the replacement pin. Check the [trust inventory](SETUP.md#check-the-controller-trust-copies) before and after. Omit the apply command when only inspecting readiness.
+
+```sh
+python3 -B pilot/workspace.py start
+python3 -B -m pilot.controller_maintenance trust
+python3 -B -m pilot.controller_maintenance trust --apply --days 365
+python3 -B pilot/controller_check.py
+python3 -B pilot/renew-peers check
+python3 -B pilot/workspace.py routes
+python3 -B pilot/workspace.py certificates
+```
+
+The change stages both identities in `/root/dod-trust-*` on the controller, temporarily accepts both pins on the peers, checks the served certificate, then requires the replacement alone. A failed cutover attempts to restore the original trust. The browser certificates and broker CA have independent renewal schedules. Once the guest is confirmed idle, return it to sleep with `python3 -B pilot/workspace.py stop`, capture a new snapshot and repeat the isolated restore with that identifier.
+
+If interrupted, preserve any `key-maintenance.json` or `trust-maintenance.json` in the private `controller-local` directory. Keep employees out. Check the service state, matching cold copy, served identity, peer pins and maintenance holds before recovery. A lost SSH reply leaves the result uncertain. Never discard the journal to force another attempt or reconnect a parked controller with retired secrets.
+
 ### Check automatic controller recovery
 
 Reserve an idle maintenance window. Ask testers to stay out of the bookmark until the drill finishes. With the same shell and client path, first run the preflight. It requires a current, healthy supervisor report for this deployment, a running login agent, the correct pinned local controller, six services set to resume, the Linux recovery unit, an idle clinic, a stopped desktop and no pending sign-in.

@@ -1,6 +1,6 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Current milestone · Phase 5.** The retained bookmark serves one approved employee on a search-only desktop. Two [Flutter desktops on separate VMs](TESTING.md#december-22-parallel-clinician-sign-in) reached the same empty OpenEMR clinic, searched under different staff identities and signed out independently. The [operator screen](pilot/EMPLOYEES.md) reads staff groups, stages assignments and supports suspension. Sample providers can exercise these workflows without Google accounts in the isolated clinic. Live acceptance still requires two employees with enforced Google two-step verification, independent registrations and verified routes. Automatic image replacement is disabled.
+**Current milestone · Phase 5.** The retained bookmark serves one approved employee on a search-only desktop. Two [Flutter desktops on separate VMs](TESTING.md#december-22-parallel-clinician-sign-in) reached the same empty OpenEMR clinic, searched under different staff identities and signed out independently. The [operator screen](pilot/EMPLOYEES.md) reads staff groups, stages assignments and supports suspension. Sample providers can exercise these workflows without Google accounts in the isolated clinic. Live acceptance still requires two employees with enforced Google two-step verification, independent registrations and verified routes. Automatic image replacement is disabled. The [controller maintenance procedure](pilot/CONTROLLER-MOVE.md#rotate-keys-and-controller-trust) now covers the enrolled single desktop.
 
 The [employee pilot now runs on one Mac](TESTING.md#december-22-employee-workspace-on-one-mac). Safari Private passed Google MFA, the OpenEMR SSO module, search and explicit logout on the current release. The dedicated controller recovered automatically while the original Linux services stayed parked. Use the [operating procedure](pilot/CONTROLLER-MOVE.md#operating-a-transferred-site). A [current controller snapshot](pilot/CONTROLLER-MOVE.md#capture-the-current-controller) passed an offline assignment check. Keep the original volume until independent recovery and rollback have been exercised. A full Mac reboot remains deferred.
 
@@ -12,7 +12,7 @@ The [isolated lab](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) co
 
 | Phase | Verified | Next evidence |
 | --- | ---: | --- |
-| 1. Repeatable workspace | 5/7 | Recover on another host, rotate controller trust and run the deferred Mac restart test. |
+| 1. Repeatable workspace | 5/7 | Repeat recovery on independent hardware and run the deferred Mac restart test. |
 | 2. Employee experience | 4/7 | Check session endings, phones and repeated warm and cold launches. |
 | 3. Security | 6/10 | Verify two real Google logins, Directory suspension, device controls and enrolled rollback. |
 | 4. Telehealth | 1/5 | Use physical cameras and microphones in a two-party encrypted visit and test recovery. |
@@ -26,7 +26,7 @@ The [isolated lab](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) co
 - [x] Configure dedicated vr2fit.com hostnames through the [deployment profile](pilot/SETUP.md#configure-a-site). Verify trusted HTTPS without browser exceptions in Safari and Chrome.
 - [x] Automate health checks and verify the five [signed-out routes](pilot/SETUP.md#employee-route-acceptance).
 - [ ] **Deferred by request.** Restart the Mac, log in to macOS, open the bookmark, authenticate with Google, search and sign out without manual setup.
-- [ ] Rehearse clean recovery on another host and [rotate the private controller certificate](TESTING.md#december-21-controller-certificate-inventory) before expiry. The [real lab guest](TESTING.md#december-22-controller-trust-and-guest-reconnection) and the [registered proxy with four peers](TESTING.md#december-22-proxy-registration-across-controller-rotation) behind [both Caddy paths](TESTING.md#december-22-direct-and-platform-caddy-during-controller-rotation) passed separate replacement and rollback tests.
+- [ ] Recover on independent hardware. [Snapshot restore, secret rotation, controller certificate replacement and automatic restart](TESTING.md#december-22-controller-recovery-and-rotation) passed on the Mac. The isolated restore and rollback used a second Linux VM on the same hardware.
 
 ### 2. Employee experience
 

@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 controller recovery and rotation
+
+- Restored a current private controller snapshot in a separate Linux VM on the same Mac. Booted the pinned NetBird 0.85.2 server with the saved configuration, staged replacements and original data again. All three isolated discovery requests passed. Ten encrypted values were checked. The first attempt could not read private inputs with capabilities dropped. Matching the unprivileged file owner fixed that without widening file access.
+- Rotated the relay, session cookie and storage secrets on the employee controller. Verified changed keys, readable encrypted fields, registered services, assignments and signed-out Google redirects. Retained the old cold copy under restricted access.
+- Replaced the private controller certificate with one expiring December 22, 2027. Checked the served identity, broker, frontend, desktop, gateway, proxy and peer renewal state. The idle desktop had no active profile or capture. Returned it to sleep. Repeated the isolated restore with a new post-change snapshot.
+- Restarted the dedicated controller Linux VM. The first fresh healthy sample arrived by 57.3 seconds and all checks completed by 59.9 seconds. All six services recovered. The supervisor reported 19 passing checks. Maintenance holds were released.
+- The earlier Safari search and logout preceded this rotation. The post-change checks stop at signed-out Google. The drill did not exercise a second physical host, a live rollback or a Mac reboot. See the [operator procedure](pilot/CONTROLLER-MOVE.md#rehearse-recovery-in-a-separate-linux-vm).
+
 ## December 22 employee workspace on one Mac
 
 The [controller transfer](pilot/CONTROLLER-MOVE.md#operating-a-transferred-site) finished on the retained employee deployment. Only the four site names on the operator Mac changed resolution. The browser uses trusted HTTPS over Mac loopback and a pinned SSH forward to the dedicated Linux controller VM. The clinic has a separate private listener. No change to public DNS, browser trust, OAuth redirects, VM enrollment or the application build was needed. The Mac still needs Google and the external disk. Other computers and phones cannot use this loopback mapping.

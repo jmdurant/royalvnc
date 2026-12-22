@@ -160,9 +160,140 @@ def keys(site, target, apply, candidate=None, snapshot=None):
     print("PASS live services verified, maintenance released")
 
 
+def peer_action(app, record, action):
+    source = (move.ROOT / "pilot/controller_pins.py").read_text()
+    code = source + "\nmanager_host(json.load(sys.stdin)," + repr(source) + ")"
+    move.remote(
+        (app.manager_ssh(), app.cfg.node),
+        "cd /opt/dod-workspace\n"
+        + shlex.join(["sudo", "-n", "python3", "-B", "-c", code]),
+        data=json.dumps(dict(record, action=action)).encode(),
+        timeout=170,
+    )
+
+
+def running_check(app):
+    from pilot import controller_check, observe
+
+    observe.drained(app.cfg)
+    require(
+        move.workspace.status_view.healthy(app.health())
+        and app.health()["vm"] == "running"
+    )
+    require(controller_check.check(app)[1] == 0 and all(app.routes().values()))
+    for command in (["check-session", "--idle-check"], ["renew-peers", "check"]):
+        subprocess.run(
+            [sys.executable, "-B", str(move.ROOT / "pilot" / command[0]), *command[1:]],
+            check=True,
+            timeout=90,
+        )
+    move.verify_login(app.cfg, app.controller_ssh(), google=True)
+
+
+def served(app, pem):
+    from hashlib import sha256
+
+    response = json.loads(
+        move.remote(
+            app.controller_ssh(),
+            "cd ~/dod-netbird-pilot\n"
+            + shlex.join(
+                [
+                    "python3",
+                    "-B",
+                    "-c",
+                    move.workspace.CONTROL_TLS,
+                    app.cfg.fingerprint(),
+                ]
+            ),
+        )
+    )
+    require(response["pin"] == sha256(pem.encode()).hexdigest())
+
+
+def switch_trust(app, record, forward):
+    ticket = record["ticket"]
+    require(re.fullmatch("[a-f0-9]{32}", ticket))
+    dest = app.controller_ssh()
+    peer_action(app, record, "overlap")
+    print(
+        "Installed overlapping public trust on broker, frontend and desktop.",
+        flush=True,
+    )
+    server(dest, app.cfg, f"activate_trust(params,{ticket!r},{forward!r})")
+    side = "new" if forward else "old"
+    served(app, record[side])
+    print("Verified served controller identity and gateway trust.", flush=True)
+    peer_action(app, record, side)
+    await_recovery(app)
+    from pilot import controller_check
+
+    require(controller_check.check(app)[1] == 0)
+    move.verify_login(app.cfg, dest, google=True)
+
+
+def trust(site, target, apply, days):
+    app = move.workspace.Workspace(site)
+    require(app.local == target and 90 <= days <= 365)
+    running_check(app)
+    if not apply:
+        print("PASS complete assigned peer and trust preflight")
+        return
+    ticket = secrets.token_hex(16)
+    marker = move.BASE / "trust-maintenance.json"
+    require(
+        not os.path.lexists(marker)
+        and not os.path.lexists(move.BASE / "key-maintenance.json")
+    )
+    hold(app, ticket, vm="running")
+    record = {"profile": site.fingerprint(), "ticket": ticket}
+    try:
+        with marker.open("x") as file:
+            pins = json.loads(
+                server(
+                    app.controller_ssh(),
+                    site,
+                    f"stage_certificate(params,{ticket!r},{days!r})",
+                )
+            )
+            require(set(pins) == {"old", "new"})
+            served(app, pins["old"])
+            record.update(pins)
+            json.dump(record, file)
+            file.flush()
+            os.fsync(file.fileno())
+        peer_action(app, record, "hold")
+    except BaseException:
+        # A lost reply from the guest is ambiguous. Preserve a complete journal if staged.
+        if "new" not in record:
+            hold(app, ticket, release=True)
+            marker.unlink(missing_ok=True)
+        raise
+    try:
+        switch_trust(app, record, True)
+    except BaseException:
+        print(
+            "Cutover failed. Restoring original trust before releasing the desktop.",
+            flush=True,
+        )
+        switch_trust(app, record, False)
+        release_trust(app, marker, record)
+        raise
+    release_trust(app, marker, record)
+    print("PASS restored employee access with replacement trust")
+    running_check(app)
+
+
+def release_trust(app, marker, record):
+    peer_action(app, record, "release")
+    hold(app, record["ticket"], release=True)
+    marker.unlink()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("keys",))
+    parser.add_argument("action", choices=("keys", "trust"))
+    parser.add_argument("--days", type=int, default=365)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--snapshot")
@@ -170,7 +301,7 @@ def main():
     os.umask(0o077)
     site, target = move.pair()
     candidate = folder = None
-    if args.apply:
+    if args.apply and args.action == "keys":
         require(
             args.candidate
             and args.snapshot
@@ -182,7 +313,10 @@ def main():
         folder = parent / args.snapshot
     with (move.BASE / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        keys(site, target, args.apply, candidate, folder)
+        if args.action == "keys":
+            keys(site, target, args.apply, candidate, folder)
+        else:
+            trust(site, target, args.apply, args.days)
 
 
 if __name__ == "__main__":

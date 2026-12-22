@@ -297,3 +297,106 @@ def verify_encryption(folder, config):
             ):
                 raw = base64.b64decode(value, validate=True)
                 require(crypt.decrypt(raw[:12], raw[12:], None))
+
+
+def cert_material(root):
+    private = root / "private"
+    return (
+        private / "tls.crt",
+        private / "tls.key",
+        root.parent / "dod-private-edge/private/controller.crt",
+        private / "retained-proxy/roots.crt",
+    )
+
+
+def stage_certificate(params, ticket, days):
+    root, folder, _, _, _ = local_site(params)
+    check(folder)
+    require(re.fullmatch("[a-f0-9]{32}", ticket) and 90 <= days <= 365)
+    cert, key, edge, bundle = cert_material(root)
+    old = safe(cert, 1000)
+    ca = safe(root / "private/broker-ca.crt", 1000)
+    require(old == safe(edge, 1000) and safe(bundle, 1000) == old + b"\n" + ca)
+    dest = Path("/root") / ("dod-trust-" + ticket)
+    dest.mkdir(mode=0o700)
+    for i, file in enumerate((cert, key, edge, bundle)):
+        atomic(dest / f"old-{i}", safe(file, 1000), 0, 0o600)
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:3072",
+            "-nodes",
+            "-days",
+            str(days),
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            "-addext",
+            "basicConstraints=critical,CA:FALSE",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+            "-keyout",
+            str(dest / "new-1"),
+            "-out",
+            str(dest / "new-0"),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    new = safe(dest / "new-0", 0)
+    require(old != new)
+    for i, data in ((2, new), (3, new + b"\n" + ca)):
+        atomic(dest / f"new-{i}", data, 0, 0o600)
+    print(json.dumps({"old": old.decode(), "new": new.decode()}))
+
+
+def activate_trust(params, ticket, forward):
+    import fcntl
+
+    require(re.fullmatch("[a-f0-9]{32}", ticket))
+    os.umask(0o077)
+    with Path("/run/dod-controller-maintenance.lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        root, _, _, _, names = local_site(params)
+        files = cert_material(root)
+        dest = Path("/root") / ("dod-trust-" + ticket)
+
+        def version(prefix):
+            return {
+                file: (safe(dest / f"{prefix}-{i}", 0), 1000, 0o600)
+                for i, file in enumerate(files)
+            }
+
+        current, after = version("old"), version("new")
+        if not forward:
+            current, after = after, current
+        if all(safe(file, 1000) == after[file][0] for file in files):
+            return
+        require(all(safe(file, 1000) == current[file][0] for file in files))
+        marker("trust-switch")
+        try:
+            quiesce(names)
+            publish(after)
+            control_ready(names, root)
+            resume([GATEWAY])
+            marker("trust-mounts")
+            for name, path, local in (
+                (EDGE, "/tls.crt", files[0]),
+                (SERVER, "/etc/netbird/tls.crt", files[0]),
+                (GATEWAY, "/run/controller.crt", files[2]),
+                (names[1], "/trust.crt", files[3]),
+            ):
+                require(
+                    docker("exec", name, "sha256sum", path).split()[0].decode()
+                    == hashlib.sha256(after[local][0]).hexdigest()
+                )
+        except BaseException:
+            quiesce(names)
+            publish(current)
+            resume(names)
+            raise
