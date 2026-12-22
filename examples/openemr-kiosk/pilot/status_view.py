@@ -145,6 +145,33 @@ def storage(record):
     return data
 
 
+def employees(record):
+    data = {
+        k: count(record[k])
+        for k in (
+            "checked",
+            "assigned",
+            "approved",
+            "suspended",
+            "unavailable",
+            "running",
+            "selected",
+            "eligible",
+            "warm",
+        )
+    }
+    if not (
+        data["assigned"] > 0
+        and data["approved"] + data["suspended"] + data["unavailable"]
+        == data["assigned"]
+        and data["warm"] <= data["eligible"] <= data["selected"] <= data["assigned"]
+        and data["eligible"] <= data["approved"]
+        and data["warm"] <= data["running"] <= data["assigned"]
+    ):
+        raise ValueError("Inconsistent assignment counts")
+    return data
+
+
 def startup_summary(record):
     since = count(record["started"])
     healthy = record.get("healthy")
@@ -174,11 +201,21 @@ def payload(report):
         ("advisories", advisories),
         ("startup", startup_summary),
         ("storage", storage),
+        ("employees", employees),
     ):
         try:
             data[key] = extract(report[key])
         except (KeyError, ValueError, TypeError, OverflowError):
             data[key] = None
+    # The single-guest pilot can wake or go to sleep between background checks.
+    # Do not show a contradictory count from the previous power state.
+    row = data["employees"]
+    if (
+        row
+        and row["assigned"] == 1
+        and (data["vm"] == "unknown" or row["running"] != int(data["vm"] == "running"))
+    ):
+        data["employees"] = None
     return data
 
 

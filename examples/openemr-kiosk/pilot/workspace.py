@@ -251,13 +251,16 @@ class BackgroundMonitor:
         self.refresh_at = 0
         self.report = {"pending": True}
 
-    def poll(self, pool, probe):
-        now = time.monotonic()
-        if self.pending is None and now >= self.refresh_at:
+    def start(self, pool, probe):
+        if self.pending is None and time.monotonic() >= self.refresh_at:
             self.pending = pool.submit(probe)
+
+    def poll(self, pool, probe):
+        self.start(pool, probe)
+        now = time.monotonic()
         if self.pending is not None and self.pending.done():
             try:
-                self.report = {**self.pending.result(), "checked": int(time.time())}
+                self.report = {"checked": int(time.time()), **self.pending.result()}
                 self.refresh_at = now + self.interval
             except Exception:  # noqa: BLE001 - probes must never interrupt sign-in.
                 # Never export SSH args, remote output or credential paths.
@@ -301,6 +304,21 @@ class Workspace:
         if not re.fullmatch("[0-9]{1,12}", value):
             raise ValueError("Unexpected storage response")
         return {"mac_mib": mac, "manager_mib": int(value), "reserve_mib": int(raw)}
+
+    def employees(self, *, rehearse=False):
+        if self.cfg.assignment != "https":
+            raise ValueError("Requires commissioned HTTPS deployment")
+        action = "rehearse" if rehearse else "audit"
+        command = (
+            "cd /opt/dod-workspace && sudo -n /usr/bin/python3 -B -m pilot.employees "
+            + action
+            + " "
+            + self.cfg.fingerprint()
+        )
+        data = json.loads(
+            output([*self.manager_ssh(), self.cfg.node, command], timeout=55)
+        )
+        return status_view.employees({**data, "checked": int(time.time())})
 
     def advisories(self):
         if self.cfg.assignment != "https":
@@ -647,6 +665,7 @@ pwd -P""",
         monitor = BackgroundMonitor("Unable to verify private TLS", 3600)
         advisories = BackgroundMonitor("Unable to check advisory reports", 300)
         storage = BackgroundMonitor("Unable to check free space", 60)
+        employees = BackgroundMonitor("Unable to verify employee assignments", 0)
         history = []
         startup = None
         if not clinic and self.cfg.assignment == "https":
@@ -693,6 +712,9 @@ pwd -P""",
                     continue
                 if self.cfg.assignment == "https":
                     self.sync_proxy()
+                    # Observe assignments alongside normal checks. Do not wait
+                    # for a slow manager or delay the next proxy refresh.
+                    employees.start(pool, self.employees)
                 checks = self.health()
                 report = {"checked": int(time.time()), "checks": checks}
                 if self.cfg.assignment == "https":
@@ -717,6 +739,7 @@ pwd -P""",
                     report["certificates"] = monitor.poll(pool, self.certificates)
                     report["advisories"] = advisories.poll(pool, self.advisories)
                     report["storage"] = storage.poll(pool, self.storage)
+                    report["employees"] = employees.poll(pool, self.employees)
                     try:
                         status_view.publish(BASE, report)
                     except (OSError, ValueError, KeyError, TypeError):
@@ -827,6 +850,12 @@ def main():
         app.supervise()
     elif action in ("start", "stop"):
         print(app.manager(action))
+    elif action in ("employees", "rehearse-employees"):
+        print(
+            json.dumps(
+                app.employees(rehearse=action == "rehearse-employees"), sort_keys=True
+            )
+        )
     elif action == "storage":
         report = status_view.storage({**app.storage(), "checked": int(time.time())})
         print(json.dumps(report, sort_keys=True))
@@ -862,7 +891,7 @@ def main():
         subprocess.run(["/usr/bin/open", app.cfg.plan()["bookmark"]], check=True)
     else:
         sys.exit(
-            "Usage: workspace.py install|install-clinic|check|routes|certificates|advisories|storage|start|stop|open|supervise|serve-clinic"
+            "Usage: workspace.py install|install-clinic|check|routes|certificates|advisories|employees|rehearse-employees|storage|start|stop|open|supervise|serve-clinic"
         )
 
 

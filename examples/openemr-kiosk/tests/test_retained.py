@@ -175,6 +175,20 @@ class CertificateTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 workspace.certificate_report({**values, **change}, "a" * 64, 100)
 
+    def test_employee_probe_preserves_observation_time_and_runs_once_per_cycle(self):
+        pool, probe = Mock(), Mock()
+        future = pool.submit.return_value
+        monitor = workspace.BackgroundMonitor("Assignment check failed", 0)
+        future.done.return_value = False
+        monitor.start(pool, probe)
+        self.assertEqual(monitor.poll(pool, probe), {"pending": True})
+        future.done.return_value = True
+        future.result.return_value = {"checked": 125, "warm": 1}
+        self.assertEqual(monitor.poll(pool, probe), {"checked": 125, "warm": 1})
+        pool.submit.assert_called_once_with(probe)
+        monitor.start(pool, probe)
+        self.assertEqual(pool.submit.call_count, 2)
+
     def test_probe_does_not_block_or_duplicate_and_redacts_failure(self):
         pool, probe = Mock(), Mock()
         future = pool.submit.return_value

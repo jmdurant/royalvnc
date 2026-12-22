@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Install only the manager's employee tools, without restarting any service."""
+
+import io
+import shlex
+import subprocess
+import tarfile
+from pathlib import Path
+
+import deployment
+from workspace import Workspace
+
+ROOT = Path(__file__).resolve().parents[1]
+FILES = ("pilot/employees.py", "pilot/roster.py", "proxmox/prewarm.py")
+INSTALL = r"""
+set -euo pipefail
+umask 077
+cd /opt/dod-workspace
+exec 9>/run/dod-install-employees.lock
+flock -n 9
+for unit in dod-prewarm@plan.service dod-prewarm@run.service dod-prewarm.timer; do
+    if systemctl is-active --quiet "$unit"; then exit 1; fi
+done
+stage=$(mktemp -d /root/dod-employees.XXXXXXXX)
+tar --no-same-owner -xf - -C "$stage"
+python3 -B - "$stage" "$1" <<'PY'
+import importlib,os,sys,shutil
+from pathlib import Path
+import pilot,proxmox
+from pilot import deployment,manager
+
+dest=Path.cwd()
+stage=Path(sys.argv[1])
+profile=sys.argv[2]
+cfg=deployment.load(deployment.MANAGER,owner=0)
+if cfg.fingerprint()!=profile or cfg.assignment!="https":
+    sys.exit("Wrong deployment")
+pve,desk=manager.target(cfg)
+if pve.api.request("GET",desk.path+"/status/current")["status"]!="stopped":
+    sys.exit("Wait until the commissioned desktop is asleep")
+files=[Path("proxmox/prewarm.py"),Path("pilot/roster.py"),Path("pilot/employees.py")]
+for item in files:
+    if (dest/item).is_symlink() or (stage/item).is_symlink():
+        sys.exit("Unexpected link")
+    compile((stage/item).read_bytes(),str(item),"exec")
+    if (dest/item).exists():
+        shutil.copy2(dest/item,stage/("previous-"+item.name))
+# Resolve the new modules against the existing broker and Directory reader.
+for package, folder in ((pilot,"pilot"), (proxmox,"proxmox")):
+    package.__path__=[str(stage/folder),*package.__path__]
+from pilot import employees
+for item in files:
+    if Path(importlib.import_module(".".join(item.with_suffix("").parts)).__file__) != stage/item:
+        sys.exit("Unexpected staged module")
+employees.audit(profile)
+installed=[]
+try:
+    for item in files:
+        if (dest/item).exists() and (dest/item).read_bytes()==(stage/item).read_bytes():
+            continue
+        (stage/item).chmod(0o644)
+        os.replace(stage/item,dest/item)
+        installed.append(item)
+    import subprocess
+    subprocess.run([sys.executable,"-B","-m","pilot.employees","audit",profile],check=True,timeout=35)
+except BaseException:
+    for item in reversed(installed):
+        old=stage/("previous-"+item.name)
+        if old.exists(): os.replace(old,dest/item)
+        else: (dest/item).unlink()
+    raise
+PY
+echo "Manager checks passed. Backup in $stage."
+"""
+
+
+def main():
+    cfg = deployment.load()
+    if cfg.assignment != "https":
+        raise SystemExit("Requires commissioned HTTPS deployment")
+    payload = io.BytesIO()
+    with tarfile.open(mode="w", fileobj=payload) as archive:
+        for name in FILES:
+            source = ROOT / name
+            if source.resolve() != source or not source.is_file():
+                raise SystemExit("Expected a regular file")
+            archive.add(source, arcname=name, recursive=False)
+    cmd = "sudo -n bash -c " + shlex.quote(INSTALL) + " -- " + cfg.fingerprint()
+    result = subprocess.run(
+        [*Workspace(cfg).manager_ssh(), cfg.node, cmd],
+        input=payload.getvalue(),
+        check=False,
+        timeout=100,
+    )
+    if result.returncode:
+        raise SystemExit(
+            "Employee tools did not install. Check manager configuration and broker state."
+        )
+
+
+if __name__ == "__main__":
+    main()

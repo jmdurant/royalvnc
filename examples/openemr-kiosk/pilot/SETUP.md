@@ -501,6 +501,8 @@ These checks do not inventory the manager, templates, other guests, the Mac or c
 
 ## Prepare an assigned desktop before a shift
 
+Use the [employee administration procedure](EMPLOYEES.md) to compare the configured assignment, Directory decision, active broker and pre-warm list before relying on a schedule.
+
 The manager can bring a preassigned Proxmox guest up before the employee opens the bookmark. The job never opens Chromium, starts a viewer, signs in, issues a clinical grant or suppresses [guest idle shutdown](../launcher/README.md#optional-idle-shutdown). The running VM consumes resources even if no one arrives. Use a start time within the configured idle window and keep the ordinary on-demand route available.
 
 1. On the Mac, run `python3 -B pilot/workspace.py check` and check the deployed HTTPS profile, assigned guest and private routes. Confirm that the guest's `dod-idle.timer` is enabled. The current pilot supports one assigned desktop. Avoid overlap with a cold-start trial, maintenance, a pending sign-in or a deliberate shutdown.

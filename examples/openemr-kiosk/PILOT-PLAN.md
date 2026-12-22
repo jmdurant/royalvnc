@@ -1,6 +1,6 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Current milestone · Phase 3** — Two real Proxmox guests used the [same empty OpenEMR clinic](TESTING.md#december-21-two-proxmox-guests-on-one-clinic) over separate HTTPS routes. Revoking the first synthetic clinician left the second able to search. Next, connect the two Flutter desktops to these routes with separate launcher sessions. Then repeat with two Google accounts.
+**Current milestone · Phase 5** — Automate employee onboarding and removal, then size the pool of preassigned desktops. The [employee tools](pilot/EMPLOYEES.md) and [two-guest drill](TESTING.md#december-21-employee-administration) now cover registration matching and removal in an empty clinic. The live pilot still serves one assignment. The two-user Flutter and Google session checks in Phase 3 remain open.
 
 ## Five-phase status on December 21
 
@@ -33,7 +33,7 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] Test two simultaneous synthetic grants from separate VMs. Deny swapped and revoked tokens, discard a response after withdrawal, verify separate audit users and keep the other clinician working.
 - [x] Test [clipboard, file transfer](TESTING.md#december-21-clipboard-file-transfer-and-release-timing) and session restrictions in the lab. Reduce the provider to [patient read access](TESTING.md#retained-search-only-release) and check [clinic logging](TESTING.md#december-21-search-completion-and-audit-checks).
 - [x] Exercise an isolated [browser rollback](TESTING.md#december-21-browser-update-and-rollback) and launch fresh clones from [candidate and recovery images](TESTING.md#december-21-offline-image-replacement-and-recovery).
-- [ ] **Next.** Connect the Flutter browsers and real desktop leases to the paired clinic. Then sign in two Google users, search concurrently and end one session while the other continues.
+- [ ] Connect the Flutter browsers and real desktop leases to the paired clinic. Then sign in two Google users, search concurrently and end one session while the other continues.
 - [ ] Measure live Google Directory suspension through rejection of an existing token. Investigate [proxy and Directory interruptions](TESTING.md#recovery-instructions-and-follow-up-health).
 - [ ] Repeat clipboard, transfer, session and profile checks on employee devices. Review OAuth permissions, audit events and sensitive data exposure across all services.
 - [ ] Replace an enrolled desktop and roll back while verifying identity, routing and access.
@@ -51,7 +51,10 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] Verify [manager suspension](TESTING.md#december-21-manager-suspension), a [local operator dashboard](pilot/README.md#operator-dashboard), storage alerts and [pre-warming one assigned VM](TESTING.md#december-21-pre-shift-wake).
 - [x] Run 24 offline Flutter launches and [concurrent media tests](tests/media/README.md#concurrent-sessions-on-arm64).
 - [x] Build and inventory offline images and enable [scheduled advisory checks](TESTING.md#december-21-advisory-monitoring-and-package-correction).
-- [ ] Automate employee enrollment, isolated desktop assignment and removal across Google, NetBird, Proxmox and OpenEMR.
+- [x] [Generate an employee roster](pilot/EMPLOYEES.md) from independent VM and clinic records. Test removal and the remaining employee's search through two separate Proxmox guests.
+- [x] Rebuild the current assignment in memory with a fresh Google Directory check. Verify assignment, access, handoff and pre-warm records against the installed copies.
+- [x] Show aggregate employee approvals, suspensions and warm-up eligibility on the live operator page. Verify sleeping, booting and connected states.
+- [ ] Automate provisioning and offboarding across Google, NetBird, Proxmox and OpenEMR. Verify the external account and route changes before enabling a new assignment. Drain sessions before removing assignments and retire old guests before reuse.
 - [ ] Build and size a warm pool. Benchmark concurrent sign-ins, searches and appointments on the target hardware.
 - [ ] Extend the dashboard to manage employees and assignments with audited actions.
 - [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.

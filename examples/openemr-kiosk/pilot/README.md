@@ -16,6 +16,7 @@ Run from the local application folder or use the installed launcher. The check r
 cd "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
 python3 -B workspace.py check
 python3 -B workspace.py routes
+python3 -B workspace.py employees
 python3 -B workspace.py start
 python3 -B workspace.py stop
 ```
@@ -29,6 +30,8 @@ Use `python3 -B workspace.py advisories` for the [scheduled advisory checks](SET
 The optional `routes` command tests all five [signed-out entry points](SETUP.md#employee-route-acceptance). It uses the profile's HTTPS hosts, checks each redirect without following it and prints only pass or fail for each path. Run it before opening a pilot window. The supervisor keeps its ordinary two sign-in checks.
 
 ## Operator dashboard
+
+**Employee access** shows aggregate assignment, approval, local suspension and missing approval counts. **Desktop warm-up** shows running, selected, eligible and connected desktops. Selected means the desktop is on the reviewed list. Eligible includes a current Directory and proxy decision and no maintenance hold. A running VM can still be connecting. The page indicates recent observations only. Open [employee administration](EMPLOYEES.md) to audit the mapping, rehearse the assignment or prepare private records. No per-user data, login controls or policy changes are exposed through the HTML file.
 
 An optional [pre-shift warm-up](SETUP.md#prepare-an-assigned-desktop-before-a-shift) starts the commissioned VM ahead of sign-in. The default remains on demand. Both paths leave Google authentication and the OpenEMR grant to the employee.
 

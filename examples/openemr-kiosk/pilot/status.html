@@ -45,6 +45,10 @@ footer{padding:16px 0 0}
 <noscript>Enable JavaScript to view this local snapshot.</noscript>
 <div class="grid" id="checks"></div>
 <div class="grid pair">
+<section id="employees"><h2>Employee access</h2></section>
+<section id="warm"><h2>Desktop warm-up</h2></section>
+</div>
+<div class="grid pair">
 <section id="startup"><h2>Mac startup</h2></section>
 <section id="history"><h2>Recent proxy checks</h2></section>
 </div>
@@ -97,6 +101,25 @@ function render() {
         for (const [label, pass] of Object.entries(checks)) {
             row(section,label,!current ? 'Stale' : pass ? 'Passed' : 'Check',!current ? 'muted' : pass ? 'good' : 'bad');
         }
+    }
+    const users = id('employees'), warm = id('warm'), roster = data.employees;
+    for (const box of [users, warm]) {
+        box.replaceChildren(box.firstElementChild);
+        if (!current || !roster || !fresh(roster.checked,180)) {
+            item(box,'p','Awaiting a current assignment check.','note');
+        }
+    }
+    if (current && roster && fresh(roster.checked,180)) {
+        row(users,'Assigned employees',roster.assigned);
+        row(users,'Directory approved',roster.approved);
+        row(users,'Locally suspended',roster.suspended,roster.suspended ? 'warn' : '');
+        row(users,'Approval unavailable',roster.unavailable,roster.unavailable ? 'bad' : '');
+        item(users,'p','Last assignment check · ' + date(roster.checked),'note');
+        row(warm,'Running desktops',roster.running);
+        row(warm,'Selected for warm-up',roster.selected);
+        row(warm,'Eligible now',roster.eligible,roster.eligible < roster.selected ? 'warn' : '');
+        row(warm,'Tunnel connected',roster.warm);
+        item(warm,'p','A connected desktop still needs a sign-in and app check.','note');
     }
     const storage = id('storage'), space = data.storage;
     storage.replaceChildren(storage.firstElementChild);

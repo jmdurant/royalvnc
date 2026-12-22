@@ -1,5 +1,17 @@
 # OpenEMR workspace test record
 
+## December 21 employee administration
+
+The [Phase 5 tools](pilot/EMPLOYEES.md) built the paired clinic's assignment, Directory access, handoff and warm-up records from the two actual test registrations. The inventory was in reverse order. Both the local pair and the [two-VM HTTPS exercise](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) passed. After independent searches, local suspension blocked the first employee, the old bearer failed and the clinic revoked both token types. The test switched to a new one-person revision while the broker retained its original in-memory mapping. The old employee still failed at the bookmark, handoff, guest and API. The other employee searched again. After the remaining account was disabled both grants were clear. Synthetic Google responses and lease events were used. Neither the live account nor its enrollment was changed.
+
+Installed the read-only employee audit and provisioning commands on the retained manager. Rehearsed rebuilding the existing assignment under `/run` with a new read-only Directory lookup. The generated VM, Google, OpenEMR client and warm-up records matched the installed records. Observed one approved employee, one desktop selected and eligible for warm-up, zero suspensions and no missing approvals. The temporary rehearsal directory was removed.
+
+The first live warm-up took 18.33 s according to the systemd job. A direct check during boot showed one running and zero connected. The next direct check showed one connected. The initial dashboard retained the earlier boot state for over a minute. Changed it to start the employee check alongside every health cycle, preserve the observation time and withhold obsolete counts across VM power changes. No recurring timer was enabled.
+
+The repeat returned from the warm-up command in 17.25 s including SSH. A fresh dashboard snapshot showed one connected 23.20 s after that command. The idle-checked shutdown returned the VM to sleep. The next confirmed page showed zero running and connected after another 18.13 s from shutdown completion. These are polling observations. No browser login or Flutter startup was timed. Chrome passed the operator page checks at five widths with no external requests. The deployed bookmark remained byte-identical. All 19 service checks and five signed-out routes passed. The Mac volume was below the configured 8 GiB reserve, so we reused the existing images.
+
+The local suite passed 300 tests. The manager command tests use fixture VM and Directory responses to exercise staged addition and removal, rejection of a different tunnel, protection against removal or reassignment during onboarding, an invalid source revision and the single remaining employee. The live Google test was a rehearsal of the existing account. No external group, peer or staff registration was created or disabled.
+
 ## December 21 two Proxmox guests on one clinic
 
 The [paired VM drill](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) used two dedicated linked clones, each with two virtual CPUs and 1152 MiB RAM. The two bridges have separate network namespaces and no default route. Each test client verified the HTTPS certificate and its own VM identity. Both rejected browser and token endpoints, unsigned requests and the other clinician's bearer. Two overlapping authorizations produced separate empty search receipts and distinct OpenEMR audit users.

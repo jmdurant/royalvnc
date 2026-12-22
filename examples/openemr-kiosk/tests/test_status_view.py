@@ -50,6 +50,33 @@ class StatusViewTests(unittest.TestCase):
             self.report["storage"] = values | change
             self.assertIsNone(status_view.payload(self.report)["storage"])
 
+    def test_employee_counts_are_consistent_and_omit_identity_data(self):
+        row = {
+            "checked": 111,
+            "assigned": 3,
+            "approved": 1,
+            "unavailable": 1,
+            "suspended": 1,
+            "selected": 2,
+            "eligible": 1,
+            "running": 2,
+            "warm": 1,
+        }
+        self.report["employees"] = {**row, "email": "private"}
+        self.assertEqual(status_view.payload(self.report)["employees"], row)
+        for update in (
+            {"warm": True},
+            {"warm": 2},
+            {"running": 0},
+            {"selected": 4},
+            {"eligible": 2},
+            {"approved": 2},
+            {"suspended": -1},
+            {"checked": "private"},
+        ):
+            self.report["employees"] = {**row, **update}
+            self.assertIsNone(status_view.payload(self.report)["employees"])
+
     def test_running_and_invalid_results(self):
         self.assertTrue(status_view.healthy({**self.checks, "vm": "running"}))
         for change in (
@@ -66,6 +93,26 @@ class StatusViewTests(unittest.TestCase):
                 "Proxmox manager"
             ]
         )
+
+    def test_assignment_report_cannot_outlive_a_power_change(self):
+        self.report["employees"] = {
+            "checked": 110,
+            "assigned": 1,
+            "approved": 1,
+            "unavailable": 0,
+            "suspended": 0,
+            "running": 0,
+            "selected": 1,
+            "eligible": 1,
+            "warm": 0,
+        }
+        self.assertIsNotNone(status_view.payload(self.report)["employees"])
+        self.checks["vm"] = "running"
+        self.assertIsNone(status_view.payload(self.report)["employees"])
+        self.report["employees"].update(running=1, warm=1)
+        self.assertEqual(status_view.payload(self.report)["employees"]["warm"], 1)
+        self.checks["vm"] = "stopped"
+        self.assertIsNone(status_view.payload(self.report)["employees"])
 
     def test_proxy_failures_survive_recovery_and_expire_after_one_hour(self):
         samples = status_view.proxy_history(None, 1000, {"proxy_source": False})

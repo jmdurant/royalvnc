@@ -21,9 +21,9 @@ async function check() {
         await page.goto(url);
         const text = selector => page.$eval(selector, el => el.textContent);
         // The supervisor publishes health first and adds the background
-        // checks on a later cycle. Require all three after the first write.
+        // checks on a later cycle. Require all four after the first write.
         const deadline = Date.now() + 60000;
-        while (await page.evaluate(() => !data.certificates || !data.advisories || !data.storage)) {
+        while (await page.evaluate(() => !data.certificates || !data.advisories || !data.storage || !data.employees)) {
             assert(Date.now() < deadline, 'Background reports still unavailable');
             await new Promise(resolve => setTimeout(resolve, 2000));
             await page.reload();
@@ -35,12 +35,28 @@ async function check() {
         assert.match(await text('#storage'), /Mac volume hosting the VM/);
         assert.match(await text('#storage'), /Proxmox image storage/);
         assert.match(await text('#storage'), /GiB/);
+        assert.match(await text('#employees'), /Assigned employees\d+/);
+        assert.match(await text('#warm'), /Tunnel connected\d+/);
         assert.match(await text('#history'), /of \d+ samples/);
         assert.match(await text('#startup'), /Initial baseline|Restart observed/);
         for (const width of [1280, 900, 768, 390, 320]) {
             await page.setViewport({width, height: 700});
             assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         }
+        await page.evaluate(() => {
+            data.employees = {checked:now(), assigned:3,approved:1,suspended:1,unavailable:1,
+                running:2,selected:2,eligible:1,warm:1};
+            render();
+        });
+        assert.match(await text('#employees'), /Locally suspended1/);
+        assert.match(await text('#employees .bad'), /^1$/);
+        assert.match(await text('#warm .warn'), /^1$/);
+        await page.evaluate(() => {
+            data.employees.checked = now()-180;
+            render();
+        });
+        assert.match(await text('#employees'), /Awaiting/);
+        assert.doesNotMatch(await text('#warm'), /Eligible now/);
         // Modify only this in-memory page to check fallback displays.
         await page.evaluate(() => {
             data.storage = {checked:now(),mac_mib:512,manager_mib:16384,reserve_mib:8192,low:true};

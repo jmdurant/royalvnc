@@ -43,16 +43,24 @@ def select(desks, rows):
     return result
 
 
-def review(desks, assignments, handoff):
-    """Run during provisioning. Store fingerprints only, never OAuth secrets."""
-    rows = []
+def rows(desks, assignments, handoff):
+    """Render pinned selections. Actual wake always rechecks live eligibility."""
+    lines = []
     for desk in assignments:
         key = asset(desk)
         subject = handoff["bindings"][key]["google_id"]
-        require(policy.subject(key) == subject)
-        rows.append(f"{key} {binding(desk, subject)}")
-    select(desks, rows)
-    return "\n".join(rows) + "\n"
+        lines.append(f"{key} {binding(desk, subject)}")
+    select(desks, lines)
+    return "\n".join(lines) + "\n"
+
+
+def review(desks, assignments, handoff):
+    """Run during provisioning. Store fingerprints only, never OAuth secrets."""
+    assignments = tuple(assignments)
+    for desk in assignments:
+        key = asset(desk)
+        require(policy.subject(key) == handoff["bindings"][key]["google_id"])
+    return rows(desks, assignments, handoff)
 
 
 def broker_receipt(desks):

@@ -41,6 +41,8 @@ The single-guest installer still uses one combined socket. Keep these routes sep
 
 ### Search from two isolated Proxmox guests
 
+All three pair modes run the [employee lifecycle check](../../pilot/EMPLOYEES.md#verify-two-employees). The VM list and staff list are deliberately in opposite orders. After suspending the first employee, the lab replaces only the disposable configuration and verifies the first desktop remains denied with an old broker map while the other can still search.
+
 Use the same Mac environment as the private proxy test. Work from `examples/openemr-kiosk` with the retained manager running, its unassigned template stopped, at least 3,050,000 KiB available on the manager and space for the temporary Mac clinic. The manager needs `socat`, `iproute2`, the QEMU guest agent on the template and the pinned SSH setup. Keep the [offline browser pair](../../tests/OFFLINE-PAIR.md) separate. Never attach those guests or an enrolled desktop to this test.
 
 Set up the shell function below. It runs the [management helper](../../tests/clinic_guests.py) on the manager selected by the local deployment profile. If a different test subnet is needed, export `DOD_PAIR_PREFIX` as a /30 inside TEST-NET-1 before creating the pair and use the same value throughout.

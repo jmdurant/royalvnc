@@ -25,7 +25,8 @@ from broker.assignment import directory
 from broker.handoff import Handoff
 from broker.workspace import Workspace
 from maintenance.identity import asset
-from pilot import clinic, deployment, manager
+from pilot import clinic, deployment, manager, roster
+from proxmox import prewarm
 from proxmox.desktop import ProxmoxDesktop
 
 
@@ -45,7 +46,8 @@ def together(a, b, action):
 
 ENTRY = "workspace.example.invalid"
 PROXY = "100.80.0.1"
-DESKS = lab.lab / "assignments"
+CURRENT = lab.lab / "current"
+DESKS = CURRENT / "assignments"
 SHARED = lab.lab / "signin.sock"
 HOST = "clinic.invalid"
 SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
@@ -162,7 +164,6 @@ class Employee:
             machine[0] if machine else 100 + number,
             machine[1] if machine else str(uuid4()),
         )
-        (DESKS / f"desk-{number}.json").write_text(json.dumps(asdict(self.desk)))
         self.key = asset(self.desk)
         self.subject = str(123456789 + number)
         self.binding = {
@@ -432,13 +433,101 @@ def wait_for_cleanup(e):
     assert not e.adapter.cleanup_pending and e.adapter.bearer is None
 
 
+def directory_lookup(employees):
+    return {
+        e.subject: {
+            "id": e.subject,
+            "primaryEmail": e.desk.email,
+            "suspended": False,
+            "archived": False,
+            "isEnrolledIn2Sv": True,
+            "isEnforcedIn2Sv": True,
+        }
+        for e in employees
+    }.get
+
+
+def scope_manifest():
+    return {"provider": {"role": "user", "scopes": Path("scopes").read_text().split()}}
+
+
+def onboard(a, b):
+    # Read VM inventory in the opposite order from the clinic registrations.
+    # Use precisely the inputs accepted by the manager's provisioning tool.
+    machines = []
+    for e in (b, a):
+        machine = asdict(e.desk)
+        del machine["email"]
+        machines.append(machine)
+    version = roster.stage(
+        lab.lab,
+        entry=ENTRY,
+        proxy=PROXY,
+        server="https://clinic.invalid" + lab.prefix,
+        machines=machines,
+        employees=[
+            {
+                "email": e.desk.email,
+                "google_id": e.subject,
+                "registration": e.record,
+                "warm": True,
+            }
+            for e in (a, b)
+        ],
+        profile=scope_manifest(),
+        lookup=directory_lookup((a, b)),
+    )
+    CURRENT.symlink_to(version.name, target_is_directory=True)
+    desks = directory(DESKS, ENTRY)
+    assert desks == {e.desk.email: e.desk for e in (a, b)}
+    rows = (CURRENT / "prewarm.list").read_text().splitlines()
+    assert set(prewarm.select(desks, rows)) == {a.desk, b.desk}
+    print(
+        "PASS two employees matched to distinct VMs, Directory, clinic and warm-up records",
+        flush=True,
+    )
+
+
+def offboard(a, b):
+    assert a.tokens() == (0, 0) and a.adapter.bearer is None
+    successor = roster.retire(
+        CURRENT.resolve(strict=True),
+        entry=ENTRY,
+        proxy=PROXY,
+        key=a.key,
+        profile=scope_manifest(),
+        lookup=directory_lookup((b,)),
+    )
+    # Simulate the configuration cutover only in the disposable lab. Keep
+    # the running broker's old in-memory map for the stale access checks.
+    link = lab.lab / "next"
+    link.symlink_to(successor.name, target_is_directory=True)
+    link.replace(CURRENT)
+    desks = directory(DESKS, ENTRY)
+    assert desks == {b.desk.email: b.desk}
+    for path in ("clinic.json", "access.json"):
+        assert set(roster.private(CURRENT / path)["bindings"]) == {b.key}
+    rows = (CURRENT / "prewarm.list").read_text().splitlines()
+    assert set(prewarm.select(desks, rows)) == {b.desk}
+    assert (
+        a.guest_access() == "403 Forbidden"
+        and a.handle({"PATH_INFO": "/"})[0] == "403 Forbidden"
+    )
+    assert a.handle(a.claim)[0] == "403 Forbidden" and a.api()[0] == 403
+    assert b.guest_access() == "204 No Content"
+    b.search()
+    print(
+        "PASS suspended employee removed from all four records, stale broker denied, other grant still usable",
+        flush=True,
+    )
+
+
 def run():
     if not __debug__:
         raise RuntimeError("Enable assertions for clinic checks")
     if "DOD_PAIR_VMS" in os.environ and os.environ.get("DOD_PAIR_EDGE") != "1":
         raise ValueError("VM checks require the isolated HTTPS edge")
     assert Path("pair-lab").is_file() and not Path("retained-clinic").exists()
-    DESKS.mkdir(mode=0o700)
     policy.SUSPENSIONS.mkdir(mode=0o700)
     suspension.BOOT.write_text(str(uuid4()))
     records = json.loads(Path("pair.json").read_bytes())
@@ -450,33 +539,11 @@ def run():
         machines = inventory()
     a, b = (Employee(row, n, machines[n]) for n, row in enumerate(records.values()))
     clients = {e.client: e.binding for e in (a, b)}
+    onboard(a, b)
     broker = Handoff(
-        {
-            "server": "https://clinic.invalid" + lab.prefix,
-            "bindings": {
-                e.key: {
-                    "google_id": e.subject,
-                    "uuid": e.record["uuid"],
-                    "client_id": e.client,
-                    "secret": e.record["secret"],
-                }
-                for e in (a, b)
-            },
-        },
-        {"provider": {"role": "user", "scopes": Path("scopes").read_text().split()}},
+        roster.private(CURRENT / "clinic.json"),
+        scope_manifest(),
         receipts=lab.lab,
-    )
-    (lab.lab / "clinic.json").write_text(
-        json.dumps({"server": broker.server, "bindings": broker.bindings})
-    )
-    suspension.BINDINGS.write_text(
-        json.dumps(
-            {
-                "bindings": {
-                    e.key: {"google_id": e.subject, "policy": "google"} for e in (a, b)
-                }
-            }
-        )
     )
     workspace = Workspace(
         ENTRY,
@@ -535,10 +602,15 @@ def run():
 
 def exercise(a, b, broker):
     def publish(*employees):
+        keys = refresh.decisions(
+            directory(DESKS, ENTRY),
+            roster.private(suspension.BINDINGS)["bindings"],
+            directory_lookup(employees),
+        )
         refresh.publish(
             policy.SNAPSHOT,
             policy.now(),
-            {e.key: {"google_id": e.subject, "mode": "google"} for e in employees},
+            keys,
         )
 
     publish(a, b)
@@ -715,6 +787,7 @@ def exercise(a, b, broker):
         "PASS first employee revoked, reused token refused, second employee still working",
         flush=True,
     )
+    offboard(a, b)
     # Simulate an OpenEMR administrator offboarding an employee while
     # Directory and the desktop lease still report an active assignment.
     assert b.record["username"] == "labsecond"
@@ -741,13 +814,13 @@ if __name__ == "__main__":
     with (
         patch.object(clinic, "LAB", lab.lab),
         patch.object(manager, "RUNTIME", lab.lab),
-        patch.object(manager, "CONFIG", lab.lab),
+        patch.object(manager, "CONFIG", CURRENT),
         patch.object(policy, "SNAPSHOT", lab.lab / "directory.json"),
         patch.object(policy, "SUSPENSIONS", lab.lab / "suspensions"),
         patch.object(policy, "OWNER", os.getuid()),
         patch.object(suspension, "BOOT", lab.lab / "boot-id"),
         patch.object(suspension, "ASSIGNMENTS", DESKS),
-        patch.object(suspension, "BINDINGS", lab.lab / "access.json"),
+        patch.object(suspension, "BINDINGS", CURRENT / "access.json"),
         patch.object(
             time,
             "CLOCK_BOOTTIME",
