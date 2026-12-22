@@ -1,5 +1,9 @@
 # OpenEMR workspace test record
 
+## December 22 controller switch preparation
+
+The [controller operator](pilot/EMPLOYEES.md#switch-the-transferred-controller-for-one-application) verified the running gateway and proxy against the installed Compose mounts. Only the ingress directory permits writes. Confirmed the live Docker network, read back the actual Google owner through the API and independent route reader, then replaced and reversed 11 files on a private RAM copy. Repeated preparation against the saved backup. The live manager refused both switch directions without a hold. Both employee guests remained stopped. The 694-test suite passed, including mixed-file recovery, changed files, linked files and missing approvals.
+
 ## December 22 recovery with both applications assigned
 
 The [expanded drill](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) ran on a fresh snapshot of the transferred Mac controller in the separate recovery VM. With the additional service assigned, it checked all seven targets, four permanent peers and three service groups, then started with replacement keys for 11 encrypted fields. A new server restored the saved two-app copy under the original keys. A fresh owner login verified the assignment and withdrew only the added service and group. Both remaining boots checked the original backup with 10 encrypted fields. All five discovery responses matched. The recovery VM removed scratch data.

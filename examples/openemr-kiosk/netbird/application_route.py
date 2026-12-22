@@ -130,6 +130,20 @@ def plan(site, candidate, groups, users, connector, peers, services, source, non
         and source["ip"] not in addresses.values()
         and re.fullmatch("[a-f0-9]{32}", nonce)
     )
+    fingerprint = service_plan(site, candidate, ids, addresses, groups, services)
+    return {
+        "service_plan": fingerprint,
+        "frontend": addresses["frontend"],
+        "application_peer": addresses[new_peer],
+        "tester": hashlib.sha256(
+            f"{nonce}:application-review:{new_peer}:{uid}".encode()
+        ).hexdigest(),
+        "active": source,
+    }
+
+
+def service_plan(site, candidate, ids, addresses, groups, services):
+    new = candidate.profiles()[-1]
     # Never present an uncreated NetBird group as a live controller report.
     request = {"name": new.tester_group, "peers": []}
     # Resolve the plan by group name. Only a later transaction may bind the group's ID.
@@ -140,7 +154,7 @@ def plan(site, candidate, groups, users, connector, peers, services, source, non
         and spec["auth"]
         == {"bearer_auth": {"enabled": True, "distribution_groups": [new.tester_group]}}
     )
-    fingerprint = hashlib.sha256(
+    return hashlib.sha256(
         json.dumps(
             [
                 site.fingerprint(),
@@ -155,18 +169,9 @@ def plan(site, candidate, groups, users, connector, peers, services, source, non
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return {
-        "service_plan": fingerprint,
-        "frontend": addresses["frontend"],
-        "application_peer": addresses[new_peer],
-        "tester": hashlib.sha256(
-            f"{nonce}:application-review:{new_peer}:{uid}".encode()
-        ).hexdigest(),
-        "active": source,
-    }
 
 
-def inspect(request):
+def current(request):
     site = pilot.profile()
     after = pilot.deployment.parse(request["candidate"])
     require(
@@ -213,4 +218,8 @@ def inspect(request):
             request["nonce"],
         )
         require(pilot.profile() == site)
-    print(json.dumps(result))
+    return result
+
+
+def inspect(request):
+    print(json.dumps(current(request)))

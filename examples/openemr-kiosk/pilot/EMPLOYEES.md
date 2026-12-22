@@ -242,6 +242,28 @@ macOS requests administrator authentication for the change to `/private/etc/host
 
 A retry accepts the original block or its exact reviewed replacement. All five names must resolve exclusively to Mac loopback. A public IP, an additional IPv6 answer, a changed unrelated line or a different roster stops the operation. A canceled prompt leaves the original roster available. This step publishes no route. Recheck the result by repeating the command. If the change is abandoned, run the same command with `--undo-name` in place of `--reserve-name` after the three machines are back on the original deployment.
 
+#### Switch the transferred controller for one application
+
+Start with one clinical desktop and one proposed application for the same Google employee. Complete the fresh [access recovery drill](CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) and [reserve the application name](#reserve-the-application-name-on-the-mac). Keep the original profile installed. Run this before loading the manager.
+
+```sh
+python3 -B -m pilot.controller_rollout prepare --candidate "$CANDIDATE" \
+  --revision "$REVISION" --route-review "$ROUTE_REVIEW"
+```
+
+[Preparation](controller_rollout.py) rechecks the application approval, private proxy preview and isolated gateway. It verifies the API and independent ownership reader, exercises replacement and reversal in RAM and saves the original configuration and review under `~/.dod-workspace-rosters/before-$REVISION/` on the controller. This directory contains a registration credential and key material. Keep it private, outside the live mounts and out of Git. A repeat must match the saved copy. Do not regenerate a mismatched backup over it.
+
+During [the coordinated change](#load-verify-and-release-an-application-assignment), load the manager at step 3 with the same route review. At step 4 run this command before switching the Mac.
+
+```sh
+python3 -B -m pilot.controller_rollout candidate --candidate "$CANDIDATE" \
+  --revision "$REVISION" --route-review "$ROUTE_REVIEW"
+```
+
+The operator checks the held manager revision, stopped desktops and employee, then matches the plan before each API change. It adds the separate service and grant, switches the proxy and gateway, checks the replacement reader and updates the local controller restart service. Verify the [Mac switch](#switch-the-mac-under-a-confirmed-manager-hold) before release. Keep scheduled starts off. After release take a new private controller backup and repeat the recovery drill under the installed profile.
+
+For rollback before release, first restore the original manager as in step 5. Keep the hold in place. Repeat the controller command with `original` in place of `candidate`. The access operator withdraws only the new grant before removing its service and group. Restore the Mac using `--outcome original`, verify the original assignment, then release the original manager. A lost API response, a missing reader, a failed container start or unrelated configuration drift requires inspection before proceeding. Keep both the deployment backups and the access receipt. Do not remove the hold by hand.
+
 #### Switch the Mac under a confirmed manager hold
 
 Use this procedure at step 4 of [the coordinated change](#load-verify-and-release-an-application-assignment), after loading with `--route-review "$ROUTE_REVIEW"`, installing the corresponding NetBird services, controller, edge and startup unit, and verifying their private paths. Do not start the hold solely to test these commands. For rollback, restore the original manager and controller while leaving sign-ins closed, and use `original` instead of `candidate`. Keep the fifth Mac name until the rollback has passed.

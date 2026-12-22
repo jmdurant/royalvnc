@@ -85,7 +85,7 @@ def journal(folder):
         os.close(fd)
 
 
-def inspect(api, before, after, connector, receipt, *, offline_restore):
+def inspect(api, before, after, connector, receipt, *, offline_restore, plan):
     """Reconstruct and recheck the original inventory, even partway through rollback."""
     new = after.profiles()[-1]
     name = new.tester_group
@@ -105,6 +105,10 @@ def inspect(api, before, after, connector, receipt, *, offline_restore):
         original,
         offline_restore=offline_restore,
     )
+    if plan is not None:
+        require(
+            route.service_plan(before, after, ids, addresses, base, original) == plan
+        )
     service = None
     if group is not None:
         require(receipt is not None and group == receipt["group"])
@@ -159,6 +163,7 @@ def advance(
     *,
     withdraw=False,
     offline_restore=False,
+    plan=None,
 ):
     """Read back the entire inventory on every entry. Make at most one API write."""
     with journal(folder) as (record, save):
@@ -192,7 +197,13 @@ def advance(
                 and (withdraw or not record["withdraw"])
             )
         baseline, ids, groups, uid, person, group, service, granted = inspect(
-            api, before, after, connector, record, offline_restore=offline_restore
+            api,
+            before,
+            after,
+            connector,
+            record,
+            offline_restore=offline_restore,
+            plan=plan,
         )
         if record is None:
             require(not withdraw)

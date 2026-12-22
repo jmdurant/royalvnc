@@ -90,11 +90,22 @@ with open("/run/dod-install-employees.lock","a") as lock:
     services=a.Services()
     services.loaded(records)
     services.drained(records)
-    records.routes(request["report"])
+    if "controller_review" in request:
+        import hashlib
+        pins=request["controller_review"]
+        expected=hashlib.sha256(json.dumps([request["revision"],record["previous"],record["contents"],
+            pins["plan"],pins["proxy"]]).encode()).hexdigest()
+        a.require(expected==pins["review"])
+    else:
+        records.routes(request["report"])
     if site==new:
         records.eligible(employees.reader())
     a.require(transition.pending()==(old,new,record))
-    print(site.fingerprint())
+    if "controller_review" in request:
+        (uid,)={d["google_id"] for d in records.access["bindings"].values()}
+        print(hashlib.sha256((pins["review"]+":approval:"+uid).encode()).hexdigest())
+    else:
+        print(site.fingerprint())
 """
 
 
@@ -114,8 +125,13 @@ def routes(app):
 
 def held(app, before, after, revision, outcome, report):
     require(report["profile"] == app.cfg.fingerprint())
+    verify_hold(app, before, after, revision, outcome, {"report": report})
+
+
+def verify_hold(app, before, after, revision, outcome, check):
+    require(set(check) in ({"report"}, {"controller_review"}))
     request = {
-        "report": report,
+        **check,
         "revision": revision,
         "outcome": outcome,
         "before": before.fingerprint(),
@@ -130,7 +146,11 @@ def held(app, before, after, revision, outcome, report):
         data=json.dumps(request).encode(),
         timeout=75,
     )
+    if "controller_review" in check:
+        require(re.fullmatch(rb"[a-f0-9]{64}", reply.strip()))
+        return reply.strip().decode()
     require(reply.strip() == app.cfg.fingerprint().encode())
+    return None
 
 
 def local_app(site, target):
