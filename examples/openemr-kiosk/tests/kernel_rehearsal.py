@@ -435,11 +435,15 @@ def fixable_counts(inventory, scan, previous):
 
 
 def report(before, after, out):
+    scan_snapshots({"before": before, "after": after}, before, out)
+
+
+def scan_snapshots(snapshots, previous, out):
     tracker, kev, metadata = advisories.feeds()
-    for name, inventory in (("before", before), ("after", after)):
+    for name, inventory in snapshots.items():
         running = inventory["kernel_source"]
         full = advisories.scan(inventory, tracker, kev)
-        counts = fixable_counts(inventory, full, before)
+        counts = fixable_counts(inventory, full, previous)
         active = advisories.scan({"sources": [["linux", running]]}, tracker, kev)
         require(counts["running"] == active["fixable"], "Kernel scan mismatch")
         (out / (name + "-scan.json")).write_text(
@@ -462,7 +466,7 @@ def report(before, after, out):
             active["fixable"],
             "running KEV",
             active["known_exploited"],
-            "previous kernel with fixes",
+            "retained previous kernel with fixes",
             counts["fallback"],
             "other installed with fixes",
             counts["other"],

@@ -215,3 +215,33 @@ tail -20 run.log
 ```
 
 The first boot compares every package against the baseline, checks the archive hashes inside the clone and simulates the exact local APT transaction with remote repositories disabled. The second boot must match the reviewed binary changes, boot the expected kernel, retain the old boot entry, start the same Flutter provider and clean up. Check the reported source digest, shutdown and both private scans. Compare the two scan files using identical `inputs`. In new reports, `fixable_by_role` splits the installed total into `running`, `fallback` and `other`. The fallback category requires the previous Linux source revision and its exact versioned image still installed on a different running kernel. All three groups count towards the full scan. Feed matches, unmatched sources, previous kernels, compiled dependencies and external components still require review. No test VM receives live credentials or becomes a template.
+
+## Verify a fallback after the full Debian update
+
+Reuse the disconnected clone from the [point and security update](#rehearse-a-debian-point-and-security-update). This specifically exercises the new GRUB packages with both kernels. Only the boot choice changes. The other upgraded packages stay installed. Keep the original kernel-only clone, the source and all recovery disks.
+
+Prepare a fresh runner directory using the [fallback transfer instructions](#verify-a-one-boot-fallback-with-the-flutter-provider). Keep the original kernel report, provider, stable index and plan pins. Set `DEBIAN_REPORT` to the absolute **second** report path printed by the Debian update. Inspect the VM, source hash, media, plan and inventories on the manager. Check the plan digest against the original approval before recording the four-file digest as `DEBIAN_PIN`. Keep it separately for retries.
+
+```bash
+set -euo pipefail
+umask 077
+(cd "$DEBIAN_REPORT" && test "$(sha256sum plan.json | cut -c1-64)" = "$PLAN" &&
+  sha256sum guest.json before.json after.json plan.json | sha256sum)
+# Set DEBIAN_PIN to the digest just reviewed.
+args=(tests/debian_rehearsal.py "$REPORT" "$PIN" "$STABLE" "$PROVIDER"
+      --fallback "$DEBIAN_REPORT" "$DEBIAN_PIN")
+/usr/bin/python3 -Bu "${args[@]}"
+```
+
+Preflight checks both signed indexes, the original kernel review, provider, exact upgrade plan, archives, stopped clone, and source template. If the current indexes no longer reproduce the plan, review a new rehearsal independently. The following command requires the reviewed plan digest again. Keep the `--fallback` arguments in the array. Omitting those arguments requests a new update clone.
+
+```bash
+unit="$(basename "$PWD")-test"
+systemd-run --unit="$unit" --working-directory="$PWD" --property=UMask=0077 \
+  --property=StandardOutput=append:"$PWD/run.log" --property=StandardError=inherit \
+  /usr/bin/python3 -Bu "${args[@]}" --rehearse "$PLAN"
+systemctl show "$unit.service" -p ActiveState -p MainPID -p Result -p ExecMainStatus
+tail -20 run.log
+```
+
+Require three boots, three successful Flutter runs, single-use selection, automatic return, a stopped guest and an unchanged source template. Check the final scan result separately. The three private `*-scan.json` files use the same feed snapshot, with each running kernel checked independently. On the middle boot, findings for the previous kernel count as running. All installed source matches still count. A failed or interrupted test needs the [interrupted test checks](#verify-a-one-boot-fallback-with-the-flutter-provider). The result covers one temporary kernel selection on the updated image. Enrolled desktop replacement and image rollback are separate exercises.

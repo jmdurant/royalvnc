@@ -1,6 +1,7 @@
 """Check the Debian media review without needing APT or an installed hypervisor."""
 
 import hashlib
+import json
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -133,6 +134,119 @@ class DebianRehearsalTests(unittest.TestCase):
         path.symlink_to(other)
         with self.assertRaises(ValueError):
             deb.verify_archives(self.base, row, cache=True)
+
+    def test_fallback_requires_the_separate_clone_and_complete_signed_plan(self):
+        updates = self.pick([self.row])
+        review = {
+            "vm": "301",
+            "source": "300",
+            "baseline": "1" * 64,
+            "media": "local:iso/kernel-" + "1" * 16 + ".iso",
+            "review": self.release,
+        }
+        guest = dict(review, vm="302", media="local:iso/kernel-" + "2" * 16 + ".iso")
+        before = {"packages": self.installed, "kernel": self.old}
+        after = {
+            "packages": self.installed
+            | {row["binary"]: row["to"] for row in updates.values()},
+            "kernel": self.new,
+            "kernel_source": "2",
+            "reboot": False,
+        }
+        document = deb.manifest("1" * 64, "2" * 64, updates, "3" * 64)
+        plan = json.loads(document)
+
+        def check(target=guest, start=before, end=after, recorded=plan, override=None):
+            entries = []
+            for name, record in zip(
+                deb.FALLBACK_FILES, (target, start, end, recorded), strict=True
+            ):
+                data = json.dumps(record).encode()
+                path = self.base / name
+                path.write_bytes(data)
+                path.chmod(0o600)
+                entries.append(hashlib.sha256(data).hexdigest() + "  " + name + "\n")
+            digest = hashlib.sha256("".join(entries).encode()).hexdigest()
+            return deb.fallback_inputs(
+                self.base, override or digest, review, before, updates, document
+            )
+
+        with patch.object(deb, "verify_archives") as verify:
+            self.assertEqual(check(), (guest, after))
+            verify.assert_called_once_with(self.base / "archives", updates)
+            verify.reset_mock()
+            for change in (
+                {"override": "0" * 64},
+                {"target": guest | {"vm": review["vm"]}},
+                {"target": guest | {"media": review["media"]}},
+                {"target": guest | {"baseline": "f" * 64}},
+                {"target": guest | {"vm": "other"}},
+                {"start": before | {"packages": {}}},
+                {"end": after | {"packages": self.installed}},
+                {"recorded": plan | {"provider": "a" * 64}},
+                {"recorded": plan | {"packages": {}}},
+            ):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    check(**change)
+            verify.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "archive"):
+            check()
+
+    def test_three_boot_scans_use_one_feed_and_attribute_the_running_kernel(self):
+        current = {
+            "kernel": self.new,
+            "kernel_source": "2",
+            "packages": {
+                "linux-image-" + self.old: "1",
+                "linux-image-" + self.new: "2",
+            },
+            "sources": [["linux", "1"], ["linux", "2"], ["demo", "1"]],
+        }
+        old = {"kernel": self.old, "kernel_source": "1"}
+        snapshots = {"patched": current, "fallback": current | old, "restored": current}
+        metadata = {"kev_version": "demo"}
+        advisories = deb.kernel.advisories
+        tracker = {
+            source: {
+                source + "-test": {
+                    "releases": {
+                        "trixie": {
+                            "status": "resolved",
+                            "fixed_version": "2",
+                            "urgency": "medium",
+                        }
+                    }
+                }
+            }
+            for source in ("linux", "demo")
+        }
+        scan = advisories.scan
+
+        def compare(a, b):
+            return int(a) - int(b)
+
+        with (
+            patch.object(
+                advisories, "feeds", return_value=(tracker, {"linux-test"}, metadata)
+            ) as feeds,
+            patch.object(
+                advisories, "scan", side_effect=lambda *a: scan(*a, compare=compare)
+            ),
+            patch("builtins.print"),
+        ):
+            deb.kernel.scan_snapshots(snapshots, old, self.base)
+        feeds.assert_called_once_with()
+        for label, snapshot in snapshots.items():
+            report = json.loads((self.base / (label + "-scan.json")).read_text())
+            running = int(label == "fallback")
+            self.assertEqual(report["inputs"], metadata)
+            self.assertEqual(report["snapshot"], snapshot)
+            self.assertEqual(
+                report["fixable_by_role"],
+                {"running": running, "fallback": 1 - running, "other": 1},
+            )
+            self.assertEqual(report["running_kernel"]["known_exploited"], running)
+            self.assertEqual(report["scan"]["known_exploited"], 1)
 
     def test_entire_guest_inventory_must_match(self):
         updates = self.pick([self.row])

@@ -20,7 +20,7 @@ UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 FILES = ("review.json", "before.json", "after.json")
 
 
-def read_review(folder, fingerprint):
+def read_records(folder, fingerprint, names):
     info = folder.lstat()
     require(
         folder.resolve() == folder
@@ -30,7 +30,7 @@ def read_review(folder, fingerprint):
         "Use the private kernel report folder",
     )
     contents = []
-    for name in FILES:
+    for name in names:
         path = folder / name
         info = path.lstat()
         require(
@@ -44,13 +44,16 @@ def read_review(folder, fingerprint):
         contents.append(path.read_bytes())
     hashes = "".join(
         hashlib.sha256(data).hexdigest() + "  " + name + "\n"
-        for data, name in zip(contents, FILES, strict=True)
+        for data, name in zip(contents, names, strict=True)
     )
     require(
         hashlib.sha256(hashes.encode()).hexdigest() == fingerprint,
         "Review report digest",
     )
-    review, before, after = map(json.loads, contents)
+    return tuple(map(json.loads, contents))
+
+
+def validate_target(review, before, after):
     require(
         all(re.fullmatch(r"[1-9][0-9]{2,8}", review[key]) for key in ("vm", "source"))
         and review["source"] != review["vm"]
@@ -61,6 +64,11 @@ def read_review(folder, fingerprint):
         and before["kernel"] != after["kernel"],
         "Invalid kernel rehearsal inputs",
     )
+
+
+def read_review(folder, fingerprint):
+    review, before, after = read_records(folder, fingerprint, FILES)
+    validate_target(review, before, after)
     kernel.expected_delta(before, after, review["review"])
     return review, before, after
 
@@ -230,6 +238,7 @@ def rehearse(review, before, after, provider, out):
     vm, source, media = (review[k] for k in ("vm", "source", "media"))
     boots = set()
     sessions = set()
+    observed = {}
     evidence = None
     for index, label in enumerate(("patched", "fallback", "restored")):
         kernel.idle_manager()
@@ -248,7 +257,7 @@ def rehearse(review, before, after, provider, out):
         kernel.isolated(vm, source, media, "running")
         expected = expected_boot(before, after, index == 1)
         require(
-            kernel.image_inventory.collect(vm) == expected,
+            (snapshot := kernel.image_inventory.collect(vm)) == expected,
             "Unexpected boot or package changes",
         )
         boot, hashes, entry = boot_state(vm, after["kernel"], before["kernel"])
@@ -286,6 +295,7 @@ def rehearse(review, before, after, provider, out):
             select_once(vm, hashes[0], entry)
             print("Verified single-use GRUB fallback selection", flush=True)
         kernel.stop_clone(vm, source, media)
+        observed[label] = snapshot
         with (out / (label + ".json")).open("x") as log:
             json.dump(
                 {
@@ -304,6 +314,7 @@ def rehearse(review, before, after, provider, out):
         "PASS patched, previous and restored kernel boots with Flutter, fresh sessions, unchanged template and stopped clone",
         flush=True,
     )
+    return observed
 
 
 def main():

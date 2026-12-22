@@ -202,6 +202,60 @@ def rehearse(review, before, selected, cache, provider, document):
     )
 
 
+FALLBACK_FILES = ("guest.json", "before.json", "after.json", "plan.json")
+
+
+def fallback_inputs(folder, pin, review, before, selected, document):
+    """Bind the full Debian upgrade to its original kernel rehearsal and plan."""
+    guest, original, after, plan = rollback.read_records(folder, pin, FALLBACK_FILES)
+    rollback.validate_target(guest, original, after)
+    require(
+        guest == dict(review, vm=guest["vm"], media=guest["media"])
+        and guest["vm"] != review["vm"]
+        and guest["media"] != review["media"]
+        and original == before
+        and plan == json.loads(document),
+        "Debian clone, source inventory or approved plan mismatch",
+    )
+    check_delta(before, after, selected, review["review"])
+    verify_archives(folder / "archives", selected)
+    return guest, after
+
+
+def fallback(args, review, before, selected, document):
+    folder, pin = args.fallback
+    guest, after = fallback_inputs(
+        Path(folder), pin, review, before, selected, document
+    )
+    with open("/run/dod-clinic-guests.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        kernel.idle_manager()
+        kernel.isolated(guest["vm"], guest["source"], guest["media"], "stopped")
+        rollback.check_source(guest)
+        print("Verified Debian clone, template, reviews, plan and archives", flush=True)
+        if not args.rehearse:
+            return
+        out = Path(tempfile.mkdtemp(dir="/root", prefix="dod-debian-fallback."))
+        print("Private results", out, flush=True)
+        (out / "inputs.json").write_text(
+            json.dumps(
+                {
+                    "kernel_report": args.fingerprint,
+                    "debian_report": pin,
+                    "plan": args.rehearse,
+                    "provider": args.provider,
+                },
+                sort_keys=True,
+            )
+        )
+        observed = rollback.rehearse(guest, before, after, args.provider, out)
+    kernel.scan_snapshots(observed, before, out)
+    print(
+        "PASS Debian fallback and return with three verified inventories. No promotion.",
+        flush=True,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -212,7 +266,13 @@ def main():
     parser.add_argument(
         "--rehearse",
         metavar="PLAN_SHA256",
-        help="Accept exactly the previewed plan and run on a new offline clone",
+        help="Run the exact plan on a new clone or exercise the specified fallback clone",
+    )
+    parser.add_argument(
+        "--fallback",
+        nargs=2,
+        metavar=("DEBIAN_REPORT", "DEBIAN_PIN"),
+        help="Verify the existing Debian clone and optionally exercise one fallback boot",
     )
     args = parser.parse_args()
     os.umask(0o077)
@@ -225,11 +285,15 @@ def main():
     review, before, selected = reviewed(args.report, args.fingerprint, args.stable)
     document = manifest(args.fingerprint, args.stable, selected, args.provider)
     digest = hashlib.sha256(document.encode()).hexdigest()
+    if args.rehearse is not None:
+        require(args.rehearse == digest, "Debian update plan changed")
+    if args.fallback:
+        fallback(args, review, before, selected, document)
+        return
     if not args.rehearse:
         print(document, end="")
         print("Review SHA256", digest, flush=True)
         return
-    require(args.rehearse == digest, "Debian update plan changed")
     verify_archives(args.cache, selected, cache=True)
     with open("/run/dod-clinic-guests.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

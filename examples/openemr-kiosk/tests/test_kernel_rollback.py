@@ -191,7 +191,12 @@ class KernelRollbackTests(unittest.TestCase):
         stop = self.enterContext(patch.object(rollback.kernel, "stop_clone"))
         source = self.enterContext(patch.object(rollback, "check_source"))
         run = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        rollback.rehearse(self.review, self.before, self.after, "b" * 64, run)
+        observed = rollback.rehearse(
+            self.review, self.before, self.after, "b" * 64, run
+        )
+        self.assertEqual(
+            observed, {"patched": after, "fallback": previous, "restored": after}
+        )
         select.assert_called_once_with("311", "a" * 64, "entry")
         self.assertEqual(stop.call_count, 3)
         source.assert_called_once_with(self.review)
