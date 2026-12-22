@@ -266,7 +266,7 @@ class OnboardingTests(unittest.TestCase):
                 return {"status": "stopped", "maxmem": 1024**3, "mem": 0, "cpus": 1}
             return machine(method, path)
 
-        def inspect(m):
+        def inspect(m, *, api=None):
             return {
                 "vmid": m.vmid,
                 "uuid": self.hardware[m.vmid]["uuid"],

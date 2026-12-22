@@ -43,10 +43,10 @@ def inventory():
     return pilot.api(PEERS) or []
 
 
-def validate_peer(peer, name, group):
+def validate_peer(peer, name, group, *, online=True):
     require(
         peer["name"] == name
-        and peer["connected"] is True
+        and peer["connected"] is online
         and peer["user_id"] in ("", None)
         and peer["approval_required"] is False
         and peer["login_expired"] is False
@@ -136,7 +136,9 @@ def serve(*, lab=False, rehearsal=None, review_only=False):
         pilot.require_empty()
 
 
-def register(*, lab, created=None, rehearsal=None, review_only=False):
+def register(
+    *, lab, created=None, rehearsal=None, review_only=False, login=None, reconnect=False
+):
     os.umask(0o077)
     require(not sys.stdout.isatty() and not sys.stdin.isatty())
     site = pilot.profile()
@@ -157,6 +159,57 @@ def register(*, lab, created=None, rehearsal=None, review_only=False):
         pilot.require_empty()
     else:
         require(pilot.configured_origin() == pilot.demo_origin())
+    require(not lab or (login is None and not reconnect))
+    context = (
+        login(site, pin, review_only=review_only or reconnect)
+        if login
+        else contextlib.nullcontext()
+    )
+    with context:
+        if reconnect:
+            return resume_members(members, pin, review_only)
+        enroll_members(members, cert, pin, lab, created, rehearsal, review_only)
+
+
+def resume_members(members, pin, review_only):
+    """Prove the previously enrolled devices came back without issuing a key."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        providers, groups, _ = pilot.inspect_pilot()
+    require(bool(providers))
+    group = identifier(groups["DOD guests"])
+    initial = inventory()
+    keys = {k["name"] for k in pilot.api(KEYS) or []}
+    peers = {}
+    for m in members:
+        name = m.peer_prefix + "-guests"
+        require(name not in keys and name not in peers)
+        (peer,) = [p for p in initial if p["name"] == name]
+        peers[name] = validate_peer(peer, name, group, online=False)
+    require(
+        all(
+            len(set(values)) == len(members)
+            for values in zip(*peers.values(), strict=True)
+        )
+    )
+    send(
+        pin=pin,
+        peers=hashlib.sha256(json.dumps(peers, sort_keys=True).encode()).hexdigest(),
+    )
+    if review_only:
+        return
+    for m, (name, identity) in zip(members, peers.items(), strict=True):
+        require(receive() == {"ready": m.vmid, "pin": pin})
+        send(resume=m.vmid)
+        require(receive() == {"vmid": m.vmid, "address": identity[1]})
+        require(connected(name, group) == identity)
+        send(verified=m.vmid)
+    require(receive() == {"verify": True})
+    for name, identity in peers.items():
+        require(connected(name, group) == identity)
+    send(confirmed=len(peers))
+
+
+def enroll_members(members, cert, pin, lab, created, rehearsal, review_only):
     with contextlib.redirect_stdout(io.StringIO()):
         providers, groups, _ = pilot.inspect_pilot()
     require(bool(providers) != lab)

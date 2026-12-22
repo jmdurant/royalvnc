@@ -111,7 +111,12 @@ def exchange(
     automatic=False,
     connection=None,
     probe_only=False,
+    inventory_only=False,
+    owner_login=False,
+    reconnect=None,
 ):
+    if (inventory_only or owner_login or reconnect) and not automatic:
+        raise ValueError("Require automatic enrollment")
     if probe_only and (automatic or connection or not review):
         raise ValueError(
             "A probe requires the manual review and no enrollment connection"
@@ -128,6 +133,9 @@ def exchange(
                 "review": review,
                 "reserve": reserve,
                 "automatic": automatic,
+                "owner_login": owner_login,
+                "reconnect": reconnect,
+                "peers": connection[1].get("peers") if connection else None,
                 "pin": connection[1]["pin"] if connection else None,
             }
         ),
@@ -174,8 +182,15 @@ def exchange(
         )
         control, trust = connection
         send(proc, "enroll")
-        peer_setup.relay(proc, control, members, trust["pin"])
-        print("NetBird verified all guest identities and removed the one-time keys.")
+        peer_setup.relay(
+            proc, control, members, trust["pin"], reconnect=reconnect is not None
+        )
+        if reconnect:
+            print("NetBird confirmed the same guest identities without new setup keys.")
+        else:
+            print(
+                "NetBird verified all guest identities and removed the one-time keys."
+            )
         read = True
     else:
         print(
@@ -197,17 +212,31 @@ def exchange(
             r"setup-[a-f0-9]{32}\.json", name
         ):
             raise ValueError("Unexpected manager inventory")
+        if reconnect and name != reconnect:
+            raise ValueError("Different inventory")
         print("Private inventory", name)
         if deployment.load() != cfg or deployment.load(path) != candidate:
             raise ValueError("Profile changed")
-        stage(path, name)
+        if not inventory_only:
+            stage(path, name)
     send(proc, "stop")
     if receive(proc) != {"stopped": True}:
         raise RuntimeError("Confirm setup VMs have stopped")
     print("Setup VMs stopped and temporary networks removed. No roster activated.")
 
 
-def run(app, path, review, reserve, *, automatic=False, probe_only=False):
+def run(
+    app,
+    path,
+    review,
+    reserve,
+    *,
+    automatic=False,
+    probe_only=False,
+    owner_login=False,
+    inventory_only=False,
+    reconnect=None,
+):
     cfg = app.cfg
     candidate = deployment.load(path)
     if candidate.profiles()[: len(cfg.profiles())] != cfg.profiles() or len(
@@ -218,9 +247,25 @@ def run(app, path, review, reserve, *, automatic=False, probe_only=False):
         if probe_only:
             raise ValueError("Probes do not enroll")
         with peer_setup.controller(
-            app, cfg, candidate, review_only=review is None
+            app,
+            cfg,
+            candidate,
+            review_only=review is None,
+            owner_login=owner_login,
+            reconnect=reconnect is not None,
         ) as connection:
-            manager(app, path, candidate, review, reserve, automatic, connection)
+            manager(
+                app,
+                path,
+                candidate,
+                review,
+                reserve,
+                automatic,
+                connection,
+                reconnect=reconnect,
+                owner_login=owner_login,
+                inventory_only=inventory_only,
+            )
     else:
         manager(
             app,
@@ -235,7 +280,18 @@ def run(app, path, review, reserve, *, automatic=False, probe_only=False):
 
 
 def manager(
-    app, path, candidate, review, reserve, automatic, connection, *, probe_only=False
+    app,
+    path,
+    candidate,
+    review,
+    reserve,
+    automatic,
+    connection,
+    *,
+    probe_only=False,
+    owner_login=False,
+    inventory_only=False,
+    reconnect=None,
 ):
     cfg = app.cfg
     source = (ROOT / "pilot/enrollment.py").read_bytes()
@@ -267,7 +323,10 @@ def manager(
                 reserve,
                 automatic=automatic,
                 connection=connection,
+                reconnect=reconnect,
                 probe_only=probe_only,
+                owner_login=owner_login,
+                inventory_only=inventory_only,
             )
         finally:
             # EOF requests orderly shutdown, including on Ctrl-C. Drain the
@@ -294,7 +353,28 @@ def main():
         action="store_true",
         help="Boot reviewed clones, verify isolation and controller TLS, then shut down without enrollment",
     )
+    parser.add_argument(
+        "--controller-login",
+        action="store_true",
+        help="Explicitly sign in as the dedicated owner inside the private controller for this operation",
+    )
+    parser.add_argument(
+        "--inventory-only",
+        action="store_true",
+        help="After enrollment, save private inventory and stop without opening the roster editor",
+    )
+    parser.add_argument(
+        "--reconnect",
+        metavar="INVENTORY",
+        help="Resume the already enrolled guests from a saved setup inventory without requesting any keys",
+    )
     args = parser.parse_args()
+    if args.reconnect is not None:
+        if args.enroll or not re.fullmatch(r"setup-[0-9a-f]{32}\.json", args.reconnect):
+            parser.error("Use only --reconnect with the previous inventory basename")
+        args.enroll = True
+    if (args.controller_login or args.inventory_only) and not args.enroll:
+        parser.error("--controller-login and --inventory-only require --enroll")
     if args.probe_only and (not args.begin or args.enroll):
         parser.error("Use --probe-only with --candidate and --begin, without --enroll")
     os.umask(0o077)
@@ -322,6 +402,9 @@ def main():
             reserve,
             automatic=args.enroll,
             probe_only=args.probe_only,
+            owner_login=args.controller_login,
+            inventory_only=args.inventory_only,
+            reconnect=args.reconnect,
         )
 
 

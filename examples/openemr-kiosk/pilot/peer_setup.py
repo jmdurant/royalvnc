@@ -54,18 +54,35 @@ def channel(cmd, *, review_only=False):
 
 @contextmanager
 def controller(
-    app, site, candidate, *, lab_command=None, rehearse_tls=False, review_only=False
+    app,
+    site,
+    candidate,
+    *,
+    lab_command=None,
+    rehearse_tls=False,
+    review_only=False,
+    owner_login=False,
+    reconnect=False,
 ):
     source = (ROOT / "netbird/enroll.py").read_bytes()
     lab = lab_command is not None
     require(not rehearse_tls or lab)
     require(type(review_only) is bool and not (review_only and lab))
+    require(type(owner_login) is bool and not (lab and owner_login))
+    require(type(reconnect) is bool and not (lab and reconnect))
+    login = (ROOT / "netbird/enrollment_login.py").read_bytes() if owner_login else b""
     trial = (ROOT / "netbird/lab_tls.py").read_bytes() if rehearse_tls else b""
     loader = f"""import sys
 scope={{'__name__':'enroll'}}
 try:
     exec(compile(sys.stdin.buffer.read({len(source)}),'enroll.py','exec'),scope)
-    if {rehearse_tls}:
+    if {owner_login}:
+        auth={{'__name__':'enrollment_login'}}
+        exec(compile(sys.stdin.buffer.read({len(login)}),'enrollment_login.py','exec'),auth)
+        scope['register'](lab=False,review_only={review_only},login=auth['session'],reconnect={reconnect})
+    elif {reconnect}:
+        scope['register'](lab=False,review_only={review_only},reconnect=True)
+    elif {rehearse_tls}:
         test={{'__name__':'lab_tls'}}
         exec(compile(sys.stdin.buffer.read({len(trial)}),'lab_tls.py','exec'),test)
         test['rehearse'](scope)
@@ -86,28 +103,38 @@ except Exception as exc:
         ssh, host = app.controller_ssh()
         command = [*ssh, host, "cd ~/dod-netbird-pilot && " + run]
     with channel(command, review_only=review_only) as proc:
-        proc.stdin.write(source + trial)
+        proc.stdin.write(source + login + trial)
         send(proc, {"current": site.fingerprint(), "candidate": candidate.settings()})
         trust = receive(proc)
-        require(
-            set(trust) == ({"cert", "pin"} if lab else {"pin"})
-            and re.fullmatch("[0-9a-f]{64}", trust["pin"])
-        )
+        if reconnect:
+            require(
+                set(trust) == {"peers", "pin"}
+                and re.fullmatch("[0-9a-f]{64}", trust["peers"])
+            )
+        else:
+            require(set(trust) == ({"cert", "pin"} if lab else {"pin"}))
+        require(re.fullmatch("[0-9a-f]{64}", trust["pin"]))
         yield proc, trust
 
 
-def relay(guest, control, members, pin, *, lab=False, rehearse_tls=False):
+def relay(
+    guest, control, members, pin, *, lab=False, rehearse_tls=False, reconnect=False
+):
+    require(not (lab and reconnect))
     require(not rehearse_tls or (lab and len(members) == 1 and members[0].application))
     for m in members:
         ready = receive(guest)
         require(ready == {"ready": m.vmid, "pin": pin})
         send(control, ready)
         row = receive(control)
-        require(
-            set(row) == {"vmid", "key"}
-            and row["vmid"] == m.vmid
-            and re.fullmatch(r"[a-zA-Z0-9-]{24,100}", row["key"])
-        )
+        if reconnect:
+            require(row == {"resume": m.vmid})
+        else:
+            require(
+                set(row) == {"vmid", "key"}
+                and row["vmid"] == m.vmid
+                and re.fullmatch(r"[a-zA-Z0-9-]{24,100}", row["key"])
+            )
         send(guest, row)
         del row
         receipt = receive(guest)

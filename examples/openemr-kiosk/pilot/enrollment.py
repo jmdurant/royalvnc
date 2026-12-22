@@ -118,7 +118,28 @@ def verify_full_clone(member, fields):
     return raw
 
 
-def inspect_clone(member):
+def approved_config(member, api, inventory=Path("/etc/pve/nodes")):
+    """Compare a flat node config with both views from the existing PVE daemon."""
+    path = vm_path(member.node, member.vmid) + "/config"
+    raw = (inventory / member.node / "qemu-server" / f"{member.vmid}.conf").read_text()
+    lines = raw.splitlines()
+    check(
+        lines
+        and all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*: .+", line) for line in lines),
+        "Unexpected guest configuration section",
+    )
+    fields = deployment.unique([line.split(": ", 1) for line in lines])
+    saved = api.request("GET", path)
+    current = api.request("GET", path + "?current=1")
+    check(
+        saved == current
+        and fields == {k: str(v) for k, v in current.items() if k != "digest"},
+        "Pending guest configuration",
+    )
+    return fields
+
+
+def inspect_clone(member, *, api=None):
     unused(member)
     vm = str(member.vmid)
 
@@ -130,8 +151,12 @@ def inspect_clone(member):
             ]
         )
 
-    fields = config()
-    check(fields == config("--current", "1"), "Pending guest configuration")
+    if api is None:
+        # Staging before the wake ACL is installed still needs local qm.
+        fields = config()
+        check(fields == config("--current", "1"), "Pending guest configuration")
+    else:
+        fields = approved_config(member, api)
     identity = verify_full_clone(member, fields)
     guest_network.verify_exclusive(member)
     return {"vmid": member.vmid, "uuid": identity, "config": digest(fields)}
@@ -176,13 +201,13 @@ def review(current, proposed, *, require_capacity=True):
     desks = bindings(current)
     frontend = proxy_address()
     check(all(d.proxy == frontend for d in desks), "Check site proxy assignments")
-    rows = [inspect_clone(m) for m in members]
+    api = employees.provider().api
+    rows = [inspect_clone(m, api=api) for m in members]
     check(
         len({d.uuid for d in desks} | {r["uuid"] for r in rows})
         == len(desks) + len(rows),
         "Duplicate VM identity",
     )
-    api = employees.provider().api
     states = {}
     for m, row in zip(members, rows, strict=True):
         check(clone_uuid(api, m.node, m.vmid) == row["uuid"], "Different API identity")
@@ -470,6 +495,39 @@ def employee_lock():
         yield
 
 
+def retained(proposed, members, approved, name, peers):
+    check(
+        isinstance(name, str)
+        and re.fullmatch(r"setup-[0-9a-f]{32}\.json", name)
+        and isinstance(peers, str)
+        and re.fullmatch(r"[a-f0-9]{64}", peers),
+        "Check previous enrollment",
+    )
+    roster.check_file(INPUTS, folder=True)
+    data = roster.private(INPUTS / name)
+    check(
+        name == "setup-" + digest(data)[:32] + ".json"
+        and data.keys() == {"profile", "desktops"}
+        and data["profile"] == proposed.fingerprint()
+        and set(data["desktops"]) == {m.desktop for m in members},
+        "Inventory changed",
+    )
+    for m, pin in zip(members, approved["guests"], strict=True):
+        row = data["desktops"][m.desktop]
+        fields = {"uuid", "peer", "proxy"}
+        if not m.application:
+            fields.add("registration")
+            check(row.get("registration") == "prepare", "Unexpected registration")
+        check(set(row) == fields, "Unexpected inventory fields")
+        check(
+            row["uuid"] == pin["uuid"]
+            and row["proxy"] == approved["frontend"]
+            and IPv4Address(row["peer"]) in VPN,
+            "Unexpected saved assignment",
+        )
+    return data
+
+
 def enroll(current, proposed, reviewed, networks, stream):
     from pilot import enroll_guest
 
@@ -486,11 +544,13 @@ def enroll(current, proposed, reviewed, networks, stream):
         "Enrollment inputs changed",
     )
     pairs = list(zip(networks, reviewed["guests"], strict=True))
+    previous = reviewed.get("retained")
     for net, pin in pairs:
         m = net.member
         check(inspect_clone(m) == pin, "Reviewed clone changed")
         controller_only(net, running=True)
-        enroll_guest.prepare(m, pin["uuid"], certificate, binary, retain=True)
+        if previous is None:
+            enroll_guest.prepare(m, pin["uuid"], certificate, binary, retain=True)
 
     addresses = {}
     for net, pin in pairs:
@@ -501,8 +561,15 @@ def enroll(current, proposed, reviewed, networks, stream):
             controller_only(net, running=True)
         respond(ready=m.vmid, pin=reviewed["pin"])
         reply = receive()
-        check(set(reply) == {"vmid", "key"} and reply["vmid"] == m.vmid, "Wrong VM")
-        address = enroll_guest.start(m, pin["uuid"], reply["key"], retain=True)
+        if previous is not None:
+            check(reply == {"resume": m.vmid}, "Unexpected enrollment request")
+            address = enroll_guest.reconnect(
+                m, pin["uuid"], certificate, reviewed["client"]
+            )
+            check(address == previous["desktops"][m.desktop]["peer"], "Tunnel changed")
+        else:
+            check(set(reply) == {"vmid", "key"} and reply["vmid"] == m.vmid, "Wrong VM")
+            address = enroll_guest.start(m, pin["uuid"], reply["key"], retain=True)
         del reply
         check(address not in addresses.values(), "Repeated address")
         addresses[m.desktop] = address
@@ -550,6 +617,8 @@ def session(current, proposed, reviewed, reserve, stream):
                     {k: v["peer"] for k, v in data["desktops"].items()} == expected,
                     "Unconfirmed tunnel addresses",
                 )
+            if "retained" in reviewed:
+                check(data == reviewed["retained"], "Inventory changed")
             name = publish(data)
         respond(inventory=name, count=len(nets))
         check(stream.readline(32) in ("", "stop\n"), "End setup after staging")
@@ -576,6 +645,16 @@ def main():
             if request.get("automatic") is True:
                 from pilot import enroll_guest
 
+                approved["owner_login"] = request.get("owner_login") is True
+                if request.get("reconnect") is not None:
+                    approved["retained"] = retained(
+                        proposed,
+                        additions(current, proposed),
+                        approved,
+                        request["reconnect"],
+                        request.get("peers"),
+                    )
+                    approved["peers"] = request["peers"]
                 approved["pin"] = hashlib.sha256(
                     Path("/root/nb/ca.crt").read_bytes()
                 ).hexdigest()

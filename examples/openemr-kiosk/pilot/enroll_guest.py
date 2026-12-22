@@ -20,13 +20,27 @@ umask 077
 [[ $(hostname) == "$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
 [[ -z $(ip -4 route show default) && -z $(ip -6 route show default) ]]
 [[ ! -e /etc/dod-kiosk/asset && ! -e /etc/dod-revoked && ! -e /etc/netbird/config.json ]]
-[[ ! -e /root/nb/guests.json && ! -L /root/nb ]]
+[[ ! -L /root/nb && ! -L /root/nb/guests.json ]]
+"""
+
+
+def guest(member, identity, script, *args, data=b"", reconnect=False):
+    if reconnect:
+        guard = (
+            GUARD
+            + r"""
+[[ -d /root/nb && $(stat -c %u:%a /root/nb) == 0:700 ]]
+[[ -f /root/nb/guests.json && $(stat -c %u:%a:%h /root/nb/guests.json) == 0:600:1 ]]
+[[ ! -L /root/nb/ca.crt && -f /root/nb/ca.crt && $(stat -c %u:%a:%h /root/nb/ca.crt) == 0:600:1 ]]
+"""
+        )
+    else:
+        guard = GUARD + "[[ ! -e /root/nb/guests.json ]]\n"
+    guard += r"""
 ! systemctl is-active --quiet dod-kiosk || exit 1
 ! systemctl is-active --quiet dod-launch || exit 1
 """
 
-
-def guest(member, identity, script, *args, data=b""):
     check(len(data) <= 1024**2, "Guest payload too large")
     result = subprocess.run(
         [
@@ -41,7 +55,7 @@ def guest(member, identity, script, *args, data=b""):
             "--",
             "/bin/bash",
             "-ec",
-            GUARD + script,
+            guard + script,
             "enroll",
             member.guest,
             identity,
@@ -150,19 +164,21 @@ START = r"""
 cd /run/dod-enroll
 base=$PWD
 client=/usr/local/bin/netbird
-if [[ $5 == retain ]]; then
+if [[ $5 == reconnect ]]; then
+    base=/root/nb
+elif [[ $5 == retain ]]; then
     mkdir -m700 /root/nb
     install -m600 ca.crt /root/nb/ca.crt
     base=/root/nb
 fi
 args=()
-if [[ $5 != resume ]]; then
+if [[ $5 != resume && $5 != reconnect ]]; then
     trap 'rm -f "$PWD/once"' EXIT
     cat >once
     [[ $(stat -c %a once) == 600 ]]
     args=(--setup-key-file="$PWD/once")
 else
-    [[ ! -e once && -s guests.json ]]
+    [[ ! -e once && -s "$base/guests.json" ]]
 fi
 systemd-run --quiet --collect --unit=dod-enroll-peer --property=UMask=0077 \
     --property=StandardOutput=null --property=StandardError=null \
@@ -200,6 +216,39 @@ def start(member, identity, key, *, retain=False):
         member.peer_prefix + "-guests",
         mode,
         data=b"" if resume else key.encode(),
+    )
+    check(
+        IPv4Address(address) in IPv4Network("100.64.0.0/10"), "Unexpected guest address"
+    )
+    return address
+
+
+def reconnect(member, identity, certificate, client):
+    """Reconnect the retained guest. Never write, issue or import a setup key."""
+    check(re.fullmatch("[a-f0-9]{64}", client), "Check client pin")
+    guest(
+        member,
+        identity,
+        r"""
+[[ $(findmnt -no FSTYPE -T /run) == tmpfs && ! -e /sys/class/net/wt0 ]]
+[[ ! -e /run/dod-enroll && ! -L /run/dod-enroll ]]
+[[ -f /usr/local/bin/netbird && ! -L /usr/local/bin/netbird && $(stat -c %u:%a /usr/local/bin/netbird) == 0:755 ]]
+echo "$3  /usr/local/bin/netbird" | sha256sum --check --status
+cmp -s /root/nb/ca.crt -
+mkdir -m700 /run/dod-enroll
+""",
+        client,
+        data=certificate,
+        reconnect=True,
+    )
+    address = guest(
+        member,
+        identity,
+        START,
+        str(member.controller_port),
+        member.peer_prefix + "-guests",
+        "reconnect",
+        reconnect=True,
     )
     check(
         IPv4Address(address) in IPv4Network("100.64.0.0/10"), "Unexpected guest address"

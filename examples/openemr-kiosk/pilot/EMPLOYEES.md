@@ -95,7 +95,29 @@ python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --enroll --begin "$REVI
 
 The automatic review also covers the controller certificate and client checksum. It cannot be reused with the manual command. On `--begin` the operator first checks the configured controller, policies, group and certificate. The manager conducts step 4, then uses the guest agent to install the matching client and verified CA. Each reviewed guest receives a separate single-use setup key through private pipes. The controller confirms the peer name, group, connection and address and removes the key. The manager checks the addresses against guest interfaces before publishing the private inventory. The admin screen opens without the manual console or `read` step. Review and stage on the screen and finish with step 7. Release remains separate.
 
-An interruption after registration can leave enrolled peers and private files under `/root/nb` in a stopped VM. Check the controller for unused keys and partially enrolled peers. Reconcile their IDs with the VM records before retrying. Do not duplicate peer identities or reset the VM as a shortcut. The [one-Mac lab](LOCAL-CONTROLLER.md#enroll-a-real-test-guest) exercises key exchange and reconnect on a real unassigned test guest using volatile state. Persistent registration on a new employee full clone and live release still need acceptance testing.
+An interruption after registration can leave enrolled peers and private files under `/root/nb` in a stopped VM. Check the controller for unused keys and partially enrolled peers. Reconcile their IDs with the VM records before retrying. Never duplicate peer identities or reset the VM as a shortcut. The [one-Mac lab](LOCAL-CONTROLLER.md#enroll-a-real-test-guest) exercises volatile state. The [full clone trial](../TESTING.md#december-22-persistent-enrollment-and-roster-plan) verified persistent enrollment and two reconnects before release.
+
+#### Sign in locally and reconnect a staged guest
+
+For the transferred pilot with the original private recovery owner, use `--controller-login` on both the review and the approved run. The default still uses the operator access token. The command never switches authentication methods on its own. Reserve the owner option for an authorized operator on this dedicated pilot. For routine organization-wide automation, provision a service identity following the [NetBird authentication guide](https://docs.netbird.io/api/guides/authentication).
+
+The controller performs a local dashboard authorization-code login with S256, using the configured issuer, registered localhost callback, saved owner and pinned HTTPS certificate. It validates the current owner and uses the bearer token inside the single SSH process. It requests no refresh token, stores no session and stops if the dashboard requires interaction or presents a different login flow. The token can remain valid at the issuer after the command exits. The employee’s Google login, MFA policy and private dashboard network exposure stay unchanged. Never pass owner credentials on a command line or add the login helper to a web route.
+
+1. Save and verify a [controller snapshot](CONTROLLER-MOVE.md#operating-a-transferred-site) and compare the new clone with its provisioning records. To stop after recording inventory, run these commands in place of the automatic pair above. Read the UUID, client checksum and digest from the first command before setting `REVIEW`.
+
+   ```sh
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --controller-login --enroll --inventory-only
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --controller-login --enroll --inventory-only --begin "$REVIEW"
+   ```
+
+2. Keep the private inventory basename as `INVENTORY`. Confirm the controller shows the intended peer offline and no matching setup key. Never rerun initial enrollment for that guest. To test a new boot without issuing keys, use the following pair with a **fresh** digest as `RECONNECT_REVIEW`.
+
+   ```sh
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --controller-login --reconnect "$INVENTORY" --inventory-only
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --controller-login --reconnect "$INVENTORY" --inventory-only --begin "$RECONNECT_REVIEW"
+   ```
+
+3. The controller requires an offline, non-ephemeral guest in the expected group. The manager checks the saved inventory against the proposed site, UUIDs, relay and addresses. After boot the client binary and CA must still match. The guest uses its protected identity from disk. The controller verifies the same peer ID and address twice. The manager compares the resulting inventory with the original before shutting down. Run the second command without `--inventory-only` to open the [operator screen](#stage-additions-from-the-operator-screen) while the VM is online. An inactive proposal still requires a separate release.
 
 **Network-only rehearsal.** On an idle manager with an unassigned, retained [application lab VM](#test-the-secondary-vm), set `LABEL` to its saved label. Run `python3 -B pilot/setup-desktops --lab "$LABEL"`. This starts a background job and prints the private manager log path. Check the final result with `sudo tail -n 20 "$LOG"` on the manager and run `python3 -B pilot/install-secondary-network check --lab "$LABEL"` on the Mac. Require successful controller probes, a stopped VM, restored lab network and unchanged assignments. The harness temporarily stops only the identified lab network. It uses a separate lab identity check and never enrolls a peer. The production command must continue to refuse that VM.
 
@@ -148,6 +170,21 @@ The [preview](mac_roster.py) compares the installed site, pinned controller, exa
 With `--save`, a private `review-*` folder under the Mac's `controller-local` directory contains the two deployment profiles, local binding, proposed hosts file and rendered Caddy configuration. A second export compares every byte. Keep the directory private because the hosts preview includes unrelated local names. Nothing is installed, no DNS record changes and no employee is enrolled. For a removal use a freshly staged certificate directory keyed to the remaining host order. Do not reuse a numbered key slot for another name.
 
 The preview is one prerequisite for a coordinated change. Complete the controller, proxy, network and VM work under the manager hold. Compare the live hosts file again immediately before any authorized change. Keep the matching profiles, binding and host block together for restoration. Verify the signed-out checks and separately verify the employee's own identity and access before release. The [controller transfer, snapshot and maintenance tools](CONTROLLER-MOVE.md) still target the single-desktop installation. Validate recovery for the expanded site before enabling additional employees.
+
+#### Prepare a new desktop certificate from the original issuer
+
+This optional path is for a transferred Mac site with the original Linux gateway stopped and still reachable over pinned SSH. The two machines must have matching active deployment profiles. Keep the original private DNS credential, ACME account and pinned Cloudflare-enabled Caddy image on the issuer. The running Mac site has no dependency on that machine for normal sign-in. Use `CANDIDATE` with exactly one appended desktop and no other changes.
+
+```sh
+python3 -B -m pilot.desktop_certificate --candidate "$CANDIDATE"
+# Verify the single DNS name and the selected profile before setting CERT_REVIEW.
+python3 -B -m pilot.desktop_certificate --candidate "$CANDIDATE" --apply "$CERT_REVIEW"
+python3 -B -m pilot.mac_roster --candidate "$CANDIDATE" --save
+```
+
+The issuer checks the active zone and requires the new DNS name and its challenge record to be unused. A temporary Caddy container binds only its own loopback with no ports published. The [DNS challenge](https://caddyserver.com/docs/automatic-https#dns-challenge) creates a temporary TXT record. Issuance makes the requested hostname visible in certificate transparency logs. No browser A or AAAA record is needed. The command checks DNS cleanup and saves the pair under the issuer's private `pending-certificates/<name>/`. A retry reuses a verified copy. If interrupted, check the private certificate folder, the challenge record and the isolated job before trying again.
+
+The client transfers only the new certificate chain, private key and Caddy metadata over pinned connections. The recipient checks the key match, exact single hostname, trust and at least seven days of validity before adding the private folder. The active numbered files, Caddy process, DNS address records and Mac hosts file remain unchanged. Back up both copies. Include the new name in your renewal procedure before release. This command never overwrites a certificate or renews existing names.
 
 ### Load, verify and release an application assignment
 
