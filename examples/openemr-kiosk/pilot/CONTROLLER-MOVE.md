@@ -28,6 +28,37 @@ For an employee test, open the saved bookmark and select the assigned Workspace 
 
 Keep the original six containers stopped with restart disabled. Preserve the original volume, the archives, the private binding, the host key and the active controller's current data. The old copy is a recovery reference. It becomes stale as soon as state changes on the Mac. See [interrupted transfer](#interrupted-transfer) before considering any rollback.
 
+### Check a phone over the existing private VPN
+
+The regular bookmark on this Mac works without a VPN. Use the optional [mobile check](mobile_check.py) only for a transferred employee pilot and an existing Tailscale network. It leaves the local supervisor, Google client registrations, NetBird policies and [platform Caddy option](CADDY.md) in place. Run it from the same checkout and environment as the health checks above.
+
+1. Run the Mac self-check. It binds only the Mac's VPN IPv4 address and the deployed HTTPS port, admits the Mac itself and forwards TLS over pinned SSH to the browser listener on the controller. It checks the real certificate for each configured name, login discovery, signed-out redirects and denied clinical routes. It then stops listening. No phone is selected.
+
+   ```sh
+   python3 -B -m pilot.mobile_check
+   ```
+
+2. Review the exact name mappings privately. The Mac hosts override affects only the Mac. A phone needs the normal site names to resolve to the Mac VPN address before login, including the clinic callback and every desktop name. The preview prints a DNS zone fragment on the operator's terminal. It writes no records.
+
+   ```sh
+   python3 -B -m pilot.mobile_check --dns-preview
+   ```
+
+   Use a private DNS view for the test device or a separately reviewed [restricted nameserver](https://tailscale.com/docs/reference/dns-in-tailscale) for the pilot domain. Preserve unrelated records and the original values for rollback. Avoid changing a shared zone to point at a temporary listener. Verify what the phone uses, including exit-node or private DNS settings. Set `RESOLVER` to the private IPv4 address of the resolver serving that view. The check queries it directly and rejects aliases, stale addresses, unexpected IPv6 answers and errors.
+
+   ```sh
+   python3 -B -m pilot.mobile_check --check-dns "$RESOLVER"
+   ```
+
+3. Select the **specific test phone** by stable device ID from the operator's Tailscale inventory. Verify ownership, VPN access to the Mac and port, and the intended Google assignment. Keep the ID and network details private. Set `DEVICE` to that ID. Use an online iOS or Android peer. No changes to Serve, Funnel, VPN ACLs or Google MFA are needed by this command.
+
+   ```sh
+   python3 -B -m pilot.mobile_check --check-dns "$RESOLVER" --device "$DEVICE" --seconds 300
+   ```
+
+4. Wait for the device prompt. The test first admits only the Mac, closes those streams and then admits only the chosen source IPv4. It periodically rechecks the device ID, address, online status and Mac binding. The transport check cannot authenticate an employee. Sign in on the phone using the saved HTTPS bookmark. Verify the correct Google identity, OpenEMR search, orientation, keyboard, pointer and logout. Record the OS and browser version. Stop on a certificate warning.
+5. Sign out before the window closes. The allowed range is 60–600 seconds. Closing the relay or pressing Control-C disconnects the browser and does not revoke the user grant. Check [session cleanup](SETUP.md#check-session-cleanup), remove the temporary DNS view and recheck the Mac bookmark. Use the [synthetic rehearsal](LOCAL-CONTROLLER.md#optional-remote-access) for work that does not require the real employee gateway.
+
 ### Verify the original transfer files
 
 Run `python3 -B -m pilot.controller_move baseline-check` on the Mac with the dedicated Linux VM running. It compares the code, configuration and cold database archives with the copies in the VM over pinned SSH. It checks the deployment and proxy identity, code layout and SQLite integrity in a temporary private directory. It never opens the active database or changes service state.

@@ -13,7 +13,7 @@ The [isolated lab](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) co
 | Phase | Verified | Next evidence |
 | --- | ---: | --- |
 | 1. Repeatable workspace | 5/7 | Repeat recovery on independent hardware and run the deferred Mac restart test. |
-| 2. Employee experience | 4/7 | Check session endings, phones and repeated warm and cold launches. |
+| 2. Employee experience | 4/7 | Check session endings, [private DNS and physical phones](TESTING.md#december-22-private-mobile-entry), and repeated warm and cold launches. |
 | 3. Security | 6/10 | Verify two real Google logins, Directory suspension, device controls and enrolled rollback. |
 | 4. Telehealth | 1/5 | Use physical cameras and microphones in a two-party encrypted visit and test recovery. |
 | 5. Scale and administration | 30/37 | Commission more assignments, complete lifecycle automation, benchmark the pool and verify image replacement. |

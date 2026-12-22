@@ -33,14 +33,29 @@ def check_profile(cfg):
 
 def address(cfg, status, serve):
     check_profile(cfg)
+    return vpn_address(cfg.https_port, status, serve)
+
+
+def vpn_address(port, status, serve):
+    """Require an active, local IPv4 address with no conflicting Serve rules."""
+    require(type(port) is int and 1024 <= port <= 65535)
     require(status["BackendState"] == "Running" and status["Self"]["Online"] is True)
     ips = [v for v in status["Self"]["TailscaleIPs"] if ":" not in v]
     require(len(ips) == 1)
     ip = str(deployment.gateway_address(ips[0]))
-    port = str(cfg.https_port)
-    require(isinstance(serve, dict) and port not in (serve.get("TCP") or {}))
-    for key in ("Web", "AllowFunnel"):
-        require(all(name.rsplit(":", 1)[-1] != port for name in serve.get(key) or {}))
+    port = str(port)
+    require(isinstance(serve, dict))
+    for key in ("TCP", "Web", "AllowFunnel"):
+        entries = serve.get(key)
+        if entries is None:
+            continue
+        require(
+            isinstance(entries, dict)
+            and all(
+                isinstance(name, str) and name.rsplit(":", 1)[-1] != port
+                for name in entries
+            )
+        )
     return ip
 
 

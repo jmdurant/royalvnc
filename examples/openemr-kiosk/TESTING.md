@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 private mobile entry
+
+The [Mac VPN self-check](pilot/CONTROLLER-MOVE.md#check-a-phone-over-the-existing-private-vpn) reached the enrolled gateway through its separate browser address. All configured names passed normal TLS verification. Discovery, S256 redirects and private clinic denials passed. The temporary port was reclaimed and the usual signed-out Google check still passed. The Mac agents reported healthy and the desktop stayed asleep.
+
+The private DNS preview parsed as four exact address records. The existing records still pointed to the parked host and neither configured private resolver passed the new destination check. No DNS, access policy, Serve or Funnel settings were changed. No phone was selected. Live iOS and Android tests remain pending. A separate socket test exercised rejection of another source, bidirectional forwarding and termination of an open connection.
+
 ## December 22 Mac roster preview
 
 The live manager validated the retained, unassigned application clone against the current single-desktop deployment. The [Mac preview](pilot/EMPLOYEES.md#preview-roster-changes-on-the-transferred-mac) verified all four existing browser names and identified precisely the additional certificate still needed. A temporary export round-tripped the two profiles, controller binding and Mac host mappings to the original configuration. The installed hosts file, DNS, service configuration and employee roster stayed unchanged. Existing roster acceptance still passed. Tests also cover mixed clinical and application additions, incorrect controller identity, edited previews, hostname conflicts and missing or malformed certificate reports.
