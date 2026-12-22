@@ -52,7 +52,11 @@ Use the same private kit, search candidate and function above. Run this independ
 run_clinic_pair --retained-pair
 ```
 
-This creates a new empty temporary database in the retained Mac layout. The [service test](retained-pair.py) uses the installed OpenEMR module and the stock PHP path with two synthetic clinicians. It checks the Google authorization URL, PKCE and one-use account confirmation for each, rejects a crossed registration and revokes the disposable clients' grants. It starts the clinic twice and checks the shared socket rejects API requests, each clinical socket returns its own fingerprint, browser requests fail on those sockets and shutdown leaves no database or clinic listener behind. A named application between the two clinical profiles has no clinic path.
+This creates a new empty temporary database in the retained Mac layout. Only the second employee is seeded. The [operator registration code](../../pilot/registration.py) prepares the second disabled client. The test rejects an invalid two-client batch and checks from another connection that no client in that batch survived. It retries preparation, replaces a local secret to confirm refusal, checks a failed manager confirmation and repeats both activation and rollback through `activate-roster clients`. The private DB closes between switches.
+
+Set `DOD_PAIR_ADMIN_CHROME=1`, `CHROME_BIN` and `NODE_PATH` as for the paired administrator test to drive the full local operator screen. Confirm missing enrollment and missing enforcement both stop before any registration files exist. The network replies, proposal and audit must omit the generated secret. This test supplies the remote inventory and manager confirmation locally.
+
+The [service test](retained-pair.py) uses the installed OpenEMR module and the stock PHP path with two synthetic clinicians. It checks the Google authorization URL, PKCE and one-use account confirmation for each, rejects a crossed registration and revokes the disposable clients' grants. It starts the clinic twice and checks the shared socket rejects API requests, each clinical socket returns its own fingerprint, browser requests fail on those sockets and shutdown leaves no database or clinic listener behind. A named application between the two clinical profiles has no clinic path.
 
 Google client settings are inert and the manager identity replies are synthetic. This exercise stops before real Google authentication. No real two-step account, DNS update, production data or enrolled guest is required. Never copy the test registration generator to a retained clinic.
 
@@ -133,9 +137,13 @@ Install matching [manager tools](../../pilot/EMPLOYEES.md#install-or-update) fir
 ```sh
 clinic_guests activation "$A" "$B"
 clinic_guests activation "$B" "$A"
+clinic_guests clinic-activation "$A" "$B"
+clinic_guests clinic-activation "$B" "$A"
 ```
 
-The helper reads both real clone identities and creates a temporary application assignment for the synthetic clinician. Each invocation starts eight short-lived services with private network namespaces, test directories mounted over the broker paths, synthetic credentials loaded by systemd, and no live Directory credential. Each process creates the installed WSGI application, checks its assignment receipt and makes an in-process bookmark request. Expect the initial single-app redirect, denial during the change, restoration of the original bytes after an injected failure, the original redirect after verification and two choices after a new review. The helper checks the retained broker's invocation ID at the end. It never starts a VM or opens a listener.
+The `activation` mode reads both real clone identities and creates a temporary application assignment for the synthetic clinician. Each invocation starts eight short-lived services with private network namespaces, test directories mounted over the broker paths, synthetic credentials loaded by systemd, and no live Directory credential. Each process creates the installed WSGI application, checks its assignment receipt and makes an in-process bookmark request. Expect the initial single-app redirect, denial during the change, restoration of the original bytes after an injected failure, the original redirect after verification and two choices after a new review. The helper checks the retained broker's invocation ID at the end. It never starts a VM or opens a listener.
+
+The `clinic-activation` mode uses two clinical registrations and two separate synthetic identities. It runs eleven transient services, including the loaded registration checks after rollback and before candidate release. It refuses a changed credential digest and missing two-step enrollment, checks the maintenance hold throughout and verifies each employee reaches only their own desktop after release. All Google decisions and client secrets in this Linux exercise are synthetic. The OpenEMR database switches run in the separate Mac test.
 
 ## Build and stage the app
 

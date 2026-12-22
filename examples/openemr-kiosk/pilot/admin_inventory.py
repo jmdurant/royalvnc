@@ -189,6 +189,23 @@ def compare_roster(
     require(seen == members.keys())
 
 
+def verify_registration(member, registration):
+    require(
+        isinstance(registration, dict)
+        and set(registration) == {"staffEmail", "uuid", "client", "callback", "secret"}
+        and registration["callback"] == member.callback()
+        and registration["client"] == member.provider_client
+    )
+
+
+def pending_clients(inputs):
+    return sorted(
+        key
+        for key, row in inputs["desktops"].items()
+        if row.get("registration") == "prepare"
+    )
+
+
 def enrollment(cfg, site, name):
     """Pin new machines independently of the operator's proposed recipients."""
     require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}\.json", name))
@@ -210,12 +227,8 @@ def enrollment(cfg, site, name):
         if not m.application:
             fields.add("registration")
             registration = row["registration"]
-            require(
-                set(registration)
-                == {"staffEmail", "uuid", "client", "callback", "secret"}
-                and registration["callback"] == m.callback()
-                and registration["client"] == m.provider_client
-            )
+            if registration != "prepare":
+                verify_registration(m, registration)
         require(
             set(row) == fields
             and clone_uuid(api, m.node, m.vmid) == row["uuid"]
@@ -239,7 +252,12 @@ def enrollment_pin(data, desks, access, clinic, selected):
 
 def stage_additions(command, cfg, desks, access, clinic, selected):
     """Assemble a complete inactive roster, without exporting any credentials."""
-    require(command.keys() == {"action", "operation", "candidate", "changes", "name"})
+    fields = {"action", "operation", "candidate", "changes", "name"}
+    supplied = command.get("clients", {})
+    require(
+        isinstance(supplied, dict)
+        and command.keys() == (fields | {"clients"} if supplied else fields)
+    )
     revision = command["operation"]
     require(
         command["action"] == "stage-additions"
@@ -250,6 +268,7 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
     new = site.profiles()[len(desks) :]
     require(0 < len(changes) == len(new))
     inputs = enrollment(cfg, site, command["name"])
+    require(sorted(supplied) == pending_clients(inputs))
     pin = enrollment_pin(inputs, desks, access, clinic, selected)
     by_label = {row["label"]: row for row in changes}
     require(set(by_label) == {m.desktop for m in new})
@@ -291,7 +310,13 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
             user.update(host=host, application=m.application)
         else:
             require(item["group"] == "Clinicians")
-            user["registration"] = record["registration"]
+            if m.desktop in supplied:
+                require(item.get("prepare_client") is True)
+                verify_registration(m, supplied[m.desktop])
+                user["registration"] = supplied[m.desktop]
+            else:
+                require("prepare_client" not in item)
+                user["registration"] = record["registration"]
         data["employees"].append(user)
     compare_roster(
         cfg, site, desks, access, clinic["bindings"], selected, changes, verified, data
@@ -509,6 +534,7 @@ def report(profile, label, requested=(), comparison=None, command=None):
             cfg, deployment.parse(comparison["candidate"]), comparison["enrollment"]
         )
         result["pin"] = enrollment_pin(additions, desks, access, loaded, selected)
+        result["prepare_clients"] = pending_clients(additions)
     elif comparison is not None:
         require(
             not label and re.fullmatch(r"[A-Za-z0-9_-]{1,64}\.json", comparison["name"])

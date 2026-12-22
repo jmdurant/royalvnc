@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,183 @@ EXAMPLE = ROOT / "pilot/deployment.example.json"
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_delayed_validator_cleanup_requires_a_missing_private_stage(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            edge = runpy.run_path(str(ROOT / "tests/check_employee_edge.py"))
+        home = self.folder
+        folder = home / ".dod-route-check.AbCd1234"
+        paths = {
+            "/run/routes": "pair",
+            "/run/clinical": "pair/clinical",
+            "/run/controller.crt": "pair/proxy.crt",
+            "/etc/caddy/Caddyfile": "Caddyfile",
+        }
+        image = "sha256:" + "b" * 64
+        entry = {
+            "Id": "c" * 64,
+            "State": {"Status": "created"},
+            "Image": image,
+            "Config": {
+                "Labels": {"dod.route-check": "e" * 32},
+                "User": f"{edge['os'].getuid()}:{edge['os'].getgid()}",
+            },
+            "HostConfig": {
+                "AutoRemove": True,
+                "NetworkMode": "none",
+                "ReadonlyRootfs": True,
+            },
+            "Path": "/usr/bin/timeout",
+            "Args": edge["COMMAND"],
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Destination": name,
+                    "Source": str(folder / src),
+                    "RW": False,
+                }
+                for name, src in paths.items()
+            ],
+        }
+        allowed = edge["abandoned"]
+        self.assertTrue(allowed(entry, image, home))
+        self.assertFalse(allowed(entry, image + "x", home))
+        self.assertFalse(allowed(entry, image, home.parent))
+        for record, field, value in (
+            (entry["State"], "Status", "running"),
+            (entry["Config"], "Labels", {}),
+            (entry["HostConfig"], "NetworkMode", "host"),
+            (entry["Mounts"][1], "RW", True),
+            (entry["Mounts"][0], "Source", str(home / "another" / "pair")),
+            (entry, "Args", ["other"]),
+        ):
+            with patch.dict(record, {field: value}):
+                self.assertFalse(allowed(entry, image, home))
+        folder.mkdir()
+        self.assertFalse(allowed(entry, image, home))
+        folder.rmdir()
+        with (
+            patch.object(Path, "home", return_value=home),
+            patch.object(
+                subprocess,
+                "check_output",
+                side_effect=[entry["Id"], json.dumps([entry]), entry["Id"]],
+            ) as calls,
+        ):
+            edge["cleanup_previous"](image)
+        self.assertEqual(
+            calls.call_args.args[0], ("docker", "container", "rm", entry["Id"])
+        )
+
+    def test_timed_out_validation_only_removes_its_unstarted_container(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            validate = runpy.run_path(str(ROOT / "tests/check_employee_edge.py"))[
+                "validate"
+            ]
+        full_id = "3" * 64
+        for reply in (full_id, "", "bad-value", full_id + "\n" + "1" * 64):
+            failure = subprocess.TimeoutExpired(["docker", "run"], 60)
+            with (
+                patch.object(subprocess, "run", side_effect=failure) as launch,
+                patch.object(
+                    subprocess, "check_output", side_effect=[reply, full_id]
+                ) as calls,
+                self.assertRaises(subprocess.TimeoutExpired) as raised,
+            ):
+                validate(["--rm", "--network=none", "image"])
+            self.assertIs(raised.exception, failure)
+            argv = launch.call_args.args[0]
+            self.assertEqual(argv[:3], ["docker", "run", "--label"])
+            self.assertRegex(argv[3], r"^dod\.route-check=[0-9a-f]{32}$")
+            self.assertEqual(
+                calls.call_args_list[0].args[0],
+                (
+                    "docker",
+                    "container",
+                    "ls",
+                    "-aq",
+                    "--no-trunc",
+                    "--filter",
+                    "label=" + argv[3],
+                    "--filter",
+                    "status=created",
+                ),
+            )
+            if reply == full_id:
+                self.assertEqual(
+                    calls.call_args_list[1].args[0],
+                    ("docker", "container", "rm", full_id),
+                )
+            else:
+                self.assertEqual(calls.call_count, 1)
+
+    def test_roster_preflight_shows_only_the_fixed_route_failure(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            cmd = runpy.run_path(str(ROOT / "pilot/activate-roster"))
+            app = Mock(cfg=self.cfg)
+            app.health.return_value = dict.fromkeys(
+                workspace.status_view.CHECKS, True
+            ) | {"vm": "stopped"}
+            app.routes.return_value = dict.fromkeys(range(5), True)
+            app.controller_ssh.return_value = (["ssh"], "example.invalid")
+            stderr = b"private details\nedge-failed=docker-timeout\ncheck-failed=isolated-caddy\n"
+            with (
+                patch.object(
+                    subprocess, "run", return_value=Mock(returncode=1, stderr=stderr)
+                ),
+                self.assertRaises(cmd["PreflightFailure"]) as failure,
+            ):
+                cmd["acceptance"](app)
+            self.assertIn("Docker", str(failure.exception))
+            self.assertNotIn("private", str(failure.exception))
+
+    def test_edge_verification_diagnostics_keep_commands_private(self):
+        with (
+            patch.object(sys, "path", [str(ROOT / "pilot"), *sys.path]),
+            patch.dict(sys.modules),
+        ):
+            check = runpy.run_path(str(ROOT / "pilot/check-employee-routes"))[
+                "controller_report"
+            ]
+            kind = runpy.run_path(str(ROOT / "tests/check_employee_edge.py"))[
+                "failure_kind"
+            ]
+        cmd = ["docker", "run", "sensitive"]
+        app = Mock()
+        app.controller_ssh.return_value = (["ssh"], "example.invalid")
+        for error, status in (
+            (subprocess.TimeoutExpired(cmd, 60), "docker-timeout"),
+            (
+                subprocess.TimeoutExpired(["docker", "inspect", "sensitive"], 15),
+                "prerequisite-timeout",
+            ),
+            (subprocess.CalledProcessError(125, cmd), "docker-launch"),
+            (subprocess.CalledProcessError(124, cmd), "validator-timeout"),
+            (subprocess.CalledProcessError(1, cmd), "validation"),
+            (ValueError("sensitive"), "setup"),
+        ):
+            self.assertEqual(kind(error), status)
+            stderr = f"sensitive\nedge-failed={status}\ncheck-failed=isolated-caddy\n".encode()
+            with (
+                patch.object(
+                    subprocess, "run", return_value=Mock(returncode=1, stderr=stderr)
+                ),
+                self.assertRaises(SystemExit) as failure,
+            ):
+                check(self.cfg, app)
+            self.assertNotIn("sensitive", str(failure.exception))
+            self.assertTrue(
+                str(failure.exception).startswith("Employee route check failed.")
+            )
+
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.folder / "deployment.json"

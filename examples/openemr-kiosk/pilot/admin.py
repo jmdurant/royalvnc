@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from pilot import clinic, deployment, workspace
+from pilot import clinic, deployment, registration, workspace
 
 HERE = Path(__file__).resolve().parent
 MODULE = HERE.parent / "sso/oe-module-workspace-sso"
@@ -124,6 +124,14 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
     if pin is not None:
         need(candidate and re.fullmatch("[0-9a-f]{64}", pin))
     members = site.profiles()
+    preparing = report.get("prepare_clients", [])
+    if preparing:
+        need(
+            pin
+            and len(preparing) == len(set(preparing))
+            and set(preparing)
+            <= {m.desktop for m in registration.additions(current, site)}
+        )
     need(members[: len(current.profiles())] == current.profiles())
     rows = {r["vmid"]: r for r in report["rows"]}
     need(len(rows) == len(report["rows"]) and set(rows) <= {m.vmid for m in members})
@@ -179,6 +187,8 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
                 "key": digest([m.fingerprint(), identity(row["uuid"]) if row else pin]),
             }
         )
+        if m.desktop in preparing:
+            machines[-1]["prepare_client"] = True
         if manage:
             need(assigned and re.fullmatch("[a-f0-9]{64}", row["account"]))
             machines[-1]["account"] = row["account"]
@@ -242,6 +252,7 @@ def selection(model, request):
         proposals.append(
             {
                 **change,
+                **({"prepare_client": True} if m.get("prepare_client") else {}),
                 "vmid": m["vmid"],
                 "label": m["label"],
                 "application": m["title"],
@@ -287,6 +298,8 @@ def install(review):
         "pilot/admin.py",
         "pilot/admin.html",
         "pilot/admin_inventory.py",
+        "pilot/registration.py",
+        "pilot/registration.php",
         "pilot/clinic.py",
         "pilot/workspace.py",
         "pilot/status_view.py",
@@ -571,6 +584,16 @@ class Review:
         }
         audit(self.folder, "stage-additions-requested", revision, len(fresh))
         try:
+            if any(item.get("prepare_client") for item in fresh):
+                linked = {person(row)["key"]: row for row in staff(cfg)}
+                command["clients"] = registration.prepare(cfg, candidate, fresh, linked)
+                audit(
+                    self.folder, "clients-prepared", revision, len(command["clients"])
+                )
+                need(
+                    deployment.load() == cfg
+                    and deployment.load(self.candidate) == candidate
+                )
             result = inventory(cfg, "", command=command)
             need(result == {"roster": "roster-" + revision, "count": len(fresh)})
         except Exception:

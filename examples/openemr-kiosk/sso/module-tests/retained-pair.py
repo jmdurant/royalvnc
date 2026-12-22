@@ -3,17 +3,20 @@
 import json
 import os
 import re
+import runpy
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from pilot import admin, clinic, deployment, observe
+from pilot import admin, clinic, deployment, observe, registration
 
 ROOT = Path.cwd()
 if (
@@ -54,9 +57,7 @@ web = {
 
 
 def prepare():
-    folder.mkdir(parents=True, mode=0o700)
-    for m, dest in ((primary, ROOT), (second, folder)):
-        (dest / "assigned-desktop").write_text(json.dumps(m.clinic_settings()))
+    (ROOT / "assigned-desktop").write_text(json.dumps(primary.clinic_settings()))
     doc = dict(
         web,
         redirect_uris=[site.plan()["google"]["clinic"]],
@@ -75,11 +76,233 @@ def subject(cfg, request):
     raise ValueError("Wrong VM")
 
 
+def browser(users):
+    """Stub the remote services only. Use the operator's real local clinic."""
+    base = replace(site, additional_desktops=site.additional_desktops[:1])
+    review = admin.Review(
+        candidate=ROOT / "candidate.json", folder=ROOT / "review", enrollment="new.json"
+    )
+    missing = ["enrollment", "enforcement"]
+    received = []
+
+    def inventory(current, label, addresses=(), comparison=None, command=None):
+        assert current == base and not label
+        if command is not None:
+            assert command["action"] == "stage-additions"
+            received.append(command["clients"])
+            return {"roster": "roster-" + command["operation"], "count": 1}
+        if addresses and missing:
+            assert not folder.exists()
+            return {"two_step": missing.pop(0), "position": 0}
+        rows = [
+            {
+                "vmid": m.vmid,
+                "email": users[0]["email"],
+                "staff": None if m.application else users[0]["uuid"],
+                "state": "Assigned",
+                "warm": False,
+                "uuid": f"60b73cf3-53b2-4ffa-9fb6-{m.vmid:012d}",
+            }
+            for m in base.profiles()
+        ]
+        return {
+            "site": json.loads(json.dumps(base.settings())),
+            "pin": "b" * 64,
+            "prepare_clients": [second.desktop],
+            "rows": rows,
+            "verified": dict.fromkeys(addresses, "a" * 64),
+        }
+
+    with (
+        patch.object(admin, "inventory", side_effect=inventory),
+        patch.object(deployment, "load", side_effect=lambda *a: site if a else base),
+        admin.Console(review) as server,
+    ):
+        review.show()
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        try:
+            subprocess.run(
+                [
+                    "node",
+                    Path(admin.__file__).resolve().parents[1] / "tests/admin-view.cjs",
+                    "register",
+                ],
+                input=f"http://{server.authority}/#{server.key}".encode(),
+                timeout=90,
+                check=True,
+            )
+        finally:
+            server.shutdown()
+            t.join(5)
+    assert not missing and len(received) == 1
+    secret = received[0][second.desktop]["secret"]
+    for path in review.folder.iterdir():
+        assert secret not in path.read_text()
+    return received[0]
+
+
+def switch(initial):
+    """Run the private DB switch with the manager response supplied by the drill."""
+    command = runpy.run_path(str(Path(admin.__file__).with_name("activate-roster")))
+    args = SimpleNamespace(
+        action="clients",
+        revision="b" * 24,
+        original=ROOT / "original.json",
+        candidate=ROOT / "candidate.json",
+        outcome="candidate",
+    )
+
+    def confirm(app, action, revision, data, loaded):
+        req = json.loads(data)
+        assert req["registrations"] == {
+            second.desktop: registration.pin(initial[second.desktop])
+        }
+        assert loaded == (site if args.outcome == "candidate" else primary)
+        assert (
+            req["outcome"] == args.outcome
+            and action == "clients"
+            and revision == args.revision
+        )
+        assert initial[second.desktop]["secret"].encode() not in data
+
+    run = command["run"]
+
+    def load(path):
+        return {args.original: primary, args.candidate: site}[path]
+
+    with patch.object(deployment, "load", side_effect=load):
+        with patch.dict(run.__globals__, confirm=Mock(side_effect=ValueError)):
+            try:
+                run(args)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Unconfirmed client was activated")
+        with clinic.database(primary):
+            observe.drained(primary)
+        with patch.dict(run.__globals__, confirm=confirm):
+            for outcome in (
+                "candidate",
+                "candidate",
+                "original",
+                "original",
+                "candidate",
+            ):
+                args.outcome = outcome
+                run(args)
+    print(
+        "PASS private client command, refused manager check, activation and rollback retries",
+        flush=True,
+    )
+
+
+def failed_batch(who):
+    """A valid first insert must disappear if the next clinician is missing."""
+    valid = {
+        "client": second.provider_client,
+        "callback": second.callback(),
+        "uuid": who["uuid"],
+        "staffEmail": who["email"],
+        "secret": "a" * 86,
+    }
+    invalid = {
+        **valid,
+        "client": "missing",
+        "callback": "https://missing.example.invalid/workspace/callback",
+        "staffEmail": "missing@example.invalid",
+        "secret": "b" * 86,
+    }
+    payload = {
+        "primary": primary.clinic_settings(),
+        "action": "prepare",
+        "current": [primary.provider_client],
+        "rows": [valid, invalid],
+    }
+    try:
+        registration.apply_clients(payload)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise RuntimeError("Accepted unlinked clinician")
+    # Count all clients, including disabled rows. A second connection observes only commits.
+    count = subprocess.check_output(
+        [
+            "mariadb",
+            "--no-defaults",
+            "--protocol=socket",
+            "--socket=" + str(ROOT / "mysql.sock"),
+            "-N",
+            "-B",
+            "workslab",
+            "-e",
+            "SELECT COUNT(*) FROM oauth_clients WHERE client_id IN ('retained-second','missing')",
+        ],
+        timeout=5,
+    )
+    assert count.strip() == b"0"
+    print(
+        "PASS invalid second registration left no first client in the database",
+        flush=True,
+    )
+
+
 def verify():
     import http.client
 
     with clinic.database(primary):
-        assert len(admin.staff(site)) == 2
+        users = admin.staff(site)
+        assert len(users) == 2
+        who = next(row for row in users if row["email"] == "two@example.invalid")
+        key = admin.person(who)["key"]
+        changes = [
+            {
+                "prepare_client": True,
+                "vmid": second.vmid,
+                "label": second.desktop,
+                "group": "Clinicians",
+                "application": "OpenEMR",
+                "email": who["email"],
+                "person": key,
+            }
+        ]
+
+        def stage():
+            return registration.prepare(primary, site, changes, {key: who})
+
+        failed_batch(who)
+        initial = (
+            browser(users)
+            if os.environ.get("DOD_PAIR_ADMIN_CHROME") == "1"
+            else stage()
+        )
+        assert initial == stage() == registration.clients(primary, site, "check")
+        observe.drained(primary)
+        path = folder / "fixture.json"
+        before = path.read_bytes()
+        try:
+            path.write_text(json.dumps(dict(initial[second.desktop], secret="wrong")))
+            try:
+                stage()
+            except subprocess.CalledProcessError:
+                pass
+            else:
+                raise RuntimeError("Replaced secret accepted")
+        finally:
+            path.write_bytes(before)
+    switch(initial)
+    with clinic.database(primary):
+        observe.drained(site)
+        try:
+            stage()
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise RuntimeError("Restaging an enabled client succeeded")
+        print(
+            "PASS disabled registration, retry, invalid secret refusal, activation and rollback",
+            flush=True,
+        )
         apps = clinic.retained_apps(site, web)
         for app in apps:
             clinic.rehearse(app)

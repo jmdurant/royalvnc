@@ -2,6 +2,7 @@
 """Coordinate a drained roster change with the retained controller and manager."""
 
 import argparse
+import fcntl
 import json
 import os
 import re
@@ -13,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from pilot import admin, clinic, deployment, observe, workspace
+from pilot import admin, clinic, deployment, observe, registration, workspace
 from pilot.admin import need
 
 
@@ -29,13 +30,64 @@ def changes(review, revision, cfg):
     return choices
 
 
+class PreflightFailure(Exception):
+    """A fixed diagnostic for a failed check before manager confirmation."""
+
+
 def acceptance(app):
     checks = app.health()
-    need(workspace.status_view.healthy(checks) and checks["vm"] == "stopped")
+    if not workspace.status_view.healthy(checks):
+        raise PreflightFailure(
+            "Workspace health check failed. Run pilot/workspace.py check."
+        )
+    if checks["vm"] != "stopped":
+        raise PreflightFailure("Stop assigned desktops before checking the roster.")
     routes = app.routes()
-    need(len(routes) == 1 + 4 * len(app.cfg.profiles()) and all(routes.values()))
-    reader = runpy.run_path(str(HERE / "check-employee-routes"))["controller_report"]
-    return reader(app.cfg, app, "current")
+    if len(routes) != 1 + 4 * len(app.cfg.profiles()) or not all(routes.values()):
+        raise PreflightFailure("Signed-out route acceptance failed.")
+    reader = runpy.run_path(str(HERE / "check-employee-routes"))
+    try:
+        return reader["controller_report"](app.cfg, app, "current")
+    except reader["RouteCheckFailure"] as error:
+        raise PreflightFailure(str(error)) from None
+    except subprocess.TimeoutExpired:
+        raise PreflightFailure("The controller route check timed out.") from None
+
+
+def switch_clients(args):
+    # The clinic agent must be stopped. The private DB lock excludes restarts.
+    original, candidate = (
+        deployment.load(args.original),
+        deployment.load(args.candidate),
+    )
+    members = registration.additions(original, candidate)
+    need(members)
+    outcome, revision = args.outcome, args.revision
+    loaded = {"original": original, "candidate": candidate}[outcome]
+    action = "enable" if outcome == "candidate" else "disable"
+    app = workspace.Workspace(loaded)
+    with clinic.database(original.clinicians()[0]):
+        pending = clinic.registrations(candidate)
+        pins = {m.desktop: registration.pin(pending[m]) for m in members}
+        data = json.dumps(
+            {
+                "original": original.fingerprint(),
+                "candidate": candidate.fingerprint(),
+                "registrations": pins,
+                "outcome": outcome,
+            }
+        ).encode()
+        confirm(app, "clients", revision, data, loaded)
+        need(
+            deployment.load(args.original) == original
+            and deployment.load(args.candidate) == candidate
+        )
+        rows = registration.clients(original, candidate, action, expected=pins)
+        need({key: registration.pin(value) for key, value in rows.items()} == pins)
+        observe.drained(loaded)
+    print(
+        f"Verified {len(members)} {action}d clinic client(s). Sign-ins remain closed."
+    )
 
 
 def run(args):
@@ -44,8 +96,10 @@ def run(args):
         (action == "check" and revision == "-")
         or (action != "check" and re.fullmatch("[a-f0-9]{24}", revision))
     )
-    need(bool(args.candidate) == (action in ("plan", "load")))
-    need(bool(args.original) == (action == "rollback"))
+    need(bool(args.candidate) == (action in ("plan", "load", "clients")))
+    need(bool(args.original) == (action in ("rollback", "clients")))
+    if action == "clients":
+        return switch_clients(args)
     cfg = deployment.load(args.original) if args.original else deployment.load()
     need(cfg.assignment == "https")
     primary = cfg.clinicians()[0]
@@ -64,8 +118,17 @@ def run(args):
         rows = changes(review, revision, cfg)
         need(len(rows) == len(expected.profiles()) - len(cfg.profiles()) > 0)
         need(workspace.status_view.healthy(app.health()))
+        clients = {}
+        if registration.additions(cfg, expected):
+            clients = registration.clients(cfg, expected, "check")
         data = json.dumps(
-            {"changes": rows, "candidate": expected.fingerprint()}
+            {
+                "changes": rows,
+                "candidate": expected.fingerprint(),
+                "registrations": {
+                    key: registration.pin(value) for key, value in clients.items()
+                },
+            }
         ).encode()
     if action in ("check", "release"):
         if len(cfg.clinicians()) > 1:
@@ -93,6 +156,14 @@ def run(args):
             ).encode()
     if action != "rollback":
         need(cfg == deployment.load())
+    confirm(app, action, revision, data, expected)
+    print(f"Verified {action} for {len(expected.profiles())} desktop(s).")
+    if action in ("load", "rollback"):
+        print("Sign-ins remain closed. Verify the matching deployment before release.")
+
+
+def confirm(app, action, revision, data, expected):
+    cfg = app.cfg
     cmd = shlex.join(
         [
             "sudo",
@@ -117,15 +188,12 @@ def run(args):
         json.loads(result.stdout)
         == {"profile": expected.fingerprint(), "count": len(expected.profiles())}
     )
-    print(f"Verified {action} for {len(expected.profiles())} desktop(s).")
-    if action in ("load", "rollback"):
-        print("Sign-ins remain closed. Verify the matching deployment before release.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "action", choices=("check", "plan", "load", "rollback", "release")
+        "action", choices=("check", "plan", "load", "rollback", "clients", "release")
     )
     parser.add_argument("revision", nargs="?", default="-")
     parser.add_argument("--candidate", type=Path)
@@ -134,8 +202,15 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        need((args.action == "release") == bool(args.outcome))
-        run(args)
+        need((args.action in ("clients", "release")) == bool(args.outcome))
+        fd = os.open(clinic.LAB, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            run(args)
+        finally:
+            os.close(fd)
+    except PreflightFailure as error:
+        sys.exit(f"Roster preflight stopped. {error}")
     except (Exception, SystemExit):  # noqa: BLE001 - keep SSH output and staff details private
         sys.exit(
             "Roster operation unconfirmed. Check the manager journal and maintenance state before retrying."

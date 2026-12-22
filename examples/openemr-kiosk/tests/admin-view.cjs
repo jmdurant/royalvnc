@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const puppeteer = require('puppeteer-core');
 
 async function check() {
-    const onboarding=process.argv[2]==='onboard';
+    const preparing=process.argv[2]==='register';
+    const onboarding=preparing || process.argv[2]==='onboard';
     const timeout=onboarding?10000:70000;
     const url = fs.readFileSync(0, 'utf8').trim();
     const origin = new URL(url).origin;
@@ -14,6 +15,10 @@ async function check() {
         const page = await browser.newPage();
         const errors = [];
         page.on('pageerror', () => errors.push('script'));
+        const responses=[];
+        if(preparing)page.on('response',r=>{
+            if(r.request().method()==='POST')responses.push(r.text());
+        });
         await page.setRequestInterception(true);
         page.on('request', req => {
             if (new URL(req.url()).origin === origin) return req.continue();
@@ -83,6 +88,8 @@ async function check() {
             assert(await page.$eval('#onboard',n=>!n.hidden));
             assert.equal(await page.$$eval('#additions li',nodes=>nodes.length),1);
             assert.match(await page.$eval('#additions',n=>n.textContent),/Warm start/);
+            assert.equal(await page.$eval('#new-clients',n=>!n.hidden),preparing);
+            if(preparing)assert.match(await page.$eval('#new-clients',n=>n.textContent),/disabled client.*VM [0-9]+/);
             for(const width of [320,390,768,1024,1440]) {
                 await page.setViewport({width,height:930});
                 assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -91,6 +98,11 @@ async function check() {
             await page.waitForFunction(()=>!document.querySelector('#refresh').disabled,{timeout:15000});
             assert(await page.$eval('#notice',(n,id)=>n.textContent.includes('Roster staged · roster-'+id),staged));
             assert(await page.$eval('#onboard',n=>n.hidden && !n.querySelector('li')));
+            if(preparing){
+                const replies=await Promise.all(responses);
+                assert(replies.length>=7 && replies.every(r=>!/"(secret|client|uuid|callback|staffEmail)"\s*:|[A-Za-z0-9_-]{86}/.test(r)));
+                console.log("PASS Chrome confirmed disabled client with credential-free responses");
+            }
             console.log("PASS Chrome staged private roster after confirmation, five widths");
         } else assert(await page.$eval('#onboard',n=>n.hidden));
         await page.click('#refresh');

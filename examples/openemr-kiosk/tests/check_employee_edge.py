@@ -4,6 +4,7 @@ import json
 import os
 import re
 import runpy
+import secrets
 import subprocess
 import sys
 from dataclasses import replace
@@ -15,6 +16,107 @@ from clinic_routes import clinical_routes
 
 def output(*args):
     return subprocess.check_output(args, timeout=15, text=True).strip()
+
+
+COMMAND = [
+    "15",
+    "caddy",
+    "validate",
+    "--config",
+    "/etc/caddy/Caddyfile",
+    "--adapter",
+    "caddyfile",
+]
+
+
+def abandoned(info, image, home):
+    """An interrupted create may only become visible after the SSH check exits."""
+    label = (info["Config"].get("Labels") or {}).get("dod.route-check", "")
+    if not (
+        re.fullmatch("[0-9a-f]{32}", label)
+        and info["State"]["Status"] == "created"
+        and info["Image"] == image
+        and info["HostConfig"]["AutoRemove"]
+        and info["HostConfig"]["ReadonlyRootfs"]
+        and info["HostConfig"]["NetworkMode"] == "none"
+        and info["Config"]["User"] == f"{os.getuid()}:{os.getgid()}"
+        and info["Path"] == "/usr/bin/timeout"
+        and info["Args"] == COMMAND
+    ):
+        return False
+    mounts = info["Mounts"]
+    if len(mounts) != 4 or any(m["Type"] != "bind" or m["RW"] for m in mounts):
+        return False
+    paths = {m["Destination"]: Path(m["Source"]) for m in mounts}
+    if "/run/routes" not in paths:
+        return False
+    base = paths["/run/routes"].parent
+    return (
+        base.parent == home
+        and re.fullmatch(r"\.dod-route-check\.[a-zA-Z0-9]{8}", base.name) is not None
+        and paths
+        == {
+            "/etc/caddy/Caddyfile": base / "Caddyfile",
+            "/run/routes": base / "pair",
+            "/run/controller.crt": base / "pair/proxy.crt",
+            "/run/clinical": base / "pair/clinical",
+        }
+        and not os.path.lexists(base)
+    )
+
+
+def cleanup_previous(image):
+    # No broad prune. A concurrent check still has its private staging directory.
+    ids = output(
+        "docker",
+        "container",
+        "ls",
+        "-aq",
+        "--no-trunc",
+        "--filter",
+        "label=dod.route-check",
+        "--filter",
+        "status=created",
+    ).split()
+    if not ids:
+        return
+    if not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+        raise ValueError("Unexpected validator reference")
+    rows = json.loads(output("docker", "container", "inspect", *ids))
+    for info in rows:
+        if info["Id"] in ids and abandoned(info, image, Path.home()):
+            output("docker", "container", "rm", info["Id"])
+
+
+def validate(args):
+    # A Docker client can time out after create but before start. --rm only
+    # applies after the container runs. Never force-remove a running container.
+    label = "dod.route-check=" + secrets.token_hex(16)
+    try:
+        subprocess.run(
+            ["docker", "run", "--label", label, *args],
+            check=True,
+            timeout=60,
+        )
+    except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        try:
+            created = output(
+                "docker",
+                "container",
+                "ls",
+                "-aq",
+                "--no-trunc",
+                "--filter",
+                "label=" + label,
+                "--filter",
+                "status=created",
+            )
+            if re.fullmatch("[0-9a-f]{64}", created):
+                output("docker", "container", "rm", created)
+        except (OSError, subprocess.SubprocessError):
+            # Preserve the launch error even when the engine is unavailable.
+            print("edge-cleanup=unconfirmed", file=sys.stderr)
+        raise
 
 
 def check():
@@ -30,6 +132,7 @@ def check():
     image = output("docker", "inspect", "-f", "{{.Image}}", edge)
     if not re.fullmatch("sha256:[a-f0-9]{64}", image):
         raise ValueError("Missing pinned edge image")
+    cleanup_previous(image)
     # Operate only inside the new temporary check directory. No live TLS
     # material, DNS credentials or network access for the validation container.
     folder = Path.cwd() / "pair"
@@ -109,10 +212,8 @@ def check():
     clinical.mkdir(mode=0o700)
     (clinical / "clinic.caddy").write_text(clinical_routes(pair))
     root = Path.cwd()
-    subprocess.run(
+    validate(
         [
-            "docker",
-            "run",
             "--rm",
             "--pull=never",
             "--network=none",
@@ -149,18 +250,37 @@ def check():
             "--entrypoint",
             "/usr/bin/timeout",
             image,
-            "15",
-            "caddy",
-            "validate",
-            "--config",
-            "/etc/caddy/Caddyfile",
-            "--adapter",
-            "caddyfile",
-        ],
-        check=True,
-        timeout=25,
+            *COMMAND,
+        ]
     )
 
 
+def failure_kind(error):
+    # Return only fixed diagnostics. Never print the constructed command.
+    if isinstance(error, subprocess.TimeoutExpired):
+        if error.cmd[:2] == ["docker", "run"]:
+            return "docker-timeout"
+        return "prerequisite-timeout"
+    if isinstance(error, subprocess.CalledProcessError) and error.cmd[:2] == [
+        "docker",
+        "run",
+    ]:
+        if error.returncode == 124:
+            return "validator-timeout"
+        if error.returncode in (125, 126, 127):
+            return "docker-launch"
+        return "validation"
+    return "setup"
+
+
 if __name__ == "__main__":
-    check()
+    try:
+        check()
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as error:
+        sys.exit("edge-failed=" + failure_kind(error))

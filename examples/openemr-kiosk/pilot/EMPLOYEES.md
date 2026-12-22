@@ -40,7 +40,7 @@ Use this after commissioning the new VMs. Keep the existing profile installed. S
    | `desktops.<label>.uuid` | Verified SMBIOS UUID of the dedicated Proxmox clone |
    | `desktops.<label>.peer` | IPv4 address of the enrolled guest on `wt0` |
    | `desktops.<label>.proxy` | Independently verified desktop proxy source IPv4 address |
-   | `desktops.<label>.registration` | For OpenEMR only, supply exactly the five fields in the [clinic registration](#prepare-a-private-revision). Omit this entire field for a named application. |
+   | `desktops.<label>.registration` | For OpenEMR set `"prepare"` for [automatic registration](#connect-a-second-clinical-desktop) or supply the exact five-field object for a pre-existing disabled client. Omit this field for a named application. |
 
 3. Check the connections and open the local console. Use `--install` on the second command to replace the review launcher with this configuration. Keep the candidate file available at its original path.
 
@@ -50,7 +50,7 @@ Use this after commissioning the new VMs. Keep the existing profile installed. S
    ```
 
 4. In **Onboarding**, select a group, employee and warm preference for every new VM. Choose **Save for review**. Google enrollment means the employee has set up two-step verification. Enforcement means their Workspace policy requires it. Both must be true. A refusal saves no proposal. Correct the indicated issue, then refresh and review again. Partial proposals can be saved for later review but cannot be staged.
-5. Read the confirmation and choose **Stage roster** once. Refreshing the screen cancels confirmation. The manager rebuilds current grants from loaded records, keeps warm-up order, resolves new Google IDs, and checks the current and proposed assignments. It verifies new clone UUIDs, tunnel addresses and each clinical callback, client and linked staff UUID. The provisional profile is used only during the private build. The running broker continues to enforce its installed profile.
+5. Read the confirmation and choose **Stage roster** once. Refreshing the screen cancels confirmation. For automatic registration, the confirmation names the VMs that will receive disabled OpenEMR clients. The manager rebuilds current grants from loaded records, keeps warm-up order, resolves new Google IDs, and checks the current and proposed assignments. It verifies new clone UUIDs, tunnel addresses and each clinical callback, client and linked staff UUID. The provisional profile is used only during the private build. The running broker continues to enforce its installed profile.
 6. Match the revision in the private Mac audit to `sudo journalctl -t dod-access-admin` on the manager. Keep `/root/dod-rosters/roster-<revision>/` private. It contains the assignments, Directory bindings, clinic credentials, optional warm list and a `review.json` receipt for the old and proposed configurations. If the operation is unconfirmed, check both the audit and this directory before retrying. Reusing a completed revision is refused.
 
 **Staging grants no access.** Confirm the OpenEMR registration and scopes against the actual clinic, guest identity, power permissions, proxy source, NetBird memberships, routes and TLS before a coordinated cutover. Each additional clinical assignment needs a [separate registration and private API connection](#connect-a-second-clinical-desktop). The [two-provider exercise](#verify-two-employees) changes only a disposable roster.
@@ -67,6 +67,8 @@ Use [activate-roster](activate-roster) from the kiosk checkout during a planned 
    python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE"
    ```
 
+   If the isolated Docker check times out, leave the roster unchanged and check the controller's disk load and Docker response time. A healthy workspace alone cannot authorize a change. The check uses a single temporary validator with networking disabled and the label `dod.route-check`. A delayed create can finish after a timeout. The next check also removes abandoned validators once it verifies their image, user, command, isolation settings, mounts and missing temporary directory. If cleanup is unconfirmed, inspect `docker ps -a --filter label=dod.route-check` on the controller. Verify the exact check, mounts and state before removing an unstarted validator. Retry the preflight when Docker responds normally.
+
    The check compares the installed route reader, TLS, NetBird memberships, current Google decisions, broker receipt and clinic configuration. The plan checks the selected OpenEMR group again, both sets of files, the current provider permissions, each VM UUID and power state, local suspensions and both Google two-step fields. The candidate network is checked at release. Any changed enrollment, identity or guest setup requires a fresh review.
 3. After the manager's 310-second idle window, explicitly load the reviewed files.
 
@@ -75,7 +77,7 @@ Use [activate-roster](activate-roster) from the kiosk checkout during a planned 
    ```
 
    The manager saves the original files in its private `/root/dod-rosters/before-<revision>/rollback.json`. Protect it like the clinic credentials. It creates `/etc/dod-workspace/maintenance/roster.pending` before stopping the broker and reader. Sign-ins and scheduled starts stay paused across restarts. It reloads both services, checks the broker invocation, the credentials loaded by systemd and the exact files. Failure triggers a restore attempt with access still closed. A power loss can require an explicit rollback. An interrupted SSH request gives an uncertain result. Inspect `sudo journalctl -t dod-roster`, the hold and the installed profile before retrying. Never remove the marker by hand.
-4. With the hold in place, finish the [secondary network](#keep-a-secondary-network-across-boots), group and route commissioning, including any required network pin migration. Install the matching profile on the controller, edge and Mac and restart the corresponding services. Verify the intended hosts, group membership, proxy trust, TLS and [signed-out routes](#check-netbird-routes-before-a-cutover). Review the enrolled guest's application restrictions and the operator's original choices. Reopen only after those checks.
+4. With the hold in place, [switch any added clinic clients](#connect-a-second-clinical-desktop) and finish the [secondary network](#keep-a-secondary-network-across-boots), group and route commissioning, including any required network pin migration. Install the matching profile on the controller, edge and Mac and restart the corresponding services. Verify the intended hosts, group membership, proxy trust, TLS and [signed-out routes](#check-netbird-routes-before-a-cutover). Review the enrolled guest's application restrictions and the operator's original choices. Reopen only after those checks.
 
    ```sh
    python3 -B pilot/activate-roster release "$REVISION" --outcome candidate
@@ -89,7 +91,7 @@ Use [activate-roster](activate-roster) from the kiosk checkout during a planned 
    python3 -B pilot/activate-roster rollback "$REVISION" --original "$ORIGINAL"
    ```
 
-   Restore the original deployment on the Mac, controller and edge, including its network paths. Remove unneeded external routes and power grants. Verify that every previous check passes before reopening.
+   For a clinical addition, [restore the original enabled clients](#connect-a-second-clinical-desktop) while the hold remains in place. Restore the original deployment on the Mac, controller and edge, including its network paths. Remove unneeded external routes and power grants. Verify that every previous check passes before reopening.
 
    ```sh
    python3 -B pilot/activate-roster release "$REVISION" --outcome original
@@ -111,26 +113,44 @@ Use this with the [roster release procedure](#load-verify-and-release-an-applica
    ```
 
    Leave the group without members or primary accounts. The secondary clinical relay receives this group only while it runs. Application relays never receive it.
-2. **Register a separate employee and client.** Use a distinct active, authorized OpenEMR user with only the `Clinicians` group, a unique UUID and linked primary Google address. Require a real Directory account with two-step verification enrolled and enforced before granting access. A seeded provider can exercise the disposable tests alone. Commission a separate clone, peer and NetBird group. Give the clinic a dedicated confidential user client for authorization code, the reviewed provider scopes, consent enabled and the exact guest callback. Keep the new client **disabled** during staging, plan and load. The running service checks the exact number of enabled clients. Preserve the original registration, shared clinic origin and Google callback.
-3. **Prepare the Mac files.** Set `BASE` to the Mac pilot directory, `LABEL` to the new clinical label in `CANDIDATE` and `GUEST_PROFILE` to a new private file outside the checkout. Generate the single-guest profile and its assignment. Use a new registration directory. Stop if it exists and inspect the prior attempt.
+2. **Reserve the VM and choose a clinician.** Give each new clinical desktop a unique `provider_client` in the candidate profile. Commission its own clone, peer and NetBird group. Keep the primary registration, shared clinic origin and Google callback intact. Use an active, authorized OpenEMR staff record with only the `Clinicians` group, a unique UUID and the same primary address in Google. Directory must confirm enrollment and enforcement of two-step verification. Sample records without Google accounts are for the disposable exercise.
+3. **Prepare the client during staging.** In the manager inventory set `"registration": "prepare"` on the new clinical row alongside the independently verified `uuid`, `peer` and `proxy`. Omit the field on a named application. Select the employee in the [operator console](#stage-additions-from-the-operator-screen). Check the listed VMs carefully before choosing **Stage roster**. The Mac reads the account again through the SSO module, generates a secret and saves the assigned profile and registration under `clinic/registrations/<vmid>/`. The private CLI uses OpenEMR's client repository to register a confidential user client with authorization code, consent enabled, the exact guest callback and the pilot's search scopes. It keeps the client disabled in the same transaction. The console sends the registration to the manager over the pinned SSH connection. There is no secret to copy or paste.
+
+   A failed SSH request may leave a disabled registration on the Mac. Check the audit and manager revision before retrying. A new review with the same assignment can reuse the same disabled registration. A changed identity, client, secret or callback stops staging. Preserve the private files for recovery. A failed database batch can also leave local files awaiting retry. Do not hand them to a different employee.
+
+   For a pre-existing disabled client, supply the five [registration fields](#prepare-a-private-revision) instead of `"prepare"`. Keep the identical record as `clinic/registrations/<vmid>/fixture.json` and the output of `python3 -B pilot/deployment.py clinic "$GUEST_PROFILE"` as `assigned-desktop` in the same folder. Use the [single-guest profile](#plan-additional-desktops). Use pilot-owned regular files with mode `0600` and directories with mode `0700`. Leave primary files directly under `clinic`. Keep disabled clients disabled during staging, plan and load. The plan and load commands compare each registration digest with the manager and check the enabled clients still match the current roster.
+4. **While access is paused after load**, stop the two Mac agents from the kiosk checkout. Keep the Proxmox manager running. Keep `ORIGINAL` and `CANDIDATE` as separate, unchanged files. The client command starts the private MariaDB instance exclusively for this operation, asks the manager to verify the hold, revision, loaded files, stopped desktops, Google eligibility and registration digests, then enables the reviewed additions together. Sign-ins stay closed.
 
    ```sh
-   (
-       set -euC
-       umask 077
-       python3 -B pilot/deployment.py guest-profile "$CANDIDATE" --desktop "$LABEL" > "$GUEST_PROFILE"
-       vmid=$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["vmid"])' "$GUEST_PROFILE")
-       dest="${BASE:?}/clinic/registrations/$vmid"
-       mkdir -p "$BASE/clinic/registrations"
-       mkdir "$dest"
-       python3 -B pilot/deployment.py clinic "$GUEST_PROFILE" > "$dest/assigned-desktop"
-   )
+   job="gui/$(id -u)"
+   launchctl bootout "$job/com.desktopondemand.openemr.clinic"
+   launchctl bootout "$job/com.desktopondemand.openemr"
    ```
 
-   Save the exact same registration object used for the manager enrollment as `$BASE/clinic/registrations/<vmid>/fixture.json`. Include only `client`, `uuid`, `secret`, `staffEmail` and `callback`. Use the pilot owner's regular files with mode `0600` and directories with mode `0700`. Keep secrets out of the shell history and the repository. Keep the primary files directly under `$BASE/clinic`. Each clinician needs a different secret. The Mac checks the loaded manager digest for each registration.
-4. **While access is paused after load**, stop the Mac supervisor. With the private database running, enable the new clinic client, then stop the clinic agent and install the matching profile and [secondary network](#keep-a-secondary-network-across-boots). Run `sudo systemctl restart dod-bridge-clinic.service` on the manager so the primary also uses its own socket. Apply the matching controller, NetBird and [edge configuration](SETUP.md) including `clinic_routes.py`. Restart the Mac agents. The browser and token endpoints stay shared. Each clinical VM has a separate API path. Changing a request header cannot choose a different VM.
-5. **Check before release.** Verify `python3 -B pilot/check-employee-routes --installed`, signed-out redirects and clinic health. Candidate release checks the running primary bridge destination, socket set, owner, group, permissions and TLS response for each desktop as an unprivileged user. An account suspension still blocks sign-in and ongoing access. The service can identify a suspended registration for token cleanup on restart. After release, sign in independently with both employees and verify their tiles, searches and audit identities. Suspend one and verify the other stays connected.
-6. **To roll back before release**, keep the hold and stop the Mac supervisor. Disable the added client while the database is running, then stop the clinic agent. Restore the original manager files using the rollback command above. Restore network, profiles and routes. Restart `dod-bridge-clinic.service` again for the restored profile. Inspect `/run/dod-clinic-guests` on the manager and `~/dod-private-edge/private/links` on the controller for obsolete sockets. The supervisor refuses unexpected entries, links and live listeners. Only move positively identified, inactive sockets owned by the forwarding account after confirming the SSH forwards have stopped with `ss -xl`. Restart the original agents and repeat the original release checks. Never clear a maintenance marker by hand.
+   Wait for the clinic to finish shutdown. Then run the switch from the same checkout.
+
+   ```sh
+   python3 -B pilot/activate-roster clients "$REVISION" \
+       --original "$ORIGINAL" --candidate "$CANDIDATE" --outcome candidate
+   ```
+
+   If a command fails, keep the hold and inspect the manager and agent state. An interrupted client command can be repeated with the same inputs while the manager is still on that held roster. Install the candidate profile and [secondary network](#keep-a-secondary-network-across-boots). Run `sudo systemctl restart dod-bridge-clinic.service` on the manager so the primary also uses its own socket. Apply the matching controller, NetBird and [edge configuration](SETUP.md), including `clinic_routes.py`. Once the matching Mac profile is in place, restart both agents.
+
+   ```sh
+   launchctl bootstrap "$job" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"
+   launchctl bootstrap "$job" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.clinic.plist"
+   ```
+
+5. **Check before release.** Verify `python3 -B pilot/check-employee-routes --installed`, signed-out redirects and clinic health. The shared sign-in path handles the browser and token endpoints. Each clinical VM has a separate API path. Candidate release checks the running primary bridge destination, socket set, owner, group, permissions and TLS response for each desktop as an unprivileged user. After release, sign in independently with both employees and verify their tiles, searches and audit identities. Suspend one and verify the other stays connected. The service can still identify a suspended registration for token cleanup on restart.
+6. **To roll back before release**, keep the hold, stop the two agents if running and restore the original manager files first. If the candidate may have been enabled, match the saved registration digests against that same rollback record and disable just the additions.
+
+   ```sh
+   python3 -B pilot/activate-roster rollback "$REVISION" --original "$ORIGINAL"
+   python3 -B pilot/activate-roster clients "$REVISION" \
+       --original "$ORIGINAL" --candidate "$CANDIDATE" --outcome original
+   ```
+
+   Restore network, profiles and routes. Restart `dod-bridge-clinic.service` again for the restored profile. Inspect `/run/dod-clinic-guests` on the manager and `~/dod-private-edge/private/links` on the controller for obsolete sockets. The supervisor refuses unexpected entries, links and live listeners. Only move positively identified, inactive sockets owned by the forwarding account after confirming the SSH forwards have stopped with `ss -xl`. Restart the original agents and repeat the original release checks. Never clear a maintenance marker by hand.
 
 ### Compare a separately prepared roster
 
@@ -341,6 +361,8 @@ python3 -B pilot/workspace.py certificates
 ```
 
 The [route rehearsal](check-employee-routes) uses the pinned SSH connections. It stages the candidate reader and route generator in a temporary controller directory, queries the existing NetBird database read-only and compares the resulting Caddy routes and proxy certificate with the edge files. With `--installed` the check also compares the deployed reader code and runs that copy. The manager checks peer addresses, Google memberships, live Directory decisions and loaded clinic bindings without publishing a new access decision. The Mac checks the bookmark and four signed-out endpoints per commissioned desktop. A second test validates [two synthetic desktop hosts](../tests/check_employee_edge.py) using the installed Caddy image with networking disabled. No images are pulled, no DNS records change and the deployed services keep running. The single-desktop timing observer still tracks the primary user.
+
+If the isolated check times out, first inspect the controller's Docker service and disk pressure. The 60-second host limit covers creating, running and removing the isolated container. Caddy itself still has 15 seconds to validate the configuration. Check live redirects and the current reader separately, then repeat the complete route check before release. A timeout leaves the result unverified.
 
 The rehearsal does not activate any new routes. Use a separate deployment for commissioning. Every deployment requires a complete peer map and a verified owner for each desktop, including a single desktop. Deploy the profile reader together with the matching NetBird and edge scripts. Update the proxy certificate SAN list and both trust copies before enabling new hosts. Avoid rerunning proxy initialization on an occupied controller.
 

@@ -12,8 +12,6 @@ if (PHP_SAPI !== 'cli' || getenv('LAB') !== $base || !is_file('retained-drill')
     || ini_get('pdo_mysql.default_socket') !== "$base/mysql.sock") {
     exit(1);
 }
-$folder = "$base/registrations/3422";
-$assignment = json_decode(file_get_contents("$folder/assigned-desktop"), true, 8, JSON_THROW_ON_ERROR);
 $root = "$base/openemr";
 $_SERVER['DOCUMENT_ROOT'] = $root;
 $_SERVER['SCRIPT_FILENAME'] = "$root/oauth2/authorize.php";
@@ -30,13 +28,9 @@ require "$root/interface/globals.php";
 if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab'
     || (int)sqlQueryNoLog('SELECT COUNT(*) AS n FROM patient_data')['n'] !== 0
     || (int)sqlQueryNoLog('SELECT COUNT(*) AS n FROM oauth_clients WHERE is_enabled=1')['n'] !== 1
-    || file_exists("$folder/fixture.json")) {
+    || file_exists("$base/registrations")) {
     exit(1);
 }
 require __DIR__ . '/pair-fixtures.php';
-$staff = clinician('labsecond', 'two@example.invalid');
-$client = $assignment['client'];
-$callback = $assignment['callback'];
-$secret = secondClient($client, $callback, trim(file_get_contents('scopes')));
-$record = array_intersect_key($staff, array_flip(['staffEmail', 'uuid'])) + compact('client', 'callback', 'secret');
-file_put_contents("$folder/fixture.json", json_encode($record, JSON_THROW_ON_ERROR));
+// Only seed the employee. Registration runs through the operator path.
+clinician('labsecond', 'two@example.invalid');

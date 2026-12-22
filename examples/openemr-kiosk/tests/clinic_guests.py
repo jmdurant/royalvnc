@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -799,15 +800,27 @@ assert app.protected and app.embedded and app.handoff
 assert set(app.handoff.bindings)=={asset(d) for d in app.desks.values() if not getattr(d,"application","")}
 assert Path(os.environ["RUNTIME_DIRECTORY"],"loaded").read_text().splitlines()==[
     os.environ["INVOCATION_ID"],*sorted(asset(d) for d in app.desks.values())]
-employee=next(iter(app.desks.values())).email
-reply=[]
-body,=app({"REQUEST_METHOD":"GET","REMOTE_ADDR":"100.64.0.11","HTTP_HOST":app.entry,
-           "HTTP_X_NETBIRD_USER":employee,"PATH_INFO":"/"},lambda code,headers:reply.append(code))
-print(json.dumps([config.fingerprint(),len(app.desks),int(reply[0].split()[0]),body.count(b"<a href="),os.environ["INVOCATION_ID"]]))
+def request(employee,host,path):
+    reply=[]
+    body,=app({"REQUEST_METHOD":"GET","REMOTE_ADDR":"100.64.0.11","HTTP_HOST":host,
+               "HTTP_X_NETBIRD_USER":employee,"PATH_INFO":path},
+              lambda code,headers:reply.append((int(code.split()[0]),dict(headers))))
+    return (*reply[0],body)
+results=set()
+for d in app.desks.values():
+    code,headers,body=request(d.email,app.entry,"/")
+    if code==302:
+        assert headers["Location"]=="https://"+d.host+"/workspace"
+    for other in app.desks.values():
+        if d.email!=other.email:
+            assert request(d.email,other.host,"/signin")[0]==403
+    results.add((code,body.count(b"<a href=")))
+(result,)=results
+print(json.dumps([config.fingerprint(),len(app.desks),*result,os.environ["INVOCATION_ID"]]))
 """
 
 
-def activation_trial(vms, prefix):
+def activation_trial(vms, prefix, *, clinical=False):
     """Use transient systemd credentials, mount and network namespaces. Never restart the retained service."""
     import grp
     import sys
@@ -838,7 +851,7 @@ def activation_trial(vms, prefix):
         ),
     ):
         root = Path(folder)
-        full, users, site = clinic_roster(root, vms, prefix, applications=True)
+        full, users, site = clinic_roster(root, vms, prefix, applications=not clinical)
         base = site.profiles()[0]
         entry = site.assigned("workspace")
         desks = assignment.directory(full / "assignments", entry)
@@ -978,8 +991,50 @@ def activation_trial(vms, prefix):
             )
             seen.add(result[4])
 
+        def match_clients(change, current, outcome):
+            if not clinical:
+                return
+            record = inputs["employees"][1]["registration"]
+            pin = hashlib.sha256(
+                json.dumps(record, sort_keys=True).encode()
+            ).hexdigest()
+            label = site.clinicians()[1].desktop
+            body = {
+                "original": base.fingerprint(),
+                "candidate": site.fingerprint(),
+                "outcome": outcome,
+                "registrations": {label: pin},
+            }
+            try:
+                change.clients(
+                    current,
+                    {**body, "registrations": {label: "0" * 64}},
+                    trial,
+                    lambda: users.get,
+                )
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError("Accepted the wrong registration")
+            if outcome == "candidate":
+                with patch.dict(users["2"], {"isEnrolledIn2Sv": False}):
+                    try:
+                        change.clients(current, body, trial, lambda: users.get)
+                    except ValueError:
+                        pass
+                    else:
+                        raise RuntimeError("Accepted unenrolled clinician")
+            verified = change.clients(current, body, trial, lambda: users.get)
+            check(
+                verified.site == current and layout.hold.is_file(),
+                "Clinic check opened access",
+            )
+
         class Trial:
             fail = True
+
+            def loaded(self, records):
+                probe(records, 403)
 
             def stop(self):
                 check(layout.hold.is_file(), "Missing hold")
@@ -1012,6 +1067,7 @@ def activation_trial(vms, prefix):
             else:
                 raise RuntimeError("Expected a rollback")
             check(layout.read(base) == files, "Rollback drift")
+            match_clients(change, base, "original")
             probe(change.release(base, verify_records), 302)
             print(
                 "PASS failure after broker load, held rollback and original redirect",
@@ -1019,8 +1075,9 @@ def activation_trial(vms, prefix):
             )
             change = stage()
             change.load(change.prepare(base), trial)
-            probe(change.release(site, verify_records), 200)
-        check(len(seen) == 8, "Missing systemd invocation")
+            match_clients(change, site, "candidate")
+            probe(change.release(site, verify_records), 302 if clinical else 200)
+        check(len(seen) == (11 if clinical else 8), "Missing systemd invocation")
     idle_manager()
     check(
         baseline
@@ -1035,7 +1092,9 @@ def activation_trial(vms, prefix):
         "Live broker changed",
     )
     print(
-        "PASS eight private broker invocations, loaded receipts, two released tiles, retained service unchanged"
+        "PASS eleven private brokers, client verification during hold and rollback, separate redirects, crossed accounts denied"
+        if clinical
+        else "PASS eight private broker invocations, loaded receipts, two released tiles, retained service unchanged"
     )
 
 
@@ -1054,6 +1113,7 @@ def main():
             "pool",
             "catalog",
             "activation",
+            "clinic-activation",
         ),
     )
     parser.add_argument("ids", nargs="+")
@@ -1069,10 +1129,12 @@ def main():
         verify(vm, prefix)
         if args.action in ("start", "pressure", "pool", "catalog"):
             stopped(vm)
-    if args.action == "activation":
+    if args.action in ("activation", "clinic-activation"):
+        for vm in vms:
+            stopped(vm)
         with open("/run/dod-install-employees.lock", "a") as install:
             fcntl.flock(install, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            activation_trial(vms, prefix)
+            activation_trial(vms, prefix, clinical=args.action == "clinic-activation")
     elif args.action in ("start", "pressure", "pool", "catalog"):
         available = int(
             Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]

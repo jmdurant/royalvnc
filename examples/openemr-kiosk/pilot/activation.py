@@ -40,6 +40,24 @@ class Records:
             self.site, self.desks, self.access, self.clinic, self.selected, self.scopes
         )
 
+    def client_pins(self, before):
+        """Compare a Mac registration with the reviewed manager row without exporting it."""
+        pins = {}
+        for member in self.site.clinicians()[len(before.clinicians()) :]:
+            (desk,) = [d for d in self.desks.values() if d.vmid == member.vmid]
+            row = self.clinic["bindings"][asset(desk)]
+            fixture = {
+                "client": row["client_id"],
+                "secret": row["secret"],
+                "uuid": row["uuid"],
+                "staffEmail": desk.email,
+                "callback": member.callback(),
+            }
+            pins[member.desktop] = hashlib.sha256(
+                json.dumps(fixture, sort_keys=True).encode()
+            ).hexdigest()
+        return pins
+
     def eligible(self, lookup):
         rows = self.access["bindings"]
         require(refresh.decisions(self.desks, rows, lookup).keys() == rows.keys())
@@ -339,6 +357,7 @@ class Transition:
             "revision": self.revision,
             "previous": before.fingerprint(),
             "contents": after.fingerprint(),
+            "registrations": after.client_pins(before.site),
             "candidate": after.site.settings(),
             "base": before.site.settings(),
             "files": {key: value.decode() for key, value in originals.items()},
@@ -399,6 +418,26 @@ class Transition:
         except BaseException:
             self.rollback(services)
             raise
+
+    def clients(self, site, data, services, lookup):
+        """Let the offline clinic match only the client set in a held transition."""
+        old, new, record = self.pending()
+        enabling = data["outcome"] == "candidate"
+        require(
+            {"original": old, "candidate": new}[data["outcome"]] == site
+            and data["original"] == old.fingerprint()
+            and data["candidate"] == new.fingerprint()
+            and data["registrations"]
+            and data["registrations"] == record["registrations"]
+        )
+        current = self.verify(site, record["contents" if enabling else "previous"])
+        services.loaded(current)
+        services.drained(current)
+        if enabling:
+            require(current.client_pins(old) == record["registrations"])
+            current.eligible(lookup())
+        require(self.pending() == (old, new, record))
+        return current
 
     def release(self, site, verify):
         old, new, record = self.pending()
@@ -539,6 +578,9 @@ def dispatch(action, profile, revision, stream):
         services.confirm(records, manager.controller_report(stream))
         return records
     change = Transition(layout, employees.STAGING, revision, proxy, scopes)
+    if action == "clients":
+        data = decode(stream.read(65537))
+        return change.clients(site, data, services, employees.reader)
     if action == "release":
         data = decode(stream.read(65537))
         old, new, _ = change.pending()
@@ -552,6 +594,7 @@ def dispatch(action, profile, revision, stream):
     before, _, after, _ = prepared
     request = decode(stream.read(65537))
     require(request["candidate"] == after.site.fingerprint())
+    require(request.get("registrations", {}) == after.client_pins(before.site))
     reviewed_rows = roster.private(
         employees.STAGING / ("roster-" + revision) / "review.json"
     )
@@ -586,7 +629,7 @@ def main():
     require(os.geteuid() == 0 and len(sys.argv) == 4)
     action, profile, revision = sys.argv[1:]
     require(
-        action in ("check", "plan", "load", "rollback", "release")
+        action in ("check", "plan", "load", "rollback", "clients", "release")
         and re.fullmatch("[a-f0-9]{64}", profile)
     )
     require(re.fullmatch("[a-f0-9]{24}|-", revision))

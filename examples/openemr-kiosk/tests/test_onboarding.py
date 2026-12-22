@@ -16,7 +16,15 @@ from uuid import uuid4
 from access import policy, renewable
 from broker import assignment
 from maintenance.identity import asset
-from pilot import activation, admin, admin_inventory, deployment, employees, roster
+from pilot import (
+    activation,
+    admin,
+    admin_inventory,
+    deployment,
+    employees,
+    registration,
+    roster,
+)
 from proxmox import prewarm
 
 
@@ -290,6 +298,61 @@ class OnboardingTests(unittest.TestCase):
         self.assertNotIn("test-private", logs + "".join(self.sent))
         self.assertNotIn("google_id", "".join(self.sent))
 
+    def automatic(self):
+        self.enrolled["desktops"]["next"]["registration"] = "prepare"
+        self.enrollment.write_text(json.dumps(self.enrolled))
+        return self.enterContext(
+            patch.object(
+                registration, "prepare", return_value={"next": self.registrations[1]}
+            )
+        )
+
+    def test_private_registration_follows_review_and_only_reaches_manager(self):
+        prepare = self.automatic()
+        request = self.save()
+        prepare.assert_not_called()
+        secret = self.registrations[1]["secret"]
+        self.assertNotIn(secret, "".join(self.sent))
+        self.assertNotIn(secret, json.dumps(self.review.proposal(request["revision"])))
+        result = self.review.stage(request)
+        prepare.assert_called_once()
+        self.assertNotIn(secret, json.dumps(result))
+        self.assertNotIn(secret, (self.review.folder / "audit.jsonl").read_text())
+        self.assertNotIn(secret, str(self.log.mock_calls))
+        self.assertEqual(sum(secret in s for s in self.sent), 1)
+        stored = roster.private(self.output / result["roster"] / "clinic.json")
+        self.assertEqual(
+            {r["secret"] for r in stored["bindings"].values()},
+            {x["secret"] for x in self.registrations},
+        )
+        self.assertEqual(self.enrolled, roster.private(self.enrollment))
+
+    def test_disabled_client_not_prepared_if_staff_or_mfa_changed(self):
+        prepare = self.automatic()
+        for row, change in (
+            (self.users["211"], {"isEnforcedIn2Sv": False}),
+            (self.users["211"], {"isEnrolledIn2Sv": False}),
+            (self.people[1], {"authorized": False}),
+        ):
+            request = self.save()
+            with patch.dict(row, change), self.assertRaises(ValueError):
+                self.review.stage(request)
+        prepare.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_automatic_registration_cannot_cross_users_or_applications(self):
+        prepare = self.automatic()
+        for wrong in (
+            {"next": self.registrations[0]},
+            {"records": self.registrations[1]},
+            {},
+            {"next": dict(self.registrations[1], uuid=self.registrations[0]["uuid"])},
+        ):
+            prepare.return_value = wrong
+            with self.assertRaises(ValueError):
+                self.review.stage(self.save())
+            self.assertFalse(list(self.output.glob("*")))
+
     def test_lost_approval_cancels_entire_operation(self):
         for user, field in (
             ("211", "isEnrolledIn2Sv"),
@@ -515,6 +578,16 @@ class OnboardingTests(unittest.TestCase):
             )
 
         plan = {"candidate": self.candidate.fingerprint(), "changes": rows}
+        if index:
+            with self.assertRaises(ValueError):
+                request("load", self.site, **plan)
+            plan["registrations"] = {"next": registration.pin(self.registrations[1])}
+            with (
+                patch.dict(plan["registrations"], {"next": "a" * 64}),
+                self.assertRaises(ValueError),
+            ):
+                request("load", self.site, **plan)
+            self.assertFalse(layout.hold.exists())
         self.assertEqual(request("plan", self.site, **plan).site, self.candidate)
         services.stop.assert_not_called()
         with (
@@ -525,6 +598,29 @@ class OnboardingTests(unittest.TestCase):
         self.assertFalse(layout.hold.exists())
         self.assertEqual(request("load", self.site, **plan).site, self.candidate)
         self.assertTrue(layout.hold.exists())
+        if index:
+            clients = {
+                "outcome": "candidate",
+                "original": self.site.fingerprint(),
+                "candidate": self.candidate.fingerprint(),
+                "registrations": plan["registrations"],
+            }
+            self.assertEqual(
+                request("clients", self.candidate, **clients).site, self.candidate
+            )
+            for alt in (
+                {"registrations": {"next": "f" * 64}},
+                {"outcome": "original"},
+                {"candidate": "a" * 64},
+            ):
+                with patch.dict(clients, alt), self.assertRaises(ValueError):
+                    request("clients", self.candidate, **clients)
+            with (
+                patch.dict(self.users["211"], {"isEnrolledIn2Sv": False}),
+                self.assertRaises(ValueError),
+            ):
+                request("clients", self.candidate, **clients)
+            self.assertTrue(layout.hold.exists())
         report = {
             "ip": "100.64.7.1",
             "profile": self.candidate.fingerprint(),
@@ -545,6 +641,9 @@ class OnboardingTests(unittest.TestCase):
             len(result.clinic["bindings"]), len(self.candidate.clinicians())
         )
         self.assertFalse(layout.hold.exists())
+        if index:
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                request("clients", self.candidate, **clients)
 
     def test_release_requires_approval_again_and_never_replays(self):
         change, prepared = self.transition()

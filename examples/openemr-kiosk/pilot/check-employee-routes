@@ -104,6 +104,10 @@ PY
 """
 
 
+class RouteCheckFailure(SystemExit):
+    """Only fixed messages, suitable for the operator preflight."""
+
+
 def controller_report(cfg, app, mode="stage"):
     ssh, host = app.controller_ssh()
     payload = io.BytesIO()
@@ -132,9 +136,25 @@ def controller_report(cfg, app, mode="stage"):
         input=payload.getvalue(),
         capture_output=True,
         check=False,
-        timeout=90,
+        timeout=150,
     )
     if result.returncode:
+        if b"check-failed=isolated-caddy" in result.stderr.splitlines():
+            for key, message in (
+                (
+                    b"docker-timeout",
+                    "Docker did not finish the isolated check in 60 seconds",
+                ),
+                (b"validator-timeout", "Caddy validation exceeded 15 seconds"),
+                (b"docker-launch", "Docker could not run the isolated validator"),
+                (b"prerequisite-timeout", "A validation prerequisite timed out"),
+                (b"validation", "The isolated Caddy process exited unsuccessfully"),
+                (b"setup", "Could not prepare the isolated configuration"),
+            ):
+                if b"edge-failed=" + key in result.stderr.splitlines():
+                    if b"edge-cleanup=unconfirmed" in result.stderr.splitlines():
+                        message += ". Could not verify temporary container cleanup"
+                    raise RouteCheckFailure("Employee route check failed. " + message)
         for phase in (
             "profile",
             "route-readback",
@@ -144,8 +164,8 @@ def controller_report(cfg, app, mode="stage"):
             "reader-check",
         ):
             if ("check-failed=" + phase).encode() in result.stderr.splitlines():
-                raise SystemExit("Employee route check failed during " + phase)
-        raise SystemExit("Could not complete the employee route check")
+                raise RouteCheckFailure("Employee route check failed during " + phase)
+        raise RouteCheckFailure("Could not complete the employee route check")
     for line in result.stderr.splitlines():
         if line.startswith(b"Reader backup: before-route-reader-"):
             print(line.decode())

@@ -80,6 +80,7 @@ button.caution {color:#993e1e;border-color:#cd8c74;margin-top:13px}
 <section id="onboard" class="panel" hidden aria-labelledby="next">
 <h2 id="next">Prepare the new roster?</h2>
 <p>Staging saves a private copy on the manager. Employees keep their current access until an operator activates the new roster.</p>
+<p id="new-clients" hidden></p>
 <ul id="additions"></ul>
 <div class="actions"><button id="discard">Back to records</button><button class="primary" id="stage">Stage roster</button></div>
 </section>
@@ -207,7 +208,7 @@ function card(m){
  picks.push({m,user,group,warm});
  if(!eligible.length) box.append(el('p','No additional linked staff are eligible for this desktop.','hint'));
  if(m.state==='Lab only') box.append(el('p','This test VM is isolated. A live assignment requires a commissioned VM and its own NetBird route.','hint'));
- if(m.clinical) box.append(el('p','This desktop also requires a matching OpenEMR client registration.','hint'));
+ if(m.clinical) box.append(el('p',m.prepare_client?'Staging will prepare a disabled OpenEMR client for this desktop.':'This desktop requires a matching OpenEMR client registration.','hint'));
  return box;
 }
 function render(data) {
@@ -241,7 +242,7 @@ function render(data) {
 }
 function clear() {
  $('board').hidden=$('confirm').hidden=$('onboard').hidden=true;
- $('additions').replaceChildren();
+ $('additions').replaceChildren();$('new-clients').hidden=true;$('new-clients').textContent='';
  $('match').value='';$('apply').disabled=true;
  for(const id of ['staff','changes','cards','time','who','targets']) $(id).replaceChildren();
  model=null;picks=[];pending=null;
@@ -284,6 +285,7 @@ $('save').onclick=async()=>{
  if(!model)return;
  const rows=[...$('changes').children].map(row=>row.cloneNode(true));
  const onboarding=model.onboarding;
+ const preparing=picks.filter(r=>r.user.value && r.m.prepare_client).map(r=>'VM '+r.m.vmid);
  const changes=picks.filter(r=>r.user.value).map(r=>({machine:r.m.key,person:r.user.value,group:r.group.value,warm:r.warm.checked}));
  const version=model.version;
  clear();$('refresh').disabled=true;note('Rechecking staff groups and assignments…');
@@ -292,6 +294,8 @@ $('save').onclick=async()=>{
    note('Plan saved for review · '+result.revision+'. No live access changed.'+(onboarding&&!result.can_stage?' Choose staff for every new desktop to enable staging.':''));
    if(result.can_stage) {
      pending={revision:result.revision};
+     $('new-clients').hidden=!preparing.length;
+     $('new-clients').textContent=preparing.length?'OpenEMR will prepare a disabled client for each listed clinical desktop ('+preparing.join(', ')+'). The manager will receive its credentials over SSH.':'';
      for(const row of rows) {
        const li=el('li');
        li.append(row);$('additions').append(li);

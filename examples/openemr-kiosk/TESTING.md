@@ -1,5 +1,27 @@
 # OpenEMR workspace test record
 
+## December 22 clinical onboarding
+
+The [operator screen](pilot/EMPLOYEES.md#connect-a-second-clinical-desktop) can prepare a separate disabled OpenEMR client for each new clinical VM. Staging checks the employee, OpenEMR group and both Google two-step fields. Enabling a client requires a separate manager confirmation while sign-ins are closed. Releasing sign-ins requires another check.
+
+- All 414 Python tests passed. PHP syntax checks passed for the registration helper and secondary staff seed. The Chrome exercise used five viewport widths. Missing enrollment or enforcement stopped preparation before it wrote a registration. The browser replies, saved proposal and audit omitted the generated secret.
+- In the [retained pair drill](sso/module-tests/README.md#rehearse-the-retained-clinic-with-two-registrations), the Mac used a disposable MariaDB database, stock OpenEMR and the workspace SSO module. The operator prepared the second client from a seeded staff record. A second database connection confirmed that a bad batch left zero new clients. A retry reused the credential. A changed secret, a mismatched manager reply and an attempt to stage an enabled client failed. Repeated enable and rollback operations left exactly the expected clients enabled.
+- Both clinicians reached their own authorization requests with PKCE and one-use confirmation. Crossed registrations failed. Two clinic start and stop cycles verified that each private API served only the intended desktop and that the shared endpoint refused API access. The drill used synthetic Google and manager replies.
+- On Proxmox, `clinic-activation` passed with guests 113 and 114 in both orders. Each order exercised eleven isolated broker starts, including recovery after a failed reload, changed registration and enrollment refusals, and rollback. Each assigned URL redirected and the other employee's URL returned 403. The one-employee application drill passed with eight broker starts. The installed broker stayed in place and all 19 entries were stopped afterward.
+- Installed the manager tools and Mac admin launchers, checked the operator views and verified the retained preflight. The live clinic still had exactly one client, enabled, with one eligible employee and no maintenance hold. No live identity, credential or assignment was added.
+
+The next live test needs a second linked clinician with Google two-step enrollment and enforcement, a commissioned VM and its own route. Use independent Google sessions to check concurrent Flutter access, then suspend one employee while the other continues. The synthetic exercise does not prove simultaneous live Google sign-ins.
+
+### Controller load during verification
+
+The controller was running Flutter builds. Linux reported 70–83% full I/O pressure over several ten-second samples. The isolated Caddy check and a route readback failed on separate attempts. One health sample missed both sign-in redirects and a later sample missed proxy identity. Both redirects recovered without a service restart. Direct requests returned 302 to the expected login endpoint in about 21 ms each. These observations show intermittent availability during heavy disk activity. They do not establish the cause.
+
+The installed route check passed once during the slowdown, including all five signed-out requests. A later roster preflight stopped when the isolated Docker command exceeded 60 seconds. All 19 live health checks passed immediately afterward with the VM stopped. Health and release readiness are separate decisions. Repeat both checks under representative load before expanding the pilot.
+
+The checker now allows 60 seconds for the Docker command and 150 seconds for the enclosing SSH call. Caddy validation still has 15 seconds. The preflight reports fixed diagnostic categories without printing remote output. The live proxy freshness and employee access checks are unchanged.
+
+Three previous Docker attempts left unstarted validators behind after their temporary directories were gone. Verified the image command, creation time, network isolation and temporary mounts before removing them. New attempts use a random label per check. After a failed launch, cleanup only targets a single unstarted container with that exact label and never forces removal. A fourth validator only appeared in Docker after the immediate cleanup check. The next check now also looks for labeled validators left in the created state. It requires the installed image, user, exact command, isolation settings, read-only mounts and a missing private staging directory. Running that cleanup on the controller reduced the count from one to zero. Tests cover malformed or ambiguous IDs, altered settings and a concurrent check with a staging directory still present.
+
 ## December 22 retained clinic relays
 
 The [Mac supervisor and clinic](pilot/EMPLOYEES.md#connect-a-second-clinical-desktop) can load a registration for each clinical VM. With multiple clinical desktops the shared sign-in endpoint cannot serve the guest API. The manager checks the saved employee and credential binding independently of the current Google decision for startup cleanup. A suspension still denies new sign-ins and active access. The operator command accepts clinical additions and named applications in the same reviewed change.
