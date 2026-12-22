@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 employee chooser and first application session
+
+The tester saw both choices after signing in at the workspace bookmark. Neither VM started on the chooser. Selecting Workspace status started only its assigned VM. The tester confirmed the page worked. The active guest reported a temporary profile, disabled clinical handoff and no clinic service. The broker had no OpenEMR registration for this VM. After the session ended, the kiosk was inactive and the profile directory was gone. The guest stayed powered on while idle.
+
+The same browser started the OpenEMR VM. The module recorded stale Google MFA and issued no clinical token. The second NetBird login did not renew the original Google verification. Both VMs were running with about 1.4 GiB available on the manager. This was sequential desktop use, not two live sessions.
+
+The original chooser replaced itself. Each card now opens a separate browsing context with no opener or referrer. The [Chrome check](tests/application-chooser.cjs) used the actual rendered broker pages on separate local origins with fixture responses. At 320, 390 and 1024 pixels the keyboard and pointer left the chooser and two independent tabs open. Ending the secondary session preserved the other pages. The recovery page directs the employee to open OpenEMR first after a new Google verification. The Python suite passed 698 tests. Repeat with the deployed bookmark and fresh Google MFA before claiming simultaneous use.
+
 ## December 22 clinical observer after adding an application
 
 The observer initially treated the full roster as a clinical registration and stopped. The [updated monitor and session drill](pilot/SETUP.md#time-a-fresh-employee-login) select the single registered clinician with the manager and controller still pinned to the full deployment. They refuse an ambiguous clinician. The Directory cache reset remains disabled when an application shares the employee.

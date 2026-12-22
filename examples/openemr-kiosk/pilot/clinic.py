@@ -88,7 +88,8 @@ code {{ display:block; margin-top:.5rem; padding:.7rem; overflow-wrap:anywhere;
 save your work and close all private windows first.</li>
 <li>Open your workspace bookmark or enter this address in the new window.
 <code dir="ltr">{bookmark}</code></li>
-<li>Use your assigned Google account and complete two-step verification.</li>
+<li>Use your assigned Google account and complete two-step verification.
+If you see My applications, open OpenEMR first and complete sign-in right away.</li>
 </ol>
 <p>Refreshing this page won’t restart sign-in.</p>
 </main>

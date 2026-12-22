@@ -167,6 +167,9 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Cache-Control"], "no-store")
         self.assertEqual(body.count(b"<a href="), 2)
+        self.assertEqual(body.count(b'target="_blank" rel="noopener noreferrer"'), 2)
+        self.assertEqual(body.count(b'aria-describedby="launch-note"'), 2)
+        self.assertIn(b"opens in a new tab", body)
         for d in (LOCAL, self.office):
             self.assertIn(f"https://{d.host}/workspace".encode(), body)
         self.assertIn(b"Billing &amp; Reports", body)

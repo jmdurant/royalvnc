@@ -18,7 +18,7 @@ def chooser(desks):
             else ("M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z")
         )
         cards.append(f"""
-  <a href="https://{escape(desk.host)}/workspace">
+  <a href="https://{escape(desk.host)}/workspace" target="_blank" rel="noopener noreferrer" aria-describedby="launch-note">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{icon}"/></svg>
     <strong>{escape(title)}</strong>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M13 5l7 7-7 7"/></svg>
@@ -52,7 +52,7 @@ footer{border-top:1px solid #cadbe1;color:#435f70;font-size:.9rem;padding-top:1r
 <header><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/>
 <path d="M12 17v4m-4 0h8"/></svg> DesktopOnDemand</header>
 <h1>My applications</h1>
-<p>Choose an application to open its desktop.</p>
+<p id="launch-note">Each application opens in a new tab. Keep this page open to switch between applications.</p>
 <nav aria-label="Assigned applications">"""
         + "".join(cards)
         + """

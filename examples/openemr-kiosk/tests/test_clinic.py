@@ -619,6 +619,7 @@ class ClinicTest(unittest.TestCase):
                 self.assertNotIn(self.cfg.origin("desktop").encode(), self.body)
                 self.assertIn(b"two-step verification", self.body)
                 self.assertIn(b"fresh private browsing session", self.body)
+                self.assertIn(b"open OpenEMR first", self.body)
                 self.assertNotIn(b"<form", self.body)
                 self.assertNotIn(b"<script", self.body)
                 self.assertNotIn("Location", self.headers)
