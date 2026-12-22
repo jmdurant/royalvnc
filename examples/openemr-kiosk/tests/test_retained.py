@@ -310,6 +310,58 @@ class CertificateTests(unittest.TestCase):
         self.assertEqual(result["controller"]["days_left"], 30)
         self.assertEqual(result["controller"]["expires_utc"], "2023-12-14T22:13:20Z")
 
+    def test_browser_uses_four_verified_loopback_handshakes_and_earliest_expiry(self):
+        from unittest.mock import MagicMock
+
+        cfg = replace(
+            deployment.load(
+                Path(__file__).resolve().parents[1] / "pilot/deployment.example.json"
+            ),
+            assignment="https",
+            https_port=23001,
+        )
+        context = MagicMock()
+        conn = context.wrap_socket.return_value.__enter__.return_value
+        conn.getpeercert.side_effect = [
+            {"notAfter": f"Jan  {d} 08:06:00 2027 GMT"} for d in (3, 4, 1, 5)
+        ]
+        with (
+            patch.object(workspace.ssl, "create_default_context", return_value=context),
+            patch.object(
+                workspace.socket,
+                "gethostbyname_ex",
+                return_value=("", [], ["127.0.0.1"]),
+            ) as lookup,
+            patch.object(workspace.socket, "create_connection") as connect,
+        ):
+            self.assertEqual(
+                workspace.browser_expiry(cfg),
+                workspace.ssl.cert_time_to_seconds("Jan  1 08:06:00 2027 GMT"),
+            )
+            self.assertEqual(
+                [
+                    c.kwargs["server_hostname"]
+                    for c in context.wrap_socket.call_args_list
+                ],
+                cfg.plan()["dns"],
+            )
+            self.assertEqual(
+                [c.args[0] for c in connect.call_args_list], [("127.0.0.1", 23001)] * 4
+            )
+            lookup.return_value = ("", [], ["127.0.0.1", "100.65.2.4"])
+            with self.assertRaises(ValueError):
+                workspace.browser_expiry(cfg)
+            self.assertEqual(connect.call_count, 4)
+
+    def test_local_expiry_is_validated_separately_from_private_ssh_report(self):
+        values = {"pin": "a" * 64, "controller": 9999999, "proxy": 9999999}
+        result = workspace.certificate_report(values, values["pin"], 100, browser=102)
+        self.assertTrue(result["browser"]["renew_within_30_days"])
+        self.assertNotIn("browser", values)
+        for bad in (True, 100, "102", 253402300800):
+            with self.assertRaises(ValueError):
+                workspace.certificate_report(values, values["pin"], 100, browser=bad)
+
     def test_wrong_pin_or_invalid_certificate_data_fails_closed(self):
         values = {"pin": "a" * 64, "controller": 200, "proxy": 201}
         for change in (
@@ -364,6 +416,8 @@ class CertificateTests(unittest.TestCase):
 
 class OperatorTests(unittest.TestCase):
     def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(workspace, "BASE", folder))
         self.cfg = deployment.load(
             Path(__file__).resolve().parents[1] / "pilot/deployment.example.json"
         )

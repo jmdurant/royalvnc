@@ -53,7 +53,7 @@ footer{padding:16px 0 0}
 <section id="history"><h2>Recent proxy checks</h2></section>
 </div>
 <div class="grid pair">
-<section id="cert"><h2>Private certificates</h2></section>
+<section id="cert"><h2>Certificates</h2></section>
 <section id="audit"><h2>Package monitoring</h2></section>
 </div>
 <section id="storage"><h2>Free space</h2></section>
@@ -153,6 +153,7 @@ function render() {
     if (!current || !record) {
         item(boot,'p','Awaiting a current startup report.','note');
     } else {
+        if (data.local_controller) row(boot,'Controller','On this Mac');
         row(boot,'Mac boot', record.new_boot ? 'Restart observed' : 'Initial baseline');
         row(boot,'First supervisor start',date(record.started));
         row(boot,'Supervisor starts',String(record.attempts));
@@ -178,15 +179,18 @@ function render() {
         item(cert,'span','Awaiting current certificate data','tag warn');
     } else {
         const days = stamp => Math.floor((stamp - now())/86400);
-        const first = Math.min(c.controller,c.proxy);
+        const dates = [['Controller',c.controller],['Proxy',c.proxy]];
+        if (data.local_controller) dates.push(['Browser · earliest expiry',c.browser]);
+        const first = Math.min(...dates.map(([,expiry]) => expiry));
         const soon = first-now() <= 30*86400;
         item(cert,'span',first<=now()?'Certificate expired':soon?'Plan renewal':'Within validity period',
             'tag '+(first<=now()?'bad':soon?'warn':'good'));
-        for (const [label,expiry] of [['Controller',c.controller],['Proxy',c.proxy]]) {
+        for (const [label,expiry] of dates) {
             row(cert,label,date(expiry,false)+' · '+(expiry<=now()?'Expired':days(expiry)+' days left'),
                 expiry<=now()?'bad':expiry-now()<=30*86400?'warn':'good');
         }
         item(cert,'p','Checked '+date(c.checked)+'. Schedule renewal at least 30 days before expiry.','note');
+        if (data.local_controller) item(cert,'p','The Mac gateway uses four browser certificates. Renew them manually before the earliest expiry.','note');
     }
     const a = data.advisories, audit = id('audit');
     audit.replaceChildren(audit.firstElementChild);

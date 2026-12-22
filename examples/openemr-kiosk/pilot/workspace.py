@@ -12,6 +12,7 @@ import shlex
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -101,7 +102,27 @@ print(json.dumps(report))
 """
 
 
-def certificate_report(values, manager_pin, now):
+def browser_expiry(cfg):
+    """Read the earliest served expiry over the exact Mac-only browser path."""
+    context = ssl.create_default_context()
+    expiries = []
+    names = cfg.plan()["dns"]
+    if len(names) != 4 or len(set(names)) != 4:
+        raise ValueError("Expected four local HTTPS names")
+    for name in names:
+        if set(socket.gethostbyname_ex(name)[2]) != {"127.0.0.1"}:
+            raise ValueError("Browser name is not local")
+        with (
+            socket.create_connection(("127.0.0.1", cfg.https_port), timeout=4) as raw,
+            context.wrap_socket(raw, server_hostname=name) as conn,
+        ):
+            expiries.append(
+                int(ssl.cert_time_to_seconds(conn.getpeercert()["notAfter"]))
+            )
+    return min(expiries)
+
+
+def certificate_report(values, manager_pin, now, *, browser=None):
     if (
         not isinstance(values, dict)
         or set(values) != {"controller", "proxy", "pin"}
@@ -113,6 +134,12 @@ def certificate_report(values, manager_pin, now):
         )
     ):
         raise ValueError("Cannot confirm private certificates")
+    roles = ["controller", "proxy"]
+    if browser is not None:
+        if type(browser) is not int or not now < browser <= 253402300799:
+            raise ValueError("Cannot confirm browser certificates")
+        values = dict(values, browser=browser)
+        roles.append("browser")
     return {
         key: {
             "expires_utc": time.strftime(
@@ -121,7 +148,7 @@ def certificate_report(values, manager_pin, now):
             "renew_within_30_days": values[key] - now <= 30 * 86400,
             "days_left": int((values[key] - now) // 86400),
         }
-        for key in ("controller", "proxy")
+        for key in roles
     }
 
 
@@ -621,7 +648,10 @@ class Workspace:
             [*self.manager_ssh(), self.cfg.node, "sudo -n sha256sum /root/nb/ca.crt"]
         )
         return certificate_report(
-            report, pin.removesuffix("  /root/nb/ca.crt"), time.time()
+            report,
+            pin.removesuffix("  /root/nb/ca.crt"),
+            time.time(),
+            browser=browser_expiry(self.cfg) if self.local else None,
         )
 
     def ensure_controller(self):
@@ -1112,6 +1142,7 @@ class Workspace:
                             subprocess.SubprocessError,
                         ):
                             pass
+                    report["local_controller"] = self.local is not None
                     report["certificates"] = monitor.poll(pool, self.certificates)
                     report["advisories"] = advisories.poll(pool, self.advisories)
                     report["storage"] = storage.poll(pool, self.storage)

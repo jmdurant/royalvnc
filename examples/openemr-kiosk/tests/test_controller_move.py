@@ -306,3 +306,111 @@ class ControllerMoveTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 move.restore_database(None, move.DATA, {"../store.db": "e" * 64})
             op.assert_not_called()
+
+    def test_recovery_sample_must_be_local_fresh_and_idle(self):
+        checks = dict.fromkeys(workspace.status_view.CHECKS, True)
+        checks["vm"] = "stopped"
+        sample = {
+            "profile": self.site.fingerprint(),
+            "local_controller": True,
+            "checked": 92,
+            "checks": checks,
+        }
+        with (
+            patch.object(deployment, "BASE", self.base),
+            patch.object(move.time, "time", return_value=95),
+        ):
+            file = self.base / "health.json"
+            self.assertFalse(move.fresh_health(self.site, 90))
+            for change in (
+                {"profile": "old"},
+                {"local_controller": False},
+                {"checked": 90},
+                {"checked": 96},
+                {"checks": dict(checks, vm="running")},
+                {"checks": dict(checks, control=False)},
+                {},
+            ):
+                file.write_text(json.dumps({**sample, **change}))
+                self.assertEqual(move.fresh_health(self.site, 90), not change)
+
+    def restart_fixture(self):
+        import plistlib
+
+        file = self.base / "agent.plist"
+        file.write_bytes(plistlib.dumps({"Label": workspace.LABEL, "KeepAlive": True}))
+
+        def mock(module, name, **kw):
+            return self.enterContext(patch.object(module, name, **kw))
+
+        mock(workspace, "PLIST", new=file)
+        self.state = mock(workspace, "output", return_value="\tstate = running\n")
+        self.app = mock(workspace, "Workspace").return_value
+        self.app.local = self.target
+        self.app.controller_ssh.side_effect = ["old port", "new port"]
+        self.verify = mock(move, "verify")
+        self.boot = mock(move, "controller_boot", side_effect=["old boot", "new boot"])
+        self.health = mock(move, "fresh_health", side_effect=[True, False, True])
+        self.binding = mock(workspace, "local_binding", return_value=self.target)
+        self.pending = mock(move, "idle")
+        self.stop = mock(move.subprocess, "run")
+        self.wait = mock(move.time, "sleep")
+
+    def test_restart_preflight_cannot_stop_the_controller(self):
+        self.restart_fixture()
+        move.restart_check(self.site, self.target, stop=False)
+        self.pending.assert_called_once_with(self.site)
+        self.verify.assert_called_once_with(
+            self.site, self.target, "old port", google=True
+        )
+        self.stop.assert_not_called()
+
+    def test_restart_aborts_on_new_signin(self):
+        self.restart_fixture()
+        self.pending.side_effect = ValueError("pending")
+        with self.assertRaisesRegex(ValueError, "pending"):
+            move.restart_check(self.site, self.target, stop=True)
+        self.stop.assert_not_called()
+
+    def test_restart_rejects_binding_change_and_wrong_host(self):
+        self.restart_fixture()
+        self.app.local = None
+        with self.assertRaises(ValueError):
+            move.restart_check(self.site, self.target, stop=True)
+        self.app.local = self.target
+        self.binding.return_value = None
+        with self.assertRaises(ValueError):
+            move.restart_check(self.site, self.target, stop=True)
+        self.stop.assert_not_called()
+
+    def test_restart_rejects_stale_health_or_same_boot(self):
+        self.restart_fixture()
+        self.boot.side_effect = ["same", "same"]
+        with self.assertRaises(ValueError):
+            move.restart_check(self.site, self.target, stop=True)
+        self.wait.assert_called_once_with(2)
+        self.verify.assert_called_once()
+
+    def test_restart_observes_a_new_boot_and_fresh_local_connection(self):
+        self.restart_fixture()
+        move.restart_check(self.site, self.target, stop=True)
+        self.stop.assert_called_once_with(
+            [workspace.LIMA, "stop", self.target.controller],
+            check=True,
+            timeout=135,
+            capture_output=True,
+        )
+        self.app.ensure_controller.assert_not_called()
+        self.wait.assert_called_once_with(2)
+        self.verify.assert_called_with(self.site, self.target, "new port", google=True)
+
+    def test_restart_timeout_never_starts_a_second_controller(self):
+        self.restart_fixture()
+        with (
+            patch.object(move.time, "monotonic", side_effect=[0, 11, 12, 224]),
+            self.assertRaises(TimeoutError),
+        ):
+            move.restart_check(self.site, self.target, stop=True)
+        self.stop.assert_called_once()
+        self.app.ensure_controller.assert_not_called()
+        self.verify.assert_called_once()

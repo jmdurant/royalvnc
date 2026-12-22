@@ -2,7 +2,7 @@
 
 One Debian VM runs the **provider Flutter Web app** in full-screen Chromium. Start with one VM per tester and use test data only.
 
-Use the [retained pilot](pilot/README.md) to restart the existing desk. Follow the [commissioning runbook](pilot/SETUP.md) for the required machines, Google clients, DNS, certificates, enrollment and recovery steps. The [pilot plan and saved test kit](PILOT-PLAN.md) cover the December 21 baseline and the next cold start.
+Use the [retained pilot](pilot/README.md) for the existing desk. The [employee bookmark now runs on one Mac](TESTING.md#december-22-employee-workspace-on-one-mac). Keep the [dedicated controller](pilot/CONTROLLER-MOVE.md#operating-a-transferred-site) and manager disks. The [commissioning runbook](pilot/SETUP.md) covers new installations and recovery. The [pilot plan and saved test kit](PILOT-PLAN.md) track acceptance checks and the December 21 baseline.
 Choose [direct HTTPS or an existing platform Caddy](pilot/CADDY.md) for the employee bookmark. Use the [one-Mac lab](pilot/LOCAL-CONTROLLER.md) to repeat controller, proxy and two-desktop checks without moving the employee deployment.
 See the [test record and retest guide](TESTING.md) for the source revisions, measured results, known limitations and employee pilot checklist.
 See [workspace maintenance](MAINTENANCE.md) for the proposed image update schedule, CVE checks, replacement procedure and rollback criteria.

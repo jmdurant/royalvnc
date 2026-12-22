@@ -184,6 +184,26 @@ class StatusViewTests(unittest.TestCase):
             self.assertIsNone(model["certificates"])
             self.assertIsNone(model["advisories"])
 
+    def test_mac_certificates_require_the_browser_expiry_and_hide_server_names(self):
+        self.report["local_controller"] = True
+        item = {"expires_utc": "2027-01-19T20:57:48Z", "host": "private-host"}
+        self.report["certificates"] = {
+            "checked": 123,
+            "controller": item,
+            "proxy": item,
+        }
+        self.assertIsNone(status_view.payload(self.report)["certificates"])
+        self.report["certificates"]["browser"] = item
+        model = status_view.payload(self.report)
+        self.assertTrue(model["local_controller"])
+        self.assertEqual(
+            model["certificates"]["browser"], model["certificates"]["controller"]
+        )
+        self.assertNotIn("private-host", json.dumps(model))
+        self.report["local_controller"] = "private-host"
+        self.assertFalse(status_view.payload(self.report)["local_controller"])
+        self.assertNotIn("browser", status_view.payload(self.report)["certificates"])
+
     def test_private_atomic_page_omits_probe_details(self):
         marker = "</script><script>private_marker()</script>"
         self.checks.update(vm=marker, manager=marker, unexpected=marker)

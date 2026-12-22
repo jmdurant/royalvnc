@@ -1,12 +1,26 @@
 # OpenEMR workspace test record
 
+## December 22 employee workspace on one Mac
+
+The [controller transfer](pilot/CONTROLLER-MOVE.md#operating-a-transferred-site) finished on the retained employee deployment. Only the four site names on the operator Mac changed resolution. The browser uses trusted HTTPS over Mac loopback and a pinned SSH forward to the dedicated Linux controller VM. The clinic has a separate private listener. No change to public DNS, browser trust, OAuth redirects, VM enrollment or the application build was needed. The Mac still needs Google and the external disk. Other computers and phones cannot use this loopback mapping.
+
+**Transfer and recovery.** The six original pilot containers were stopped with restart disabled. All six files in the 64,052,736-byte cold archive matched their SHA-256 digests after restore. The original volume stays parked. All six Mac services ran with restart enabled and the Linux startup recovery unit passed. With no sessions or pending sign-ins and the desktop stopped, we stopped only the dedicated controller VM. From the stop request, shutdown took 11.6 seconds, the VM was running by 23.8 seconds, and the Mac supervisor recorded 19 passing checks by 54.3 seconds. Fresh signed-out checks including Google finished by 56.8 seconds without a manual start. The five redirects, installed route checks, four trust mounts and three peer paths passed, including the assigned guest after wake. The Mac itself was never rebooted. Returning live state to the original host has not been tested.
+
+**Repeatable restart drill.** The [saved restart check](pilot/CONTROLLER-MOVE.md#check-automatic-controller-recovery) passed first without a stop and then with a deliberate controller VM stop. The second shutdown took 12.1 seconds. The first sample during reconnection still failed the clinic and proxy checks. The drill waited for a complete new sample, confirmed a different Linux boot ID over pinned SSH and observed 19 healthy checks by 56.3 seconds. The signed-out Google and service checks finished by 59.1 seconds. Both times include shutdown. No employee desktop started.
+
+**Safari on the search-only build.** The normal window showed “Check your Google account” without a fresh login. The cause was undetermined. In a new Private Window the assigned tester completed Google MFA. The assigned VM had already shut down on idle, so the planned warm trial was incomplete. The cold trial reached the OpenEMR SSO module, an explicit permission review with Remember Me left off and the Flutter provider dashboard. The module recorded one authentication. A keyboard search for `labtest` returned the expected empty list. The clinic recorded 59.9 seconds from login to search, including the VM wake, permission review, clicks and typing. This is not a Flutter startup measurement.
+
+**Session cleanup.** End Session showed “Your desktop is closed.” The clinic reported zero unrevoked access or refresh tokens and zero persistent approvals. The idle check confirmed removal of the temporary browser profile and captures and release of the session. The desk was stopped after it drained. The ordinary window was left alone. Repeat the timeout, account-selection and remote-device checks independently.
+
+**Operations.** After updating both Mac agents, 19 service checks, five signed-out routes, the installed employee routes, Google sign-in request and the dashboard checks passed. The hourly certificate report now verifies the chain and name on all four local browser routes and shows their earliest expiry. The internal controller pin expires January 19, 2027 UTC and needs a coordinated update. The earliest browser certificate expires March 21, 2027 UTC and needs manual renewal. The separate proxy leaf expires December 21, 2027 UTC. See [trust inventory](pilot/SETUP.md#check-the-controller-trust-copies). The local suite passed 567 tests.
+
 ## December 22 retained controller copy
 
 The [transfer procedure](pilot/CONTROLLER-MOVE.md) prepared a dedicated Apple Silicon Linux VM on the encrypted internal Mac disk. The installed profile and VM assignments are unchanged. The new machine has its own SSH host key. All 34 private deployment files matched the retained archive and all 16 code files matched the checkout. The database is excluded from this comparison and requires a cold transfer. No public DNS, Google project, enrollment or certificate trust settings changed.
 
 The gateway verified all four original HTTPS names inside Linux, including the login path from the controller network. On the Mac the real browser port reached the same four names over a pinned loopback connection. It returned 204 for the four TLS probes and 403 for the private clinic status, site, API and token requests. After a graceful stop of the destination VM, the supervisor startup routine returned in 8.9 seconds. The Mac browser checks finished at 9.2 seconds from that start. Three gateway services recovered automatically. The destination management container remained in the created state with automatic restart disabled. This measures a staged gateway restart only. The Mac did not reboot.
 
-The administrator prompt for local hostname resolution expired before the transfer. The original six pilot services were still running, the Mac hosts file had no new entry, and neither the binding nor a cold database copy existed. The refreshed Mac agents passed 19 service checks and five signed-out routes with zero desktops running. The repeatable preflight passed again. [Resume from preflight](pilot/CONTROLLER-MOVE.md#resume-a-prepared-transfer) with the enrolled controller still on Alienware. The local controller startup with a restored database, signed-out Google response, employee MFA, search, logout and live rollback remain to be verified.
+The first macOS approval expired before any data moved. The six original services stayed active and no host mapping or binding was installed. The 19 service checks, five signed-out routes and preflight passed again with the desktop asleep. We [resumed from preflight](pilot/CONTROLLER-MOVE.md#resume-a-prepared-transfer) and completed the [employee switch](#december-22-employee-workspace-on-one-mac) after approval.
 
 ### Copy and recovery checks before the switch
 
@@ -22,7 +36,7 @@ The [optional remote access test](pilot/LOCAL-CONTROLLER.md#optional-remote-acce
 
 During preparation, a new SSH connection to the installed remote controller requested additional Tailscale verification. The employee dashboard reported one failed check, proxy identity. The next successful refresh restored all 19 service checks. All five route checks also passed. [Remote SSH recovery](pilot/SETUP.md#recover-remote-controller-access) applies to the split pilot. Local HTTPS tests can run independently.
 
-These separate checks did not include an employee Google login through the Mac controller. Keep the installed bookmark on the split pilot until the new listener, trusted DNS names, callback registrations, real login, search, logout and rollback have been verified together.
+These separate checks preceded the [employee login on the Mac](#december-22-employee-workspace-on-one-mac). They covered only synthetic remote access.
 
 ## December 22 Mac gateway entry
 

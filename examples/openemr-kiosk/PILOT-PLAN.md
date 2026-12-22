@@ -2,7 +2,9 @@
 
 **Current milestone · Phase 5.** The retained bookmark serves one approved employee on a search-only desktop. Two [Flutter desktops on separate VMs](TESTING.md#december-22-parallel-clinician-sign-in) reached the same empty OpenEMR clinic, searched under different staff identities and signed out independently. The [operator screen](pilot/EMPLOYEES.md) reads staff groups, stages assignments and supports suspension. Sample providers can exercise these workflows without Google accounts in the isolated clinic. Live acceptance still requires two employees with enforced Google two-step verification, independent registrations and verified routes. Automatic image replacement is disabled.
 
-The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) now covers paired Flutter searches and [recovery after a controller startup failure](TESTING.md#december-22-controller-startup-order). A [separate Mac controller VM](TESTING.md#december-22-mac-controller-operator) passed NetBird policy checks, gateway rollback and paired Flutter searches in both assignment orders. [Mac HTTPS checks](TESTING.md#december-22-mac-gateway-entry) passed through both [direct and platform Caddy](pilot/CADDY.md). The [signed-out rehearsal](TESTING.md#december-22-platform-sign-in-through-the-live-gateway) reached Google through a temporary platform Caddy and live NetBird. A [separate platform service](TESTING.md#december-22-dedicated-platform-listener) passed offline start, TLS, reload and rollback. [Local HTTPS and optional remote access](TESTING.md#december-22-local-and-remote-browser-access) passed separately. Use [Mac loopback](pilot/LOCAL-CONTROLLER.md#choose-how-to-reach-the-mac) for routine development. The [retained controller copy](TESTING.md#december-22-retained-controller-copy) passed a gateway restart and private clinic checks. The employee bookmark still runs on the split deployment. Complete the [offline transfer](pilot/CONTROLLER-MOVE.md), Google MFA, search, logout and rollback checks before retiring the original.
+The [employee pilot now runs on one Mac](TESTING.md#december-22-employee-workspace-on-one-mac). Safari Private passed Google MFA, the OpenEMR SSO module, search and explicit logout on the current release. The dedicated controller recovered automatically while the original Linux services stayed parked. Use the [operating procedure](pilot/CONTROLLER-MOVE.md#operating-a-transferred-site). Keep the original volume until backup and rollback have been exercised. A full Mac reboot remains deferred.
+
+The [isolated lab](TESTING.md#december-22-platform-caddy-and-one-mac-flutter) covers paired Flutter searches and [startup recovery](TESTING.md#december-22-controller-startup-order). [Direct and platform Caddy](pilot/CADDY.md) passed [Mac HTTPS checks](TESTING.md#december-22-mac-gateway-entry). The [platform rehearsal](TESTING.md#december-22-platform-sign-in-through-the-live-gateway) reached Google signed out. A [separate platform service](TESTING.md#december-22-dedicated-platform-listener) passed start, TLS, reload and rollback. [Remote access](TESTING.md#december-22-local-and-remote-browser-access) remains an optional lab path.
 
 ## Five-phase status on December 22
 
@@ -11,7 +13,7 @@ The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutte
 | Phase | Verified | Next evidence |
 | --- | ---: | --- |
 | 1. Repeatable workspace | 5/7 | Recover on another host, rotate controller trust and run the deferred Mac restart test. |
-| 2. Employee experience | 4/7 | Retest Safari, session endings, phones and warm and cold launches. |
+| 2. Employee experience | 4/7 | Check session endings, phones and repeated warm and cold launches. |
 | 3. Security | 6/10 | Verify two real Google logins, Directory suspension, device controls and enrolled rollback. |
 | 4. Telehealth | 1/5 | Use physical cameras and microphones in a two-party encrypted visit and test recovery. |
 | 5. Scale and administration | 30/37 | Commission more assignments, complete lifecycle automation, benchmark the pool and verify image replacement. |
@@ -32,7 +34,7 @@ The [one-Mac rehearsal](TESTING.md#december-22-platform-caddy-and-one-mac-flutte
 - [x] Reopen during a valid sign-in without another Google prompt. Keep the per-session permission review and verify expired proof is refused.
 - [x] Show startup progress. Verify a [cold Chrome launch](TESTING.md#december-21-cold-chrome-login-and-live-revocation), [warm Chrome search and logout](TESTING.md#december-21-chrome-on-the-search-only-release) and [earlier Safari search and logout](TESTING.md#safari-through-the-retained-https-bookmark).
 - [x] Measure [concurrent Flutter startup](TESTING.md#concurrent-flutter-timing) and record the live grant and search timeline. There is no fixed time cutoff.
-- [ ] Repeat Safari on the current search-only build. Verify explicit logout, idle timeout, revocation and fresh sign-in guidance in both desktop browsers.
+- [ ] Finish the desktop browser checks. Safari Private and Chrome Guest passed login, search and explicit logout on the search-only release. Check idle timeout, revocation and fresh sign-in guidance in both browsers.
 - [ ] Test the full employee flow on a physical iPhone or iPad and an Android device, including keyboard, permissions and reconnect.
 - [ ] Repeat warm and cold trials, separate user prompt time from VM, grant, Flutter and search time, and optimize the slowest measured step.
 

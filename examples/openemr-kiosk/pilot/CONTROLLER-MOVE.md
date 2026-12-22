@@ -4,6 +4,46 @@ This procedure is for an idle, single-desktop HTTPS pilot with a separate Linux 
 
 The Mac profile and enrolled computers keep the original deployment fingerprint. The operator-only `controller-local.json` binds that exact fingerprint to a verified Lima login and host key. An invalid binding stops the connection. A binding does not create another NetBird identity. [Remote access](LOCAL-CONTROLLER.md#optional-remote-access) and [platform Caddy](CADDY.md) are separate options. This procedure does **not** switch remote workstations or phones. Other clients that still resolve the old address cannot use the parked Linux service.
 
+## Operating a transferred site
+
+The [retained pilot has already moved](../TESTING.md#december-22-employee-workspace-on-one-mac). Use the existing bookmark on the Mac. **Do not run the move launcher again.** Keep the manager disk mounted and unlocked, the controller disk on its encrypted volume and the macOS user logged in. The supervisor starts the two Linux VMs and restores the private connections. The assigned desktop normally sleeps until requested. An operator does not have to prepare it first.
+
+The Mac resolves all four employee names locally. The browser reaches the dedicated controller over loopback and pinned SSH. NetBird still authorizes each employee. Google sign-in and Directory need internet access. The controller VM, broker and guest retain their own private trust. Tailscale and the former Linux host can be offline. A phone or a second computer requires a separate private access path.
+
+From `examples/openemr-kiosk`, check the installed site. Adjust the MariaDB client path for the local installation.
+
+```sh
+export PATH="/opt/homebrew/opt/mariadb@11.4/bin:$PATH"
+python3 -B pilot/workspace.py check
+python3 -B pilot/workspace.py routes
+python3 -B pilot/check-employee-routes --installed
+python3 -B pilot/workspace.py certificates
+```
+
+Expect 19 service checks and five signed-out routes. The separate certificate command reports exit 2 when renewal is due within 30 days. Read the individual dates. Schedule a [coordinated controller trust update](SETUP.md#check-the-controller-trust-copies) separately from the four browser certificates. Renew the browser names with scoped DNS access before the earliest expiry, validate the replacement names and chains and retain a rollback copy. The copied gateway has no DNS credential. Its browser certificates require manual replacement. Recheck all four served names and the dashboard after a change.
+
+When the assigned VM is stopped and the clinic is idle, run `python3 -B -m pilot.controller_move google` to check the live request through Google's signed-out page. If the desktop is running, use `python3 -B pilot/controller_check.py` to compare the mounted trust and three peer paths. The latter returns 3 when a sleeping guest cannot be checked. Neither command authenticates an employee.
+
+For an employee test, open the saved bookmark and select the assigned Workspace account. If Safari shows “Check your Google account” without a new sign-in, open the same bookmark in a new Private Window. Complete Google MFA and review the practice permissions. On the empty test clinic, open Patient List and search for `labtest`. Choose End Session. Expect “Your desktop is closed.” Follow the [session checks](SETUP.md#time-a-fresh-employee-login) to verify token revocation and cleanup. Closing a tab alone does not prove either.
+
+Keep the original six containers stopped with restart disabled. Preserve the original volume, the archives, the private binding, the host key and the active controller's current data. The old copy is a recovery reference. It becomes stale as soon as state changes on the Mac. See [interrupted transfer](#interrupted-transfer) before considering any rollback.
+
+### Check automatic controller recovery
+
+Reserve an idle maintenance window. Ask testers to stay out of the bookmark until the drill finishes. With the same shell and client path, first run the preflight. It requires a current, healthy supervisor report for this deployment, a running login agent, the correct pinned local controller, six services set to resume, the Linux recovery unit, an idle clinic, a stopped desktop and no pending sign-in.
+
+```sh
+python3 -B -m pilot.controller_move restart-check
+```
+
+The following command briefly interrupts access. It repeats the preflight and requests a graceful stop of **only** the dedicated Linux controller VM. Do not substitute a manager name or stop Docker services individually.
+
+```sh
+python3 -B -m pilot.controller_move restart-check --stop-controller
+```
+
+The Mac login agent must restore the controller independently. The drill allows 210 seconds after shutdown for a fresh local health sample. It verifies a new Linux boot through pinned SSH and repeats service and signed-out Google checks. It never starts the controller itself. If it times out, inspect the Mac login agent, installed binding, disk and Lima state. On the dedicated VM check Docker and `systemctl status dod-controller-resume.service`. Leave the original Linux host parked. This exercise is separate from the [Mac reboot test](SETUP.md#recovery-and-restart-drill).
+
 ## Prerequisites
 
 - Run from `examples/openemr-kiosk` on the Mac that owns the existing pilot. Use the [retained site](SETUP.md#inventory-and-one-time-prerequisites), a current backup and a maintenance window. Stop testing while the copy runs. Keep the manager, clinic, agents and existing private controller running initially. Finish any [remote SSH approval](SETUP.md#recover-remote-controller-access) first.

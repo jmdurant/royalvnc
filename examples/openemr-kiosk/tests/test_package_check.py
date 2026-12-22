@@ -25,6 +25,7 @@ class PackageCheckTests(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(fleet, "STATE", self.directory))
+        self.enterContext(patch.object(workspace, "BASE", self.directory))
         base = deployment.load(
             Path(deployment.__file__).with_name("deployment.example.json")
         )

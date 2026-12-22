@@ -87,7 +87,7 @@ def proxy_summary(report):
     }
 
 
-def certificates(data):
+def certificates(data, *, local=False):
     import calendar
     import time
 
@@ -99,7 +99,9 @@ def certificates(data):
                     time.strptime(data[role]["expires_utc"], "%Y-%m-%dT%H:%M:%SZ")
                 )
             )
-            for role in ("controller", "proxy")
+            for role in (
+                ("controller", "proxy", "browser") if local else ("controller", "proxy")
+            )
         },
     }
 
@@ -243,6 +245,7 @@ def payload(report):
     checks = report["checks"]
     data = {
         "checked": count(report["checked"]),
+        "local_controller": report.get("local_controller") is True,
         "proxy": proxy_summary(report),
         "vm": checks.get("vm")
         if checks.get("vm") in ("running", "stopped")
@@ -253,7 +256,7 @@ def payload(report):
         },
     }
     for key, extract in (
-        ("certificates", certificates),
+        ("certificates", lambda row: certificates(row, local=data["local_controller"])),
         ("advisories", advisories),
         ("startup", startup_summary),
         ("storage", storage),

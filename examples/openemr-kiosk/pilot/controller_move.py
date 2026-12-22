@@ -12,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 from pilot import deployment, workspace
@@ -950,6 +951,89 @@ def verify(site, target, dest, *, google):
     print("PASS private controller, Google memberships, service and sign-in checks")
 
 
+def controller_boot(dest):
+    value = remote(
+        dest,
+        """systemctl is-enabled --quiet dod-controller-resume.service
+test "$(systemctl show -p Result --value dod-controller-resume.service)" = success
+cat /proc/sys/kernel/random/boot_id""",
+        timeout=15,
+    ).strip()
+    require(re.fullmatch(rb"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value))
+    return value
+
+
+def fresh_health(site, after):
+    """Only accept a current local sample from the installed supervisor."""
+    try:
+        report = json.loads((deployment.BASE / "health.json").read_bytes())
+        checks = report["checks"]
+        return (
+            report["profile"] == site.fingerprint()
+            and report["local_controller"] is True
+            and type(report["checked"]) is int
+            and after < report["checked"] <= time.time()
+            and checks["vm"] == "stopped"
+            and workspace.status_view.healthy(checks)
+        )
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def restart_check(site, target, *, stop):
+    """Observe automatic recovery. Never start the VM from the test itself."""
+    import plistlib
+
+    app = workspace.Workspace(site)
+    require(app.local == target and target.controller != site.manager)
+    dest = app.controller_ssh()
+    verify(site, target, dest, google=True)
+    before = controller_boot(dest)
+    job = plistlib.loads(workspace.PLIST.read_bytes())
+    require(job["Label"] == workspace.LABEL and job["KeepAlive"] is True)
+    state = workspace.output(
+        ["/bin/launchctl", "print", f"gui/{os.getuid()}/{workspace.LABEL}"], timeout=5
+    )
+    require(re.search(r"^\s*state = running$", state, re.MULTILINE))
+    require(fresh_health(site, time.time() - 90))
+    require(workspace.local_binding(site, BINDING) == target)
+    idle(site)
+    if not stop:
+        print("PASS idle restart preflight. No VM stopped.")
+        return
+
+    print(
+        "Stopping only the dedicated controller VM. Waiting for the Mac supervisor.",
+        flush=True,
+    )
+    start = time.monotonic()
+    subprocess.run(
+        [workspace.LIMA, "stop", target.controller],
+        check=True,
+        timeout=135,
+        capture_output=True,
+    )
+    cut = time.time()
+    print(f"Graceful stop after {time.monotonic() - start:.1f}s", flush=True)
+    deadline = time.monotonic() + 210
+    while not fresh_health(site, cut):
+        if time.monotonic() >= deadline:
+            print(
+                "No fresh healthy result. Inspect the local supervisor and controller VM.",
+                file=sys.stderr,
+            )
+            raise TimeoutError("Controller recovery")
+        time.sleep(2)
+    elapsed = time.monotonic() - start
+    # Lima can choose a new SSH port after a reboot.
+    dest = app.controller_ssh()
+    require(controller_boot(dest) != before)
+    verify(site, target, dest, google=True)
+    print(
+        f"PASS new Linux boot, fresh healthy sample observed by {elapsed:.1f}s, checks complete by {time.monotonic() - start:.1f}s"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -962,17 +1046,28 @@ def main():
             "verify",
             "google",
             "recovery",
+            "restart-check",
             "restore-hosts",
         ),
     )
+    parser.add_argument(
+        "--stop-controller",
+        action="store_true",
+        help="With restart-check, stop the idle local controller VM and observe automatic recovery.",
+    )
     args = parser.parse_args()
+    if args.stop_controller and args.action != "restart-check":
+        parser.error("--stop-controller requires restart-check")
     os.umask(0o077)
     site, target = pair()
     # Keep the open descriptor for the duration of the operation. A second
     # invocation must never roll back the first while it is starting services.
     with (BASE / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args.action, site, target)
+        if args.action == "restart-check":
+            restart_check(site, target, stop=args.stop_controller)
+        else:
+            run(args.action, site, target)
 
 
 def run(action, site, target):

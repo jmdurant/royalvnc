@@ -6,10 +6,11 @@ To compare both paths from the Mac before changing any employee settings, [run t
 
 | Profile choice | Employee browser path | Current evidence |
 | --- | --- | --- |
-| Omit `platform_ip` | Private network → workspace Caddy | Retained employee pilot on Mac and Alienware |
+| Existing Mac transfer, no `platform_ip` | Mac loopback → pinned SSH → workspace Caddy | [Safari MFA, search and logout](../TESTING.md#december-22-employee-workspace-on-one-mac) on the Mac only |
+| Split site, omit `platform_ip` | Private network → workspace Caddy | Original Mac and Alienware deployment, now parked |
 | Set `platform_ip` | Private network → platform Caddy → workspace Caddy | [Mac lab](LOCAL-CONTROLLER.md) and a [signed-out rehearsal](../TESTING.md#december-22-platform-sign-in-through-the-live-gateway) against live NetBird with trusted TLS |
 
-Controller placement is independent. `controller_transport` selects how the Mac supervisor connects to Linux. It defaults to `tailscale`. A dedicated `lima` controller can be rehearsed locally. Neither option changes where the employee signs in. This guide covers private listeners reachable **before** NetBird sign-in. Public ingress is outside the tested design.
+For a new site, `controller_transport` selects how the Mac supervisor connects to Linux. It defaults to `tailscale`. Use `lima` for a dedicated local controller. The [retained transfer](CONTROLLER-MOVE.md) keeps the enrolled profile unchanged and uses a separate local binding. It supports only direct access on the Mac. Plan a separate private listener and DNS for remote clients before choosing the platform path. This guide covers private listeners reachable **before** NetBird sign-in. Public ingress is outside the tested design.
 
 ## Generate the platform import
 

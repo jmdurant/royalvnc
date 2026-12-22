@@ -1,13 +1,14 @@
 # NetBird lab on one Mac
 
-Use this lab to test the controller, proxy, policy and guest enrollment on Apple Silicon. The employee bookmark still reaches the original two-host installation. Leave it running during this rehearsal. Start with the [local HTTPS test](#choose-how-to-reach-the-mac) for development on the Mac. The remote client check is optional.
+Use this lab to test the controller, proxy, policy and guest enrollment on Apple Silicon. The [employee bookmark](CONTROLLER-MOVE.md#operating-a-transferred-site) now uses its own controller VM on this Mac. Keep that VM separate. Start with the [local HTTPS test](#choose-how-to-reach-the-mac) for development. The remote client check is optional.
 
 | Location | Retained employee pilot | Isolated lab |
 | --- | --- | --- |
 | Mac | Login agents, private deployment profile and operator tools, synthetic OpenEMR and MariaDB, workspace SSO module | Lab commands and temporary private SSH link |
 | Proxmox manager VM on the Mac | Broker, frontend, access checks, desktop template and assigned Flutter kiosk VM | Reuses the idle manager and an unassigned application VM. The employee desktop stays off during the exercise. |
-| Alienware Linux host | NetBird management, embedded identity provider, dashboard, reverse proxy, route reader and Caddy with Cloudflare DNS support | None of those live services is replaced. The new VM has its own controller and disposable proxy. |
-| External services | Google Workspace login and Directory, Cloudflare DNS, certificate issuance and the existing private access network | No Google login, DNS write or public certificate. Initial OS and image downloads need internet access. |
+| Dedicated Linux controller on the Mac | NetBird management, embedded identity provider, dashboard, reverse proxy, route reader and Caddy with transferred certificates | Separate VM with its own controller and disposable proxy |
+| Former Linux host | Original volume retained with all six pilot services stopped and restart disabled | No dependency |
+| External services | Google Workspace login and Directory, certificate issuance and renewal. Four private names resolve to Mac loopback locally. | No Google login, DNS write or public certificate. Initial OS and image downloads need internet access. |
 
 The additional VM has two virtual CPUs, 2 GiB of memory and a sparse 12 GiB disk. The retained manager has 5 GiB of memory. Its desktops run **inside** that budget. On the 16 GiB test Mac, keep an eye on host memory pressure when running more builds. Keep the external disk mounted. An outage of that drive can affect both VMs.
 
@@ -293,7 +294,7 @@ python3 -B pilot/local-controller "$NEXT" vpn-operator --candidate "$CANDIDATE"
 python3 -B pilot/local-controller "$NEXT" vpn-operator --candidate "$CANDIDATE" --from-controller
 ```
 
-The second command needs a remote pilot with working pinned SSH. It runs a small read-only probe in memory on that host. The probe checks the HTTPS certificate and hostname, discovery response status and denial of a private clinic request. Only the Mac serves the synthetic workspace. Use the [local command](#choose-how-to-reach-the-mac) for routine development. See the [test evidence](../TESTING.md#december-22-local-and-remote-browser-access).
+Skip `--from-controller` when the employee controller is bound locally. The second command needs a remote pilot with working pinned SSH. It runs a small read-only probe in memory on that host. The probe checks the HTTPS certificate and hostname, discovery response status and denial of a private clinic request. Only the Mac serves the synthetic workspace. Use the [local command](#choose-how-to-reach-the-mac) for routine development. See the [test evidence](../TESTING.md#december-22-local-and-remote-browser-access).
 
 ### Park the candidate
 
@@ -301,7 +302,7 @@ After all tests are idle, park only the candidate with `limactl stop "$NEXT"`. R
 
 ## Moving the employee bookmark later
 
-For the retained single-desktop site, use the [offline controller transfer](CONTROLLER-MOVE.md). Its dedicated VM has the enrolled credentials and must never be used for a lab exercise. See the [current transfer status](../TESTING.md#december-22-retained-controller-copy). The alternative below commissions a new deployment.
+The [offline controller transfer](CONTROLLER-MOVE.md) has already run on the retained single-desktop site. Its dedicated VM has the enrolled credentials and must never be used for a lab exercise. See the [verified result](../TESTING.md#december-22-employee-workspace-on-one-mac). The alternative below commissions a new deployment.
 
 1. Keep the distributed installation as a rollback target. Choose a tested offline migration or a separate site with fresh identities. Never run two copies of a controller database. Leave this synthetic lab available for future tests.
 2. Provide a private listener reachable before NetBird sign-in. Select [direct or platform Caddy](CADDY.md). The [operator setup](#prepare-a-separate-controller-operator) aligns the controller login, proxy UID and permissions. Use a separate, reviewed employee profile. Never transfer rehearsal keys or use an example domain as a live issuer. The current gateway installer expects a Tailscale address on the Linux gateway. The Mac's own VPN address does not automatically belong to its VM.

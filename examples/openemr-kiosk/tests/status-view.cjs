@@ -36,6 +36,20 @@ async function check() {
         assert.match(await text('#detail'), /assignments and routes/);
         await page.evaluate(() => { delete data.employees.roster_pending; render(); });
         assert.match(await text('#cert'), /Controller/);
+        if (await page.evaluate(() => data.local_controller)) {
+            assert.match(await text('#startup'), /ControllerOn this Mac/);
+            assert.match(await text('#cert'), /Browser · earliest expiry/);
+            assert.match(await text('#cert'), /Renew them manually/);
+            await page.evaluate(() => {
+                const saved = {...data.certificates};
+                Object.assign(data.certificates, {controller:now()+60*86400,proxy:now()+70*86400,browser:now()+4*86400});
+                render();
+                const warning = document.getElementById('cert').textContent.includes('Plan renewal');
+                data.certificates = saved;
+                render();
+                if (!warning) throw new Error('Missing browser renewal warning');
+            });
+        }
         assert.match(await text('#audit'), /Upstream notices/);
         assert.match(await text('#audit'), /Desktops checked[1-8]/);
         await page.evaluate(() => {
