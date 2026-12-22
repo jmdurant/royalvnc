@@ -24,7 +24,7 @@ def docker(*args):
     return call("docker", *args).strip()
 
 
-def boot(root, cfg, image):
+def boot(root, cfg, image, staged):
     token = secrets.token_hex(12)
     name = "dod-offline-" + token
     path = root.parent / "config.yaml"
@@ -102,7 +102,7 @@ def boot(root, cfg, image):
     finally:
         docker("rm", "-f", cid)
     print("step=after-boot", file=sys.stderr)
-    check(root)
+    check(root, staged=staged)
 
 
 def restore(raw, root):
@@ -144,7 +144,7 @@ def trial(image, cfg_size, expected):
         hashlib.sha256(payload).hexdigest() == expected
         and shutil.disk_usage("/dev/shm").free > len(payload) * 3
     )
-    cfg = json.loads(payload[:cfg_size])
+    cfg, staged = json.loads(payload[:cfg_size])
     require(
         cfg["server"]["listenAddress"] == "127.0.0.1:8080"
         and cfg["server"]["dataDir"] == "/var/lib/netbird"
@@ -157,13 +157,13 @@ def trial(image, cfg_size, expected):
             root = base / step
             restore(raw, root)
             print("step=schema", file=sys.stderr)
-            check(root)
+            check(root, staged=staged)
             print("step=" + step + "-ready", file=sys.stderr)
             if step == "replacement":
-                settings, n = rotate(root, cfg)
+                settings, n = rotate(root, cfg, staged=staged)
             else:
                 settings = cfg
-            boot(root, settings, image)
+            boot(root, settings, image, staged)
             shutil.rmtree(root)
     require(not docker("ps", "-aq") and not docker("volume", "ls", "-q"))
     print(json.dumps({"boots": 3, "fields": n}))

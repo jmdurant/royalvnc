@@ -29,7 +29,72 @@ def db_path(root, name):
     return path.as_uri()
 
 
-def check(root):
+def check_staged(db, staged):
+    """Only the offline drill may expect a fourth, enrolled and unrouted guest."""
+    import ipaddress
+
+    names = staged["peers"]
+    require(len(names) == 4 and len(set(names)) == 4)
+    (account,) = db.execute("SELECT id FROM accounts").fetchone()
+    peers = db.execute(
+        """SELECT id, name, ip FROM peers
+        WHERE ephemeral=0 AND account_id=? AND coalesce(user_id,'')=''
+        AND peer_status_login_expired=0 AND peer_status_requires_approval=0 AND ssh_enabled=0""",
+        (account,),
+    ).fetchall()
+    require(len(peers) == 4 and {row[1] for row in peers} == set(names))
+    addresses = set()
+    for key, name, raw in peers:
+        address = ipaddress.IPv4Address(json.loads(raw))
+        require(
+            address in ipaddress.ip_network("100.64.0.0/10")
+            and address not in addresses
+        )
+        addresses.add(address)
+        groups = db.execute(
+            """SELECT g.name FROM group_peers p LEFT JOIN groups g
+                 ON p.account_id=g.account_id AND p.group_id=g.id
+                 WHERE p.account_id=? AND p.peer_id=? ORDER BY g.name""",
+            (account, key),
+        ).fetchall()
+        role = ("frontend", "broker", "guests", "guests")[names.index(name)]
+        require(groups == [("All",), ("DOD " + role,)])
+    require(
+        not db.execute(
+            "SELECT 1 FROM groups WHERE lower(name)=lower(?)", (staged["group"],)
+        ).fetchone()
+    )
+    for table in ("routes", "network_routers", "network_resources", "networks"):
+        require(not db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone())
+    workspace, desktop = staged["hosts"]
+    expected = {
+        (workspace, "/", names[1], 8445),
+        (desktop, "/workspace", names[1], 8445),
+        (desktop, "/open", names[2], 8444),
+        (desktop, "/", names[2], 8443),
+    }
+    rows = db.execute(
+        """SELECT s.domain,t.path,p.name,t.port FROM targets t
+          JOIN peers p ON t.target_id=p.id AND p.account_id=t.account_id
+          JOIN services s ON s.id=t.service_id AND s.account_id=t.account_id
+          WHERE t.account_id=? AND p.ephemeral=0 AND t.enabled=1 AND t.target_type='peer'
+          AND t.protocol='https' AND t.access_action='inherit' AND t.skip_tls_verify=0
+          AND t.direct_upstream=0 AND t.custom_headers IS NULL AND t.path_rewrite=''
+          AND t.middlewares IS NULL AND s.enabled=1 AND s.mode='http' AND s.terminated=0
+          AND s.pass_host_header=1 AND s.proxy_cluster=? AND s.private=0
+          AND s.listen_port=0 AND s.port_auto_assigned=0 AND s.rewrite_redirects=0
+          AND s.source='permanent' AND s.source_peer='' AND s.access_groups IS NULL
+          AND s.restrictions='{}'""",
+        (account, staged["domain"]),
+    ).fetchall()
+    require(
+        len(rows) == 4
+        and set(rows) == expected
+        and db.execute("SELECT count(*) FROM targets").fetchone() == (4,)
+    )
+
+
+def check(root, *, staged=None):
     for name, expected in SCHEMAS.items():
         with closing(sqlite3.connect(db_path(root, name) + "?mode=ro", uri=True)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
@@ -53,8 +118,10 @@ def check(root):
                     db.execute(
                         "SELECT count(*) FROM peers WHERE ephemeral=0"
                     ).fetchone()
-                    == (3,)
+                    == (3 if staged is None else 4,)
                 )
+                if staged is not None:
+                    check_staged(db, staged)
                 require(db.execute("SELECT count(*) FROM services").fetchone() == (2,))
                 require(
                     not db.execute(
@@ -118,8 +185,8 @@ def fields(db, old, new):
     return count
 
 
-def rotate(root, config):
-    check(root)
+def rotate(root, config, *, staged=None):
+    check(root, staged=staged)
     result = copy.deepcopy(config)
     server = result["server"]
     require(server["store"]["engine"] == "sqlite")
@@ -139,5 +206,5 @@ def rotate(root, config):
         with db:
             db.execute("BEGIN IMMEDIATE")
             count = fields(db, old, new)
-    check(root)
+    check(root, staged=staged)
     return result, count

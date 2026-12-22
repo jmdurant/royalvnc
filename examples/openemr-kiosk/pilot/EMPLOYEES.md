@@ -217,6 +217,8 @@ The [controller review](../netbird/application_route.py) uses the existing priva
 
 The digest binds the existing and proposed roster, service plan, peer addresses, configured groups, service identities and proxy review. The extra check applies only to this single-employee addition. Pass the same `--route-review "$ROUTE_REVIEW"` option to `load` when ready for the coordinated change. Omitting it uses the regular roster preflight. No application group, membership or service is created by review. Verify the actual live route and membership separately during release.
 
+Before publishing the group or service, take a fresh controller snapshot and [rehearse recovery with the enrolled application](CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it). Keep the lab VM profile separate from the proposed deployment. Keep both employee guests stopped for the route review.
+
 ### Load, verify and release an application assignment
 
 Use [activate-roster](activate-roster) from the kiosk checkout during a planned maintenance window. **Keep the retained demo on its current assignment.** The live preflight has passed with one employee. The change and recovery drills used disposable assignments. The command handles manager changes for clinical desktops and named applications. The operator commissions the actual VM, network, controller, edge and Mac. For clinical additions, also follow [the registration and relay steps](#connect-a-second-clinical-desktop) throughout this procedure. For an employee leaving the organization, use the [removal procedure](#apply-a-secondary-employee-removal). Changing a grant for a current employee requires a separate migration.

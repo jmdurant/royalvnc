@@ -42,7 +42,31 @@ def image():
     return value
 
 
-def run(site, target, candidate, folder):
+def staged_network(site, proposed):
+    if proposed is None:
+        return None
+    require(
+        site.assignment == "https"
+        and not site.additional_desktops
+        and not site.application
+        and proposed.profiles()[:-1] == site.profiles()
+    )
+    member = proposed.profiles()[-1]
+    require(member.application and not member.provider_client)
+    return {
+        "peers": [
+            site.peer_prefix + "-frontend",
+            site.peer_prefix + "-broker",
+            site.peer_prefix + "-guests",
+            member.peer_prefix + "-guests",
+        ],
+        "hosts": [site.host("workspace"), site.host("desktop")],
+        "domain": site.domain,
+        "group": member.tester_group,
+    }
+
+
+def run(site, target, candidate, folder, *, proposed=None):
     require(
         candidate.controller_transport == "lima"
         and candidate.controller != target.controller
@@ -57,6 +81,7 @@ def run(site, target, candidate, folder):
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as tape:
         cfg = tape.extractfile(move.CONTROL + "/private/config.yaml").read()
     raw = snapshot.read(folder / "database.tar", 256 * 1024**2)
+    cfg = json.dumps([json.loads(cfg), staged_network(site, proposed)]).encode()
     payload = cfg + raw
     args = (image(), len(cfg), hashlib.sha256(payload).hexdigest())
     app = move.workspace.Workspace(candidate)
@@ -80,6 +105,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--snapshot", required=True)
+    parser.add_argument(
+        "--staged-application",
+        type=Path,
+        help="Exact proposed site for a fourth enrolled peer with no assigned service",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     site, target = move.pair()
@@ -88,7 +118,18 @@ def main():
     move.private(parent)
     with (move.BASE / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(site, target, move.deployment.load(args.candidate), parent / args.snapshot)
+        proposed = (
+            move.deployment.load(args.staged_application)
+            if args.staged_application
+            else None
+        )
+        run(
+            site,
+            target,
+            move.deployment.load(args.candidate),
+            parent / args.snapshot,
+            proposed=proposed,
+        )
 
 
 if __name__ == "__main__":

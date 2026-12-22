@@ -98,6 +98,19 @@ python3 -B -m pilot.controller_restore --candidate "$CANDIDATE" --snapshot "$SNA
 
 The operator rechecks the snapshot and streams the private configuration and database files into Linux shared memory. Three temporary servers boot in sequence with no external network, host ports or Docker logs. Each must serve discovery over its own loopback. The second boot uses three new secrets and the third restores the original inputs. Require the encrypted field checks and scratch cleanup to pass. This drill does not exercise public DNS, a Google login, the manager or loss of the whole Mac.
 
+### Rehearse with an enrolled application before publishing it
+
+After enrolling one extra application VM, capture a fresh snapshot and verify it as above. Use `LAB` for the dedicated empty controller VM profile described above and `CANDIDATE` for the proposed employee deployment from the [application review](EMPLOYEES.md#match-the-current-tester-to-one-proposed-application). These are different files. Run from the kiosk checkout.
+
+```sh
+python3 -B -m pilot.controller_restore --candidate "$LAB" --snapshot "$SNAPSHOT" \
+  --staged-application "$CANDIDATE"
+```
+
+The default drill still requires three permanent peers. This option checks exactly four against the two profiles. It verifies distinct NetBird addresses, the expected peer groups, the absence of the proposed access group and the original two HTTPS services with exactly four targets. Unexpected network routes, routers or resources stop the drill. A failure at `step=schema` can indicate a changed assignment. Check the snapshot and profiles before retrying. Never remove a peer to make an old drill pass.
+
+Only the isolated VM uses this option. The live key rotation procedure below still requires the original three-peer layout. After publication the new service, membership and rollback need separate validation.
+
 ### Rotate keys and controller trust
 
 Use only on the transferred single-desktop pilot with the reviewed NetBird 0.85.2 image and database layout. Schedule downtime, keep testers out and suspend other administration. Run the drill first. Keep the desktop **asleep** during key maintenance. The first command checks readiness. The second changes credentials and invalidates existing controller cookies.

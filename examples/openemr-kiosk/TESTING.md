@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 recovery before application access
+
+The [isolated restore drill](pilot/CONTROLLER-MOVE.md#rehearse-with-an-enrolled-application-before-publishing-it) initially stopped at the peer count. The application had enrolled after the original three-peer snapshot. Verified all five databases in both backups. The original snapshot passed the default drill. The new one still stopped before boot without an explicit proposal, then passed with the matching application profile. Both successful runs booted the pinned NetBird server on the separate Linux VM from original, rotated and restored inputs. Each verified ten encrypted fields and three signed-out discovery responses and removed the temporary containers and scratch files.
+
+Afterward the retained Mac passed all 19 health checks, the one-desktop roster check, five signed-out route checks and Google discovery. The live keys and services stayed unchanged. Both backups are on the same Mac. Google sign-in to two tiles, withdrawal of the new service and recovery after losing the Mac remain open.
+
 ## December 22 application route review
 
 The [controller and manager comparison](pilot/EMPLOYEES.md#match-the-current-tester-to-one-proposed-application) passed on the retained Mac. The existing Google tester owned the proposed application assignment. Both NetBird guests were offline. The saved frontend, broker route, peer address, original guest assignment, proposed application, enabled network, staged proxy and live Directory approvals agreed. The new group name was available. The controller had two active services and one connected proxy.
