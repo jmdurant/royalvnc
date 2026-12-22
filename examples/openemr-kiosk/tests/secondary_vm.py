@@ -15,7 +15,7 @@ from uuid import UUID
 
 import clinic_guests as lab
 
-from pilot import deployment, guest_network
+from pilot import deployment, guest_network, secondary_network
 from pilot.guest_network import check, output
 
 ROOT = Path("/root/dod-application-lab")
@@ -243,6 +243,32 @@ def provider_session(vm):
         print("PASS stopped and retained offline provider VM", flush=True)
 
 
+def persistent(net):
+    """Never take ownership of the manager's network, even if the relay is down."""
+    vm = str(net.member.vmid)
+    pin = secondary_network.PINS / (vm + ".json")
+    if not pin.exists() and not pin.is_symlink():
+        return False
+    managed = secondary_network.load(vm)
+    check(managed.member == net.member, "Different network profile")
+    for role in ("bridge", "relay"):
+        check(
+            output("systemctl", "is-active", f"dod-secondary-{role}@{vm}.service")
+            == "active",
+            "Check the manager network service",
+        )
+    secondary_network.check_listeners(net)
+    return True
+
+
+def verify_link(net, managed, running):
+    if not managed:
+        net.verify(running=running)
+        return
+    guest_network.check_bridge(*net.args, str(net.member.vmid) if running else None)
+    secondary_network.check_listeners(net)
+
+
 def run(site, record, session, provider):
     check(site.fingerprint() == record["site"], "Primary profile changed")
     cfg = profile(site, record["row"])
@@ -252,18 +278,23 @@ def run(site, record, session, provider):
     lab.stopped(vm)
     check(record["uuid"] == pinned(member), "Different application guest")
     print("Checked dedicated clone", vm, "and", member.bridge, flush=True)
-    net.open()
+    managed = persistent(net)
+    if managed:
+        verify_link(net, True, False)
+        print("Using persistent manager network", flush=True)
+    else:
+        net.open()
     try:
         output("qm", "start", vm, timeout=75)
-        net.verify(running=True)
+        verify_link(net, managed, True)
         lab.await_boot(vm)
-        net.verify(running=True)
+        verify_link(net, managed, True)
         verify_guest(member, record["uuid"])
         if session:
             import secondary_session
 
             secondary_session.launch(net, ROOT, record["uuid"], guest, provider)
-            net.verify(running=True)
+            verify_link(net, managed, True)
     finally:
         if output("qm", "status", vm) == "status: running":
             check(record["uuid"] == pinned(member), "Wrong guest on cleanup")
@@ -271,11 +302,19 @@ def run(site, record, session, provider):
                 "qm", "shutdown", vm, "--timeout", "95", "--forceStop", "0", timeout=110
             )
         lab.stopped(vm)
-        net.close()
-        print(
-            "PASS retained stopped application clone, removed private bridge and listeners",
-            flush=True,
-        )
+        if managed:
+            check(persistent(net), "Missing manager network")
+            verify_link(net, True, False)
+            print(
+                "PASS stopped application clone with persistent bridge and listeners",
+                flush=True,
+            )
+        else:
+            net.close()
+            print(
+                "PASS retained stopped application clone, removed private bridge and listeners",
+                flush=True,
+            )
 
 
 def main():

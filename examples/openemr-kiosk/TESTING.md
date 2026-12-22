@@ -1,5 +1,21 @@
 # OpenEMR workspace test record
 
+## December 22 persistent secondary network
+
+Installed [the manager bridge and relay](pilot/EMPLOYEES.md#keep-a-secondary-network-across-boots) for the retained unassigned application guest. The pin was derived from the private receipt and the current deployment. Service verification, full network teardown and recreation, disabling and reinstallation all passed while the VM was stopped. After a controlled exit of the lab relay child, systemd restarted the service and restored the exact listener set without replacing the bridge. The manager and Mac have not been rebooted in this exercise.
+
+The application ran alone, then beside the retained networkless Flutter VM. The guest verified the pinned controller certificate. There was no default route, and connections to the clinic, Proxmox API and broker ports on the gateway were refused. The test used temporary WireGuard peers and synthetic access decisions. Both launches refused the wrong account and duplicate starts. The real NetBird route and Google chooser remain unverified for two applications.
+
+| Observation | Application alone | With Flutter running |
+| --- | ---: | ---: |
+| Application request to verified Chromium dashboard, including probes | 5.66 s | 5.60 s |
+| Application withdrawal to observed profile cleanup | 3.65 s | 1.76 s |
+| Flutter first frame from the web probe | — | 1,763 ms |
+| Synthetic staff session saved | — | 2,001 ms |
+| Flutter kiosk memory | — | 644 MiB |
+
+The concurrent run reused the verified Build Customizer provider at `/staff/`. These observations exclude VM boot, the offline guest's network setup wait and external login. The provider grant and service invocation matched before and after the application session. The test removed the temporary interface and both VMs shut down. The manager retained the private bridge and its controller relay, with all 18 VMs stopped. The Python suite passed 367 tests. The operator's live assignment did not change.
+
 ## December 22 employee access controls
 
 Ran the [disposable pair with Chrome](sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) against two active provider registrations. Chrome exercised the local HTTP console, including cancellation, a mismatched address, a fresh confirmation, five viewport widths and readback. The test used synthetic Google decisions, a local copy of the manager records and the actual suspension and roster writers. OpenEMR and MariaDB processed the searches and token revocation.

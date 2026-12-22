@@ -251,12 +251,16 @@ class GuestNetwork:
         services = listeners(self.member, clinic_dir)
         create_bridge(*self.args)
         try:
-            for port, target in services:
-                self.proxies.append(relay(self.ns, self.member.gateway, port, target))
+            self.start_relays(services)
             self.verify(running=False)
         except BaseException:
             self.close()
             raise
+
+    def start_relays(self, services):
+        check(not self.proxies, "Relay already running")
+        for port, target in services:
+            self.proxies.append(relay(self.ns, self.member.gateway, port, target))
 
     def verify(self, *, running):
         check_bridge(*self.args, str(self.member.vmid) if running else None)
@@ -265,10 +269,13 @@ class GuestNetwork:
             "Private relay failed",
         )
 
-    def close(self):
+    def stop_relays(self):
         for proc in self.proxies:
             if proc.poll() is None:
                 proc.terminate()
             proc.wait(timeout=10)
         self.proxies.clear()
+
+    def close(self):
+        self.stop_relays()
         release_bridge(*self.args)

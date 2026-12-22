@@ -7,8 +7,9 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
-from pilot import deployment
+from pilot import deployment, secondary_network
 from pilot import guest_network as network
 from proxmox import provision
 
@@ -102,6 +103,109 @@ class SecondaryTests(unittest.TestCase):
         self.assertEqual(network.listeners(self.member), [(port, f"127.0.0.1:{port}")])
         with self.assertRaises(ValueError):
             network.listeners(self.member, self.root)
+
+    def test_persistent_pin_requires_same_site_label_and_clone(self):
+        site = self.site.profiles()[0]
+        row = self.site.settings()["additional_desktops"][0]
+        record = {"row": row, "site": site.fingerprint(), "uuid": str(uuid4())}
+        with patch.object(secondary_network, "private", return_value=record):
+            net, pin = secondary_network.resolve(site, self.member.desktop, True)
+            self.assertEqual(net.member, self.member)
+            self.assertEqual(pin["uuid"], record["uuid"])
+            self.assertEqual(pin["member"], self.member.fingerprint())
+            with self.assertRaises(ValueError):
+                secondary_network.resolve(self.site, self.member.desktop, True)
+            for label in (site.desktop, "invalid", "../reports"):
+                with self.assertRaises(ValueError):
+                    secondary_network.resolve(site, label, True)
+            for update in ({"site": "x"}, {"uuid": "bad"}):
+                with patch.dict(record, update), self.assertRaises(ValueError):
+                    secondary_network.resolve(site, self.member.desktop, True)
+
+        m = self.member
+        vm = str(m.vmid)
+        fields = {
+            **self.net,
+            "agent": "enabled=1",
+            "name": m.guest,
+            "smbios1": "uuid=" + pin["uuid"],
+            "scsi0": f"local:{m.template}/base-{m.template}-disk-1.qcow2/{vm}/vm-{vm}-disk-1.qcow2,size=9G",
+        }
+
+        def output(*_):
+            return "\n".join(f"{key}: {value}" for key, value in fields.items())
+
+        with (
+            patch.object(secondary_network, "output", side_effect=output),
+            patch.object(network, "verify_exclusive") as exclusive,
+        ):
+            secondary_network.verify_clone(net, pin)
+            for edit in (
+                {"lock": "clone"},
+                {"smbios1": "uuid=" + str(uuid4())},
+                {"name": "another"},
+                {"net1": "virtio,bridge=vmbr0"},
+                {"sshkeys": "extra"},
+                {"ipconfig0": "ip=dhcp"},
+                {"scsi0": "other"},
+                {"onboot": "1"},
+            ):
+                with patch.dict(fields, edit), self.assertRaises(ValueError):
+                    secondary_network.verify_clone(net, pin)
+            exclusive.assert_called_once_with(m)
+
+    def test_manager_service_only_accepts_the_expected_listeners(self):
+        net = network.GuestNetwork(self.site, self.member.desktop)
+
+        def listener(port):
+            return f"LISTEN 0 32 {net.member.gateway}:{port} 0.0.0.0:*"
+
+        expected = listener(self.member.controller_port)
+        with patch.object(secondary_network, "output", return_value=expected) as read:
+            secondary_network.check_listeners(net)
+            for bad in (
+                "",
+                expected + "\n" + listener(self.member.clinic_port),
+                expected.replace(net.member.gateway, "0.0.0.0"),
+            ):
+                read.return_value = bad
+                with self.assertRaises(ValueError):
+                    secondary_network.check_listeners(net)
+        east = deployment.Desktop(
+            "east", 3457, "10.26.0.5", "east-clinician", "Staff east"
+        )
+        cfg = replace(self.site, additional_desktops=(east,))
+        clinical = network.GuestNetwork(cfg, east.desktop)
+        self.assertEqual(
+            secondary_network.services(clinical)[-1],
+            (cfg.clinic_port, str(secondary_network.CLINIC / f"{east.vmid}.sock")),
+        )
+        with (
+            patch.object(secondary_network, "output", return_value=expected),
+            self.assertRaises(ValueError),
+        ):
+            secondary_network.check_listeners(clinical)
+
+    def test_manager_will_not_release_a_connected_bridge(self):
+        net = network.GuestNetwork(self.site, self.member.desktop)
+        with (
+            patch.object(network, "devices", return_value=self.root),
+            patch.object(network, "check_bridge") as bridge,
+            patch.object(
+                secondary_network, "output", return_value="status: stopped"
+            ) as status,
+        ):
+            secondary_network.check_link(net, stopped=True)
+            bridge.assert_called_once_with(*net.args, None)
+            status.return_value = "status: running"
+            with self.assertRaises(ValueError):
+                secondary_network.check_link(net, stopped=True)
+            status.return_value = "status: stopped"
+            (self.root / f"tap{self.member.vmid}i0").touch()
+            with self.assertRaises(ValueError):
+                secondary_network.check_link(net, stopped=True)
+            secondary_network.check_link(net)
+            bridge.assert_called_with(*net.args, str(self.member.vmid))
 
     def test_clinical_relay_failure_releases_first_socket_and_bridge(self):
         clinic = deployment.Desktop(

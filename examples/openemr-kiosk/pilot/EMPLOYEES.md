@@ -143,7 +143,25 @@ Review the `desktops` list, including every callback, peer name, VM permission p
 
 The limit is eight profiles including the primary, matching the scheduled start list. It does not represent measured capacity. **Keep the live pilot on its current profile.** The [two-profile drill](../TESTING.md#december-21-commissioned-profile-checks) uses isolated VMs.
 
-Each additional VM uses a private bridge named `vmbr<vmid>`, a static address and its own isolated network namespace. There is no default route or external DNS resolver. The same site gateway address can appear in separate namespaces. Only the controller relay is available to an application. A clinical guest also requires an individual clinic socket. Never share the primary DHCP bridge or clinic relay. The [full clone option](../proxmox/README.md#stage-an-additional-desktop) stages a stopped VM. Persistent network startup, NetBird enrollment and verified browser sessions are still required for cutover.
+Each additional VM uses a private bridge named `vmbr<vmid>`, a static address and its own isolated network namespace. There is no default route or external DNS resolver. The same site gateway address can appear in separate namespaces. Only the controller relay is available to an application. A clinical guest also requires an individual clinic socket. Never share the primary DHCP bridge or clinic relay. The [full clone option](../proxmox/README.md#stage-an-additional-desktop) stages a stopped VM. Before cutover, check network startup, NetBird enrollment and browser sessions independently.
+
+### Keep a secondary network across boots
+
+The [installer](install-secondary-network) runs from the Mac over the existing pinned manager SSH link. It reuses the guest profile, saved VM identity and bridge checks. Use a stopped VM, current Mac and manager profiles, and an idle maintenance window. For the isolated application test, use the existing lab receipt created in [Test the secondary VM](#test-the-secondary-vm). Set `LABEL` to the desktop label from that receipt.
+
+```sh
+python3 -B pilot/install-secondary-network install --lab "$LABEL"
+python3 -B pilot/install-secondary-network check --lab "$LABEL"
+python3 -B pilot/install-secondary-network restart --lab "$LABEL"
+python3 -B tests/check-secondary session "$LABEL"
+python3 -B pilot/install-secondary-network check --lab "$LABEL"
+```
+
+The manager saves a root-only pin in `/etc/dod-workspace/networks/<vmid>.json`. The enabled `dod-secondary-relay@<vmid>.service` pulls in `dod-secondary-bridge@<vmid>.service` before guest startup. The relay runs independently of the VM and can restart without rebuilding its bridge. A different clone UUID, profile, network or bridge owner stops startup. The VM itself stays on demand. This does not enroll a peer, enable an external route or grant anyone access.
+
+Run `check` after the next manager boot. Run `restart` only while the guest is stopped to exercise network teardown and creation. For rollback, run `python3 -B pilot/install-secondary-network stop --lab "$LABEL"`. The bridge and relay stop, boot activation is disabled, and the pin and VM remain. Use `install` to bring back the same network. Different installed code or pins require a separate drained change. Keep the prior files with the deployment backup. Never replace a live pin to repurpose a guest.
+
+For an already commissioned secondary profile, omit `--lab`. This mode reads the full assignment set and has not yet been tested on an enrolled secondary guest. It requires that guest's dedicated VM assignment and the corresponding manager profile. Clinical guests use a per-VM socket at `/run/dod-clinic-guests/<vmid>.sock`. Its private clinic connection must be installed and tested separately. The network check verifies listener topology only. Keep access closed until the clinic and NetBird checks pass.
 
 ### Test the secondary VM
 
@@ -170,7 +188,7 @@ python3 -B pilot/check-employee-routes --installed
 python3 -B pilot/workspace.py check
 ```
 
-Expect both lab VMs to finish stopped and the temporary bridge and listeners to be gone. If cleanup fails, inspect the saved UUID, VM status, bridge ports and namespace processes before retrying. Keep the live assignment separate.
+Expect both lab VMs to finish stopped. The test removes temporary tunnels and listeners. It preserves the manager's bridge and controller relay when the persistent network is installed. Otherwise the temporary bridge is removed too. If cleanup fails, inspect the saved UUID, VM status, bridge ports and namespace processes before retrying. Keep the live assignment separate.
 
 ### Check NetBird routes before a cutover
 
