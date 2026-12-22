@@ -194,7 +194,8 @@ function render() {
     }
     const issue = !a.scheduled || a.overdue || !fresh(a.packages_checked,26*3600) || !fresh(a.upstream_checked,7*3600);
     const oldInventory = a.inventory_overdue || !fresh(a.inventory_collected,26*3600);
-    const review = a.review || oldInventory || !a.live || !a.release_labelled;
+    const kernelsComplete = a.kernels_tracked === a.desktops;
+    const review = a.review || oldInventory || !a.live || !a.release_labelled || !kernelsComplete;
     item(audit,'span',issue?'Check schedule and feeds':review?'Review required':'Checks current',
         'tag '+(issue?'bad':review?'warn':'good'));
     row(audit,'Desktops checked',a.desktops);
@@ -203,11 +204,17 @@ function render() {
     row(audit,a.desktops>1?'Oldest Debian and CISA scan':'Debian and CISA scan',date(a.packages_checked));
     row(audit,'Known exploited catalog matches',a.kev_matches.toLocaleString(),a.kev_matches?'warn':'');
     row(audit,'Matches with fixes',a.fixable_matches.toLocaleString());
+    if (kernelsComplete) {
+        row(audit,'Of those, on booted kernels',a.running_kernel_fixable.toLocaleString());
+        row(audit,'Booted kernel catalog matches',a.running_kernel_kev.toLocaleString(),a.running_kernel_kev?'warn':'');
+    } else {
+        row(audit,'Booted kernels identified',a.kernels_tracked+' of '+a.desktops,'warn');
+    }
     row(audit,'Upstream check',date(a.upstream_checked));
     row(audit,'Upstream notices',a.upstream_changed+' changed · '+a.upstream_tracked+' tracked');
     if(a.reboot_pending) row(audit,'Guest restart','Pending','warn');
     if(!a.release_labelled) row(audit,'Image promotion','No release label','warn');
-    item(audit,'p','Source matches need review against installed binaries. No updates are applied by this monitor.','note');
+    item(audit,'p','Totals include installed fallback kernels. Booted versions reflect the last inventory. Review source matches against installed binaries. This monitor never installs updates.','note');
 }
 id('reload').addEventListener('click',()=>location.reload());
 if(data) {

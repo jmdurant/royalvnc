@@ -520,6 +520,8 @@ The dashboard shows how many assigned desktops supplied live inventories at the 
 
 These checks exclude the manager, templates, unassigned guests, the Mac and controller. A source match needs review against the architecture, shipped binaries and configuration. Inspect unmatched sources separately. A guest without a commissioned release label may be monitored but cannot be promoted. No package installation or image switch is scheduled. To suspend monitoring, disable both timers with `sudo systemctl disable --now dod-pilot-audit@{watch,refresh}.timer` in Bash on the manager. Keep the scan history for recovery.
 
+The package panel breaks out matches for each guest's booted Linux source revision at inventory time. The installed totals retain matches for older fallback kernels. If the monitor cannot identify a running kernel or match its source, it reports partial coverage and requests review. See the [offline kernel rehearsal](../proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update).
+
 ## Prepare an assigned desktop before a shift
 
 Use the [employee administration procedure](EMPLOYEES.md) to compare the configured assignment, Directory decision, active broker and pre-warm list before relying on a schedule.

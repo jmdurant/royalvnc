@@ -118,6 +118,30 @@ def assigned(site, label=None):
     return desks
 
 
+def kernel_counts(reports):
+    """Keep fallback kernels in totals while distinguishing the booted revision."""
+    tracked = matches = fixes = 0
+    for report in reports:
+        snap = report["snapshot"]
+        running = snap.get("kernel_source")
+        if (
+            not running
+            or ["linux", running] not in snap["sources"]
+            or "linux" in report["unmatched_sources"]
+        ):
+            continue
+        tracked += 1
+        for f in report["findings"]:
+            if f["source"] == "linux" and f["installed"] == running:
+                matches += int(f["known_exploited"])
+                fixes += bool(f["fixed"])
+    return {
+        "kernels_tracked": tracked,
+        "running_kernel_kev": matches,
+        "running_kernel_fixable": fixes,
+    }
+
+
 def status(profile, label=None):
     """Report only counts and oldest timestamps. Never return identity or inventory."""
     site = deployment.load(deployment.MANAGER, owner=0)
@@ -138,6 +162,7 @@ def status(profile, label=None):
         "Incomplete advisory state",
     )
     reports = [checked_report(d, last, now) for d in desks.values()]
+    kernels = kernel_counts(reports)
     checked = min(r["checked"] for r in reports)
     collected = min(r["collected"] for r in reports)
     live = sum(r["live"] for r in reports)
@@ -160,6 +185,7 @@ def status(profile, label=None):
         )
     return {
         "timers": timers,
+        **kernels,
         "overdue": overdue,
         "desktops": len(reports),
         "live_inventories": live,
@@ -179,6 +205,7 @@ def status(profile, label=None):
         "review": bool(
             notices["changed"]
             or (label is None and last["alerts"])
+            or kernels["kernels_tracked"] != len(reports)
             or any(fleet.needs_review(r) for r in reports)
         ),
     }

@@ -108,6 +108,9 @@ def advisories(data):
     if not (
         1 <= count(data["desktops"]) <= 8
         and count(data["live_inventories"]) <= data["desktops"]
+        and count(data["kernels_tracked"]) <= data["desktops"]
+        and count(data["running_kernel_kev"]) <= count(data["kev_matches"])
+        and count(data["running_kernel_fixable"]) <= count(data["fixable_matches"])
         and (data["live_inventories"] == data["desktops"]) == flag(data["live"])
     ):
         raise ValueError("Inconsistent desktop coverage")
@@ -119,6 +122,9 @@ def advisories(data):
                 "packages_checked",
                 "desktops",
                 "live_inventories",
+                "kernels_tracked",
+                "running_kernel_kev",
+                "running_kernel_fixable",
                 "upstream_checked",
                 "inventory_collected",
                 "kev_matches",

@@ -351,13 +351,49 @@ def wait_for_pair(vms, timeout=240):
                 break
 
 
-def check_browsers(vms, versions):
-    identities = []
-    for vm, version in zip(vms, versions, strict=True):
-        require(re.fullmatch(r"[0-9][a-zA-Z0-9.+~-]+", version), "Invalid version")
-        values = run(
+def check_kernels(vms, releases):
+    for vm, release in zip(vms, releases, strict=True):
+        require(
+            re.fullmatch(r"[0-9][a-zA-Z0-9.+~-]+", release), "Invalid kernel release"
+        )
+        rows = run(
             vm,
             r"""
+stopped
+[[ ! -e /run/reboot-required && -z $(dpkg --audit) ]]
+kernel=$(uname -r)
+[[ -s /boot/vmlinuz-$kernel && -s /boot/initrd.img-$kernel ]]
+grep -Fq "vmlinuz-$kernel" /boot/grub/grub.cfg
+echo "$kernel"
+for pkg in "linux-image-$kernel" linux-image-cloud-arm64; do
+    dpkg-query -W -f='${db:Status-Status} ${Version}\n' "$pkg"
+done
+""",
+            label="boot verification",
+        )
+        require(
+            len(rows) == 3
+            and rows[0] == release
+            and rows[1] == rows[2]
+            and re.fullmatch(r"installed [0-9][a-zA-Z0-9.+~-]+", rows[1]),
+            f"Unexpected VM {vm} booted kernel or metapackage",
+        )
+        print(f"PASS VM {vm} booted {release} with matching metapackage", flush=True)
+
+
+def check_browsers(vms, versions):
+    identities = [
+        check_browser(vm, version) for vm, version in zip(vms, versions, strict=True)
+    ]
+    require(len(set(identities)) == 2, "Shared host key")
+    print("PASS distinct SSH host keys", flush=True)
+
+
+def check_browser(vm, version):
+    require(re.fullmatch(r"[0-9][a-zA-Z0-9.+~-]+", version), "Invalid version")
+    values = run(
+        vm,
+        r"""
 stopped
 [[ -z $(dpkg --audit) ]]
 for pkg in chromium chromium-common chromium-sandbox; do
@@ -366,19 +402,17 @@ done
 chromium --version
 sha256sum /etc/ssh/ssh_host_ed25519_key.pub | cut -c1-64
 """,
-            label="image verification",
-        )
-        require(
-            len(values) == 5
-            and values[:3] == ["installed " + version] * 3
-            and values[3].startswith("Chromium " + version.split("-")[0] + " ")
-            and re.fullmatch("[a-f0-9]{64}", values[-1]),
-            f"Unexpected VM {vm} browser or SSH host key",
-        )
-        identities.append(values[-1])
-        print(f"PASS VM {vm} Chromium {version} and clean package state", flush=True)
-    require(len(set(identities)) == 2, "Shared host key")
-    print("PASS distinct SSH host keys", flush=True)
+        label="image verification",
+    )
+    require(
+        len(values) == 5
+        and values[:3] == ["installed " + version] * 3
+        and values[3].startswith("Chromium " + version.split("-")[0] + " ")
+        and re.fullmatch("[a-f0-9]{64}", values[-1]),
+        f"Unexpected VM {vm} browser or SSH host key",
+    )
+    print(f"PASS VM {vm} Chromium {version} and clean package state", flush=True)
+    return values[-1]
 
 
 def shutdown(vms):
@@ -677,6 +711,12 @@ if __name__ == "__main__":
         help="Sample QEMU resident memory and huge pages after each observation",
     )
     parser.add_argument(
+        "--expect-kernel",
+        nargs=2,
+        metavar=("FIRST", "SECOND"),
+        help="Require the two expected cloud kernel releases and matching metapackages",
+    )
+    parser.add_argument(
         "--expect-browser",
         nargs=2,
         metavar=("FIRST", "SECOND"),
@@ -697,6 +737,8 @@ if __name__ == "__main__":
         "Expected two VM IDs",
     )
     wait_for_pair(args.vms)
+    if args.expect_kernel:
+        check_kernels(args.vms, args.expect_kernel)
     if args.expect_browser:
         check_browsers(args.vms, args.expect_browser)
     check(args.vms, args.provider, args.rounds, memory=args.memory)

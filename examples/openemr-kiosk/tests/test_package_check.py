@@ -61,7 +61,7 @@ class PackageCheckTests(unittest.TestCase):
             "kernel_source": "6.12",
             "reboot": False,
             "packages": {"chromium": "159"},
-            "sources": [["chromium", "159"]],
+            "sources": [["chromium", "159"], ["linux", "6.12"]],
         }
         self.envelope = {
             "exited": 1,
@@ -291,6 +291,36 @@ class PackageCheckTests(unittest.TestCase):
             "UnitFileState": "enabled",
             "Result": "success",
         }[args[4]]
+
+    def test_booted_revisions_exclude_fallbacks_and_unmatched_sources(self):
+        fallback = ["linux", "6.10"]
+        current = self.snapshot["kernel_source"]
+        report = {
+            "snapshot": {
+                **self.snapshot,
+                "sources": [*self.snapshot["sources"], fallback],
+            },
+            "unmatched_sources": [],
+            "findings": [
+                {"source": s, "installed": v, "known_exploited": True, "fixed": "9"}
+                for s, v in (("linux", current), fallback, ("other", current))
+            ],
+        }
+        counts = audit.kernel_counts(
+            [
+                report,
+                report | {"unmatched_sources": ["linux"]},
+                report | {"snapshot": self.snapshot | {"kernel_source": None}},
+            ]
+        )
+        self.assertEqual(
+            counts,
+            {
+                "kernels_tracked": 1,
+                "running_kernel_kev": 1,
+                "running_kernel_fixable": 1,
+            },
+        )
 
     def test_cached_inventory_distinct_from_scan_and_timer_failure(self):
         self.save(inventory_age=28 * 3600)

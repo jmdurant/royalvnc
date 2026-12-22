@@ -34,11 +34,19 @@ async function check() {
         assert.match(await text('#audit'), /Upstream notices/);
         assert.match(await text('#audit'), /Desktops checked[1-8]/);
         await page.evaluate(() => {
-            Object.assign(data.advisories, {desktops:2,live_inventories:1,live:false});
+            Object.assign(data.advisories, {desktops:2,live_inventories:1,live:false,kernels_tracked:1});
             render();
         });
         assert.match(await text('#audit'), /1 live · 1 cached/);
         assert.match(await text('#audit'), /Oldest inventory/);
+        assert.match(await text('#audit'), /Booted kernels identified1 of 2/);
+        assert.doesNotMatch(await text('#audit'), /Of those, on booted kernels/);
+        await page.evaluate(() => {
+            Object.assign(data.advisories, {kernels_tracked:2,running_kernel_fixable:2,running_kernel_kev:1});
+            render();
+        });
+        assert.match(await text('#audit'), /Of those, on booted kernels2/);
+        assert.match(await text('#audit'), /Booted kernel catalog matches1/);
         assert.doesNotMatch(await text('#audit'), /Checks current/);
         assert.match(await text('#storage'), /Mac volume hosting the VM/);
         assert.match(await text('#storage'), /Proxmox image storage/);

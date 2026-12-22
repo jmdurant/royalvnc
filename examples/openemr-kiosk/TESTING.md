@@ -1,5 +1,45 @@
 # OpenEMR workspace test record
 
+## December 22 offline kernel rehearsal
+
+The [Arm64 kernel drill](proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update) used the existing combined template 110, checked against its recorded SHA-256. The retained recovery guest 111 booted with no network, reported 530 packages, a clean package audit and the old cloud kernel, then shut down. Its inventory matched the new clone 116 before installation. These numbers refer to this run only.
+
+Verified the Debian security release signatures, validity window and SHA-256 of the Arm64 index. Both reviewed archive digests matched the signed metadata. The first preflight on the clone stopped before boot when Proxmox represented the memory setting as a string. After accepting the same exact numerical value in either representation, revalidated the same clone and resumed the steps on the manager. No second clone was allocated.
+
+The offline APT simulation selected only the new cloud kernel and its metapackage. Installation retained the old kernel and initramfs and both GRUB entries. After a clean shutdown and boot, the VM reported the expected new kernel source revision, no pending reboot, the same Chromium and no other binary package changes. The test VM shut down and the template checksum still matched. The physical Mac and manager stayed up.
+
+Both scans used Debian tracker data dated December 22 at 07:10:26 UTC and CISA KEV catalog 2026.12.18.
+
+| Observation | Before | After |
+| --- | ---: | ---: |
+| Booted kernel source revision | 6.12.111-1 | 6.12.122-1 |
+| Source matches for the booted kernel | 4,092 | 403 |
+| Booted kernel matches with a listed fix | 3,689 | 0 |
+| Booted kernel KEV matches | 0 | 0 |
+| Installed source matches with a listed fix | 3,798 | 3,798 |
+| Installed KEV matches | 1 | 1 |
+
+The installed total includes the original kernel retained for recovery. The running-kernel count identifies only the booted source version at collection time. These are source matches and require applicability review. The operator monitor now reports both views. The real Mac status page passed the five-width Chrome test, including the partial coverage display.
+
+### Paired Flutter starts after updating the kernel
+
+Ran the [networkless provider exercise](tests/OFFLINE-PAIR.md#run-the-current-provider) twice in parallel with an independent restart per VM between rounds. Verified both booted releases and inventories, identical Chromium 156.0.8078.159-1~deb13u1 and the same Build Customizer release at `/staff/`. Both guests had one virtual CPU. The updated guest had 1,280 MiB and the recovery guest had 1,152 MiB. This tests compatibility. The different memory allocations and small sample preclude attributing any timing difference to the kernel.
+
+| Start | Guest | Flutter first frame | Synthetic staff saved | Service start to probe |
+| --- | --- | ---: | ---: | ---: |
+| First simultaneous | Updated | 62.068 s | 63.007 s | 69.423 s |
+| First simultaneous | Recovery | 62.381 s | 62.893 s | 72.360 s |
+| Independent restart | Updated | 8.866 s | 9.613 s | 19.588 s |
+| Independent restart | Recovery | 8.401 s | 11.778 s | 14.891 s |
+| Second simultaneous | Updated | 4.195 s | 6.730 s | 9.565 s |
+| Second simultaneous | Recovery | 9.750 s | 10.142 s | 13.922 s |
+
+All six starts showed clean browser state. Restarting either kiosk preserved the other session. The final checks found no remaining profile, grant, listener or runtime override. The slow first start remains unexplained. These measurements exclude VM boot and use synthetic local staff identities. Live Google sign-in, MFA and time to a usable clinic require a separate test.
+
+Both test VMs shut down and were retained. The updated clone occupied 260 MiB of its own image directory, excluding the shared base and ISO. Rechecked the source checksum and exact package changes. All 19 Proxmox entries were stopped. The pilot passed its health, signed-out route and TLS checks with one eligible employee, no maintenance holds and a current cached inventory. The full Python suite passed 387 tests.
+
+Only the isolated clone received an update. The enrolled image and source template remain at the previous kernel. No GRUB fallback boot, promotion or automated rollout was performed.
+
 ## December 22 desktop package monitoring
 
 The [pilot monitor](pilot/SETUP.md#schedule-advisory-checks) now checks every configured assignment. It records the reviewed inventory fingerprint per asset and marks the run incomplete if a desktop lacks both an inventory and a validated cache. The operator page shows counts, age and live versus cached coverage. Use the [browser procedure](MAINTENANCE.md#rehearse-a-browser-update-on-the-retained-pilot) for a reviewed Chromium transaction.

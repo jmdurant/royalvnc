@@ -88,3 +88,50 @@ The comparison checks installed package names, exactly which binary versions cha
 Follow the [pair procedure](../tests/OFFLINE-PAIR.md#run-the-current-provider) with the same verified Customizer release on both sides. Include `--expect-browser "$NEW_VERSION" "$RECOVERY_VERSION"` using the approved new and previous full package versions, plus `--shutdown`. Preserve failed attempts as well as successful repeats. Verify shutdown, service cleanup and both original and candidate template checksums.
 
 The drill proves that an older image can still supply an isolated replacement guest. A real [fleet replacement](../maintenance/README.md#replace-one-workspace) additionally requires current image approval, fresh peer and machine credentials, drain, controlled routing, an authorized user, media and rollback verification. Do not point an employee at the recovery clone or restore a revoked identity.
+
+## Rehearse a kernel update
+
+The [Arm64 kernel rehearsal](../tests/kernel_rehearsal.py) operates on a new linked clone. Keep the source template and the recovery guest. Only the new clone boots and receives packages. Leave the Mac, manager kernel, provisioner default and assigned images in place. The clone receives first-boot identities so it must stay an isolated test machine.
+
+1. Verify the unassigned Debian 13 Arm64 template and its recorded root disk SHA-256. Use the current [storage check](../pilot/README.md#operator-dashboard). Allow at least 10 GiB free on the manager and check the guest's free boot and root space. Pause prewarming and wait for all desktops to stop. Use the pinned Mac connection to the Proxmox manager. From the kiosk checkout copy the rehearsal and its dependencies to a new private directory.
+
+```bash
+set -eo pipefail
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
+  tests/{kernel_rehearsal,offline_pair,image_inventory,clinic_guests}.py \
+  pilot/{guest_network,browser_update}.py \
+  proxmox/{__init__,provision,image_update,image_guest}.py \
+  maintenance/{__init__,advisories,guest}.py |
+  limactl shell --workdir=/tmp "$MANAGER" -- sudo -n bash -ec '
+    umask 077
+    dir=$(mktemp -d /root/dod-kernel.XXXXXXXX)
+    cd "$dir"
+    tar --no-same-owner -xf -
+    echo "$dir"
+  '
+```
+
+2. On the manager, work as root in that directory. Require `sqv`, the Debian archive keyring, `python3-apt`, `genisoimage` and the Proxmox tools. Use current authenticated APT metadata including the uncompressed Arm64 security Packages file. Inspect `apt-cache policy linux-image-cloud-arm64` and `apt-cache show "linux-image-cloud-arm64=$VERSION"`. Choose the reviewed trixie-security revision as `VERSION` and the exact versioned cloud kernel dependency as `IMAGE`. Use the source VM number as `SOURCE` and its recorded root disk hash as `BASELINE`.
+
+```bash
+set -euo pipefail
+umask 077
+mkdir -m 700 archives
+(cd archives && apt-get download "linux-image-cloud-arm64=$VERSION" "$IMAGE=$VERSION")
+python3 -B tests/kernel_rehearsal.py "$SOURCE" "$BASELINE" "$VERSION" "$PWD/archives"
+```
+
+3. The preview checks the Debian security signature, release dates, package index, dependencies, matching build revisions and both archive hashes. It requires the trixie security signing key. An additional signature from another release may be present. Confirm the approved hashes before continuing. The rehearsal verifies the template and resource limits, creates read-only media and a new clone, strips networking and checks the current and pending disk configuration before boot. Run once in a durable manager session. Retain the unit ID and private report path.
+
+```bash
+unit="$(basename "$PWD")-rehearse"
+systemd-run --unit="$unit" --working-directory="$PWD" --property=UMask=0077 \
+  --property=StandardOutput=append:"$PWD/rehearsal.log" --property=StandardError=inherit \
+  /usr/bin/python3 -Bu tests/kernel_rehearsal.py "$SOURCE" "$BASELINE" "$VERSION" "$PWD/archives" --rehearse
+systemctl show "$unit.service" -p ActiveState -p MainPID -p Result -p ExecMainStatus
+tail -20 rehearsal.log
+```
+
+4. Expect two offline boots. Each may spend over two minutes waiting for networking. Confirm the final PASS in the log, clean package state, exact inventory delta, new running kernel, original disk checksum and stopped clone. Check `before-scan.json` and `after-scan.json` against the same feed dates. The old kernel remains installed with its boot entry. Inventory totals include that fallback. The separate running-kernel figures describe the kernel at collection time. Review outstanding matches and run the [provider exercise](../tests/OFFLINE-PAIR.md#run-the-current-provider) with a separate recovery clone before planning any release.
+
+If interrupted, inspect the unit, log, printed VM and report. An active unit or an ongoing package transaction must finish before manual intervention. Repeating the rehearsal allocates a different clone. Check the guest's package audit, running kernel and boot entries and confirm the template digest. Leave failed clones isolated. This procedure never promotes or deletes an image.

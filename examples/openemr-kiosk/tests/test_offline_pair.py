@@ -11,6 +11,32 @@ import offline_pair as pair
 
 
 class OfflinePairTests(unittest.TestCase):
+    def test_kernel_pin_compares_booted_release_and_metapackage_before_browser(self):
+        def response(abi):
+            return [
+                abi + "+deb13-cloud-arm64",
+                "installed " + abi + "-1",
+                "installed " + abi + "-1",
+            ]
+
+        first, second = response("6.12.11"), response("6.12.10")
+        releases = [first[0], second[0]]
+        with patch.object(pair, "run", side_effect=[first, second]) as command:
+            pair.check_kernels(["540", "541"], releases)
+            for call in command.call_args_list:
+                subprocess.run(
+                    ["bash", "-n"],
+                    input=pair.CHECK + call.args[1],
+                    text=True,
+                    check=True,
+                )
+        for wrong in (first, second[:-1], second[:2] + [first[2]], [second[0], "", ""]):
+            with (
+                patch.object(pair, "run", side_effect=[first, wrong]),
+                self.assertRaises(RuntimeError),
+            ):
+                pair.check_kernels(["540", "541"], releases)
+
     def test_memory_samples_require_the_matching_process_and_complete_counts(self):
         fields = (
             "Rss: 10000 kB\nAnonHugePages: 4096 kB\nSwap: 0 kB\nPrivate_Dirty: 0 kB"

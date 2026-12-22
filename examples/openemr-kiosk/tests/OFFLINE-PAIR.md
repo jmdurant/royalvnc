@@ -49,6 +49,8 @@ The temporary systemd override mounts the extracted release and launcher inside 
 
 ## Interpret and close the run
 
+For the [kernel rehearsal](../proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update), use the retained updated clone and an unchanged recovery clone from the same source template. Take the expected kernel releases from the `kernel` fields in `after.json` and `before.json` in the manager's private report. Supply `--expect-kernel "$NEW_KERNEL" "$PREVIOUS_KERNEL"` to the provider runner in that order. The check compares the running release, installed cloud kernel and metapackage and verifies the corresponding initramfs and GRUB entry before either browser starts. Use the same reviewed Chromium version for both guests. Record memory and core settings separately before comparing timings.
+
 For the image drill add `--expect-browser "$NEW_VERSION" "$RECOVERY_VERSION"` to the Python runner before the VM IDs. Use the full approved Debian package revisions. It checks all three packages, the executable, package consistency and distinct Ed25519 SSH host keys. Also [compare the inventories](../proxmox/IMAGE-UPDATE.md#compare-the-clones) before starting the provider.
 
 The runner prints each completed browser result independently. A missing or failed partner still fails the round. A staff timeout means the expected storage entry did not appear in 600 polling attempts. A staff state error means the entry failed validation or its read failed. Other failure categories distinguish browser storage, renderer detection, a missing probe with or without a recorded Chromium network-service crash, and guest-agent contact. Do not include raw browser data, profile files or guest logs in a report.
