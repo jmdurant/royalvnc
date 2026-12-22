@@ -146,7 +146,7 @@ From the kiosk checkout on the Mac use the pinned Lima manager and the same priv
 set -eo pipefail
 MANAGER=$(python3 -B -c 'from pilot.deployment import load; print(load().manager)')
 dir=$(COPYFILE_DISABLE=1 tar --no-xattrs -cf - \
-  tests/{kernel_rollback,kernel_rehearsal,debian_rehearsal,debian_image,image_inventory,clinic_guests}.py \
+  tests/{kernel_rollback,kernel_rehearsal,debian_rehearsal,debian_image,debian_review,image_inventory,clinic_guests}.py \
   pilot/{guest_network,browser_update}.py \
   proxmox/{__init__,provision,image_update,image_guest}.py proxmox/first-boot \
   broker/{__init__,assignment}.py maintenance/{__init__,advisories,guest,fleet,identity}.py |
@@ -298,3 +298,25 @@ tail -20 "$step.log"
 **Interrupted build.** Preserve the directory, disks and helper. Check the journal, guest attachments, package audit, boot files and menu before doing anything else. Never replay APT after `started.json`. The only automated recovery is for a completed package and EFI install with the original one-kernel menu still present. With the original running helper and both receipt pins unchanged, run `run_template_step finish --finish-menu "$PREPARED"`. It verifies the exact post-update inventory, both installed loaders, the old menu and the proposed two-kernel menu before writing only the menu and resuming final checks and sealing. For any other failure keep the disks isolated. An interrupted proof may have a [pending single-use boot](#verify-a-one-boot-fallback-with-the-flutter-provider). Check before powering the clone on again.
 
 The [first run](../TESTING.md#december-22-independent-debian-template) used menu recovery. Rehearse the uninterrupted path before relying on it. Matching EFI bytes do not establish firmware Secure Boot enforcement. A successful offline test still requires advisory review, separate enrollment, route checks, employee sign-in and a full replacement and rollback exercise.
+
+### Trace advisory matches to the installed binaries
+
+Use the private directory of a completed three-boot proof. The [review command](../tests/debian_review.py) reads only the results and signed Arm64 package lists on the manager. It takes the same Debian report path and reviewed candidate pin as the build. Require the final proof PASS and the correct powered-off clone before trusting the receipts. Inspect the original records, record the following digest outside the manager and supply it as `PROOF_PIN`. Keep the order exactly as shown.
+
+```bash
+(cd proof && sha256sum inputs.json patched.json fallback.json restored.json \
+  patched-scan.json fallback-scan.json restored-scan.json guest.json | sha256sum)
+```
+
+Run as root in the same private directory. A successful command means that the review data was produced. It grants no permission to deploy.
+
+```bash
+set -euo pipefail
+umask 077
+set -C
+python3 -B tests/debian_review.py "$DEBIAN_REPORT" "$CANDIDATE_PIN" "$PROOF_PIN" > review.json
+```
+
+The report checks all three boots against the pinned before and after inventories, the selected EFI payload, the original plan and the same provider build. It lists every known-exploited source match and non-kernel source match with a listed fix. Review each version with its exact binary owners. `source` identifies the source package, while `built-using` identifies an input named by a binary. A listed fix for a compiler can require a new binary build. `newer_available` compares the binary to the two checked Debian indexes, without checking whether a newer build contains the fix. Review kernel counts separately for the running and fallback versions.
+
+An empty owner list, an absent index record or a source missing from the tracker leaves an evidence gap. Check separate vendors such as Selkies, consult the Debian tracker and preserve the raw records. Never remove a finding or disable a fleet check to accept an image. The report describes a point in time. Require fresh [live checks](../maintenance/README.md#replace-one-workspace) before any replacement.
