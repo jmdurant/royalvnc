@@ -20,6 +20,8 @@ While the first clinician's successful CGI result was held, the test withdrew th
 
 Both VM runs closed the temporary proxy, relays, sockets and clinic. The retained test VMs were shut down gracefully. The manager still listed all 17 entries, all stopped, and no leftover test networks. The commissioned pilot stayed on the installed single-desktop release and passed all 19 service checks and five signed-out routes after the tests.
 
+At `5202d1e` the single-clinician `--search-only` replay passed all 13 checks on another temporary database. It exercised both MFA modes, one exchange with five scopes and no refresh token, empty search, refusal of administrative access and denial of the same token after desktop closure. All 24 [Chrome launcher scenarios](tests/launcher-sessions.cjs) passed with fixture responses, including logout, timeout, network loss and call revocation. These checks used neither live Google accounts nor physical media devices.
+
 ## December 21 retained disks on external storage
 
 After the operator moved both Lima disk files, verified the links, restored both login agents and confirmed the virtualization process had the external manager disk open. The existing Proxmox inventory showed 17 entries, all stopped. The separate kiosk test instance remained off. The clinic and agent files stayed on the internal drive. The Mac reported 41 GiB free internally and 758 GiB on the external drive. The Proxmox image store had about 13.9 GiB available inside its sparse disk.
