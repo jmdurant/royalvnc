@@ -1,5 +1,20 @@
 # OpenEMR workspace test record
 
+## December 21 Chrome on the search-only release
+
+Chrome Guest opened the trusted employee bookmark against a running VM. Google accepted the assigned tester's password and second factor. The workspace opened without a certificate warning or a second password. Stock OpenEMR with the workspace SSO module accepted MFA. One permission page listed Patient Read and Search and the three API flags. Remember Me remained off. The Developmental On Demand provider dashboard appeared, Patient List accepted keyboard input and the screen showed **No patients found for "labtest"**. End session displayed **Your desktop is closed**. The temporary Chrome Guest window was closed.
+
+| Event | UTC on December 22 |
+| --- | --- |
+| Assigned NetBird login | 01:03:26 |
+| Clinic MFA acceptance first observed | 01:03:38 |
+| Consent POST first observed | 01:03:57 |
+| Grant first observed | 01:04:04 |
+| Clinic wrote the validated empty response | 01:09:38 |
+| Both token counts confirmed clear | 01:09:54 |
+
+The single ten-minute observer window included the delay before MFA. The browser control connection stalled again before the first keystroke. The desktop remained connected and the search succeeded after control resumed. Keep the warm attempt **incomplete** in the timing series. The grant observation includes time spent reviewing permissions. The late search includes a browser control interruption. Neither is a measure of Flutter startup. The empty clinic recorded one additional assigned search and no additional privileged request. No persistent approvals, unrevoked access or refresh rows, API log bodies or credential parameter matches remained. The refresh row in the database is distinct from a refresh token returned to the app.
+
 ## December 21 offline image replacement and recovery
 
 Used the [replacement procedure](proxmox/IMAGE-UPDATE.md) and [two-guest harness](tests/OFFLINE-PAIR.md). The retained employee VM stayed off. No Mac restart, user sign-in, change to the provisioning default, NetBird route switch or promotion occurred. These template and guest numbers identify this lab run only. The three hashes below cover the unassigned template root disks in qcow2 format, not VMA archives.
@@ -300,7 +315,7 @@ After checking the desktop was empty, restarted just the Mac workspace superviso
 
 The December 21 Safari test below preceded this change. The manager reported the guest stopped after the idle period. The operator start command restored the assigned tunnel in 19.7 seconds. The [release preflight](pilot/SETUP.md#switch-a-commissioned-pilot-to-search-only) compared all 109 files and rejected a stopped guest. It passed on the running idle guest. The disposable full-profile replay tested stock scope reduction, a stale edit and registration rollback before the retained update.
 
-The retained update then passed eight clinic checks before and after the change, including the original client secret and redirect. Verified the manager's loaded systemd credential matched the installed provider manifest. It yielded the same five entries as the active database registration. The only resource permission was `user/Patient.read`. All 19 health checks and five signed-out NetBird redirects passed. Access and refresh records from the earlier Safari run remained revoked. Chrome passed the 15 local launcher scenarios including goodbye, timeout, lost connection and denied access. A new Google login through the reduced release remains a separate test.
+The retained update then passed eight clinic checks before and after the change, including the original client secret and redirect. Verified the manager's loaded systemd credential matched the installed provider manifest. It yielded the same five entries as the active database registration. The only resource permission was `user/Patient.read`. All 19 health checks and five signed-out NetBird redirects passed. Access and refresh records from the earlier Safari run remained revoked. Chrome passed the 15 local launcher scenarios including goodbye, timeout, lost connection and denied access. The [subsequent Chrome test](#december-21-chrome-on-the-search-only-release) exercised Google login through this release.
 
 The reverse deployment check staged the archived release on the guest and left the reduced release active. The initial credential check assumed the systemd copy had the same mode as the private input. The actual systemd mount is root-owned 0440, with the persistent source 0600. The corrected check verified both copies byte for byte. The 190 local Python tests, 14 full-profile and 13 limited-profile replay checks passed. The new [trial monitor](pilot/SETUP.md#time-a-fresh-employee-login) refused to report a result when only the earlier login was present.
 
@@ -334,7 +349,7 @@ On December 21, 2026 the tester reached the Flutter dashboard on a warm Debian V
 | 20:35:14.301 | Kiosk stopped and tester reported the session ended |
 | 20:35:16–28 | No unrevoked access records on the first poll. Follow-up checks confirmed both native token records revoked, no persistent consent, controller state cleared, runtime directory and browser profile gone and both guest listeners closed |
 
-The interval between NetBird login and delivery was **about 15.4 seconds**, including consent. These are separate host clocks. The tester confirmed the dashboard before searching. The first usable keystroke was not timed. The 42-second interval to the audited request includes time the tester spent before searching. Repeat with a standardized first action to evaluate the 30-second target. Still open for this route are cold and post-reboot login, privileged-read denial, visual checks of session endings and live revocation mid-session.
+The interval between NetBird login and delivery was **about 15.4 seconds**, including consent. These are separate host clocks. The tester confirmed the dashboard before searching. The first usable keystroke was not timed. The 42-second interval to the audited request includes time the tester spent before searching. Repeat with a standardized first action to compare startup stages. Still open for this route are cold and post-reboot login, privileged-read denial, visual checks of session endings and live revocation mid-session.
 
 The 13 clinic API log entries reviewed at this point contained no observed authorization-code, state, secret or bearer values in the inspected fields and no response bodies. Stock OpenEMR created a refresh **record** even with `offline_access` excluded. The broker rejects a returned refresh credential. The access and refresh records both showed revoked after disconnect. The disposable module replay also checks both tables after cleanup. Keep checking both on upgrades.
 

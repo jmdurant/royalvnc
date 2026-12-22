@@ -366,8 +366,6 @@ def summary(folder):
                 median_search_response_s=round(statistics.median(times), 4),
                 slowest_search_response_s=max(times),
             )
-            if mode == "warm":
-                item["search_responses_under_30s"] = sum(v < 30 for v in times)
         groups[mode] = item
     return groups
 

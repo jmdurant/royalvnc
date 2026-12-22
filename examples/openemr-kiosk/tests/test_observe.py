@@ -118,7 +118,7 @@ class ObservationTests(unittest.TestCase):
                     observe.series_dir(cfg, "../other")
                 folder = observe.series_dir(cfg, "browser-build-a")
                 for i, (mode, duration) in enumerate(
-                    [("warm", 29.999), ("warm", 30), ("warm", None), ("cold", 56)]
+                    [("warm", 18.5), ("warm", 47), ("warm", None), ("cold", 56)]
                 ):
                     path = folder / f"{i}.json"
                     observe.save_trial(path, mode, None)
@@ -140,13 +140,12 @@ class ObservationTests(unittest.TestCase):
                         "attempts": 3,
                         "completed": 2,
                         "incomplete": 1,
-                        "median_search_response_s": 29.9995,
-                        "slowest_search_response_s": 30,
-                        "search_responses_under_30s": 1,
+                        "median_search_response_s": 32.75,
+                        "slowest_search_response_s": 47,
                     },
                 )
                 self.assertEqual(report["cold"]["median_search_response_s"], 56)
-                self.assertNotIn("search_responses_under_30s", report["cold"])
+                self.assertEqual(set(report["warm"]), set(report["cold"]))
                 self.assertEqual(
                     observe.summary(observe.series_dir(cfg, "another"))["warm"][
                         "attempts"
