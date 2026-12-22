@@ -3,6 +3,8 @@
 import json
 import os
 import plistlib
+import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from pilot import deployment, manager, workspace
+from pilot import clinic, deployment, manager, observe, workspace
 
 
 class LoginAgentTests(unittest.TestCase):
@@ -29,6 +31,82 @@ class LoginAgentTests(unittest.TestCase):
             )
         )
         self.enterContext(patch.dict(os.environ, DOD_AGENT_PYTHON=sys.executable))
+
+    def updater(self):
+        modules = {
+            "clinic": clinic,
+            "deployment": deployment,
+            "observe": observe,
+            "workspace": workspace,
+        }
+        with patch.dict(sys.modules, modules):
+            script = Path(__file__).resolve().parents[1] / "pilot" / "update-agents"
+            return runpy.run_path(str(script))["main"].__globals__
+
+    def test_agent_upgrade_restores_code_on_failed_verification(self):
+        agent = self.updater()
+        root = self.base.resolve()
+        incoming = root / "incoming"
+        incoming.mkdir()
+        old = dict.fromkeys(agent["FILES"], b"# prior\n")
+        new = dict.fromkeys(agent["FILES"], b"# updated\n")
+        agent["write"](root, old)
+        agent["write"](incoming, new)
+        profile = root / "deployment.json"
+        profile.write_text("{}")
+        versions = []
+        app = Mock()
+        verify = Mock(side_effect=[None, ValueError("health failed")])
+        with (
+            patch.dict(
+                agent,
+                ROOT=root,
+                HERE=incoming,
+                validate=verify,
+                idle=Mock(),
+                stop_clinic=Mock(),
+                start=lambda: versions.append(agent["bundle"](root)),
+            ),
+            patch.object(workspace, "Workspace", return_value=app),
+            patch.object(deployment, "load", return_value=app.cfg),
+            patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=0)),
+            patch.object(sys, "argv", ["update-agents", "--apply"]),
+            patch.object(os, "umask"),
+            patch("builtins.print"),
+            self.assertRaisesRegex(SystemExit, "Restored"),
+        ):
+            agent["main"]()
+        self.assertEqual(versions, [new, old])
+        self.assertEqual(agent["bundle"](root), old)
+        (backup,) = root.glob("before-agents-*")
+        self.assertEqual(agent["bundle"](backup), old)
+        self.assertEqual(set(backup.iterdir()), {backup / name for name in old})
+        self.assertEqual(profile.read_text(), "{}")
+
+    def test_agent_upgrade_requires_health_from_current_deployment(self):
+        agent = self.updater()
+        status = self.base / "health.json"
+
+        def sample(profile):
+            status.write_text(
+                json.dumps({"checked": 101, "profile": profile, "checks": {}})
+            )
+
+        sample("other")
+        cfg = Mock()
+        cfg.fingerprint.return_value = "current"
+        with (
+            patch.dict(agent, ROOT=self.base),
+            patch.object(deployment, "load", return_value=cfg),
+            patch.object(subprocess, "run"),
+            patch.object(agent["time"], "sleep"),
+            patch.object(agent["time"], "time", return_value=100),
+            patch.object(workspace.status_view, "healthy", return_value=True),
+        ):
+            with self.assertRaises(TimeoutError):
+                agent["start"]()
+            sample("current")
+            agent["start"]()
 
     def test_reject_selector_relative_and_redirected_runtime(self):
         for path in ("/usr/bin/python3", "python3", "./python3"):
@@ -52,7 +130,9 @@ class LoginAgentTests(unittest.TestCase):
             workspace.agent_python()
 
     def test_installed_agents_and_manual_launcher_use_same_python(self):
-        cfg = Mock(desktop="assigned", manager="host", additional_desktops=())
+        cfg = Mock(
+            desktop="assigned", manager="host", application="", additional_desktops=()
+        )
         cfg.plan.return_value = {"bookmark": "https://example.invalid/"}
         desk = self.base / cfg.desktop
         desk.mkdir(mode=0o700)

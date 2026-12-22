@@ -274,6 +274,20 @@ class BackgroundMonitor:
         return self.report
 
 
+def single_clinic(site):
+    """Only the primary clinical desktop can use the retained shared listener."""
+    if site.application:
+        raise ValueError("Use the manager profile for the retained clinic")
+    if not site.additional_desktops:
+        return site
+    primary, *others = site.profiles()
+    if primary.application or not all(member.application for member in others):
+        raise ValueError(
+            "Separate clinic relays required for multiple clinical desktops"
+        )
+    return primary
+
+
 class Workspace:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -379,8 +393,7 @@ class Workspace:
         )
 
     def require_single_relay(self):
-        if self.cfg.additional_desktops:
-            raise ValueError("Separate clinic relays required for multiple desktops")
+        single_clinic(self.cfg)
 
     def supervisor_links(self):
         self.require_single_relay()

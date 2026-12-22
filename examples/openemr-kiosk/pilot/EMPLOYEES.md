@@ -63,7 +63,25 @@ The optional second command uses the existing read-only Directory credential on 
 3. Run `python3 -B pilot/install-employees` during the idle window. It repeats the rehearsal, upgrades the controller reader first and verifies the installed copy. The manager then holds launches, checks for pending sign-ins, rechecks VM state, updates the employee tools and restarts the broker if its code changed. It checks the loaded assignment receipt, membership and inventory before releasing the holds. Eligibility may show zero during the holds. Keep the two backup locations. Do not change the roster during this operation.
 4. Each host restores its changed files on local verification failure. If the manager update fails after the controller update, the previous peer-aware manager still accepts the new report. For a full rollback while idle, restore the manager's `previous-*` files to the paths in [FILES](install-employees) and restart `dod-workspace.service` first. Only then restore changed reader files from the controller's `private/before-route-reader-*` directory. An address-only reader cannot serve the new manager.
 5. Run `python3 -B pilot/check-employee-routes --installed` from the checkout. After two supervisor refreshes run `python3 -B pilot/workspace.py check`, `python3 -B pilot/workspace.py employees` and `python3 -B pilot/workspace.py routes`. Verify the assigned desktop is eligible if selected, approved and unrestricted. Check the local dashboard for missed refreshes before allowing sign-ins.
-6. For a Mac supervisor update, back up `deployment.py`, `workspace.py`, `status_view.py` and `status.html` in the Mac application directory. Deploy matching copies from `pilot/` with the original private permissions. Run `launchctl kickstart -k "gui/$(id -u)/com.desktopondemand.openemr"`. The clinic agent can remain running. Restore the four files and restart the supervisor to roll back. With `CHROME_BIN` and Puppeteer configured, run `node tests/status-view.cjs "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/OpenEMR Status.html"` from the checkout.
+6. [Refresh the Mac agents](#refresh-the-retained-mac-agents) from the matching checkout.
+
+## Refresh the retained Mac agents
+
+Use an idle maintenance window with no pending sign-ins, active grants or saved approvals. Pause scheduled warm-ups and keep employees signed out. Start with both launch agents healthy and the manager already updated. Use the Mac account that owns the installation. Make the pilot's PHP and MariaDB clients available on `PATH`. From the kiosk checkout run the preview first.
+
+```sh
+python3 -B pilot/update-agents
+python3 -B pilot/update-agents --apply
+python3 -B pilot/workspace.py check
+python3 -B pilot/workspace.py routes
+python3 -B pilot/workspace.py employees
+```
+
+Save the printed backup path. If code changed, the updater backs up seven code and status files in a private `before-agents-*` directory, stops the clinic, checks again for launches, replaces the files and restarts the agents. It waits for a new healthy report for this deployment and repeats the preflight checks. It attempts to restore the previous code on failure. The backup excludes the database, settings, launch jobs and credentials. Keep their separate backups.
+
+For a planned rollback on a healthy idle installation, set `BACKUP` to the full printed path and run `python3 -B pilot/update-agents --restore "$BACKUP"`. Review the changes and repeat with `--apply`. If health fails to recover, keep sign-ins closed and investigate before reopening. Verify the status page with `CHROME_BIN` and Puppeteer configured using `node tests/status-view.cjs "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/OpenEMR Status.html"`. Resume scheduled warm-ups after verification.
+
+The retained Mac agents support one primary OpenEMR registration alongside named applications. The manager checks those applications' VM identities, network services, proxy sources and Google permissions without starting stopped guests. The primary power control stays scoped to OpenEMR. Another clinical VM needs its own clinic connection and registration. The retained agent refuses that configuration until those connections are supported.
 
 ## One employee with several applications
 

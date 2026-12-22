@@ -946,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
             with site.lock(app):
                 require((LAB / "mysql.sock").is_socket() and not app.cleanup_pending)
                 app.registration()
-            return self.reply(200, app.cfg.fingerprint().encode())
+            return self.reply(200, app.site.fingerprint().encode())
         path, _, raw = self.path.partition("?")
         body = None
         post = self.command == "POST"
@@ -1166,10 +1166,24 @@ def rehearse(app):
     print("PASS repeated confirmation refused")
 
 
+def retained_fixture(cfg):
+    """The original kit stored the client only in its validated assignment."""
+    fixture = json.loads(
+        (LAB / "fixture.json").read_bytes(), object_pairs_hook=deployment.unique
+    )
+    settings = json.loads(
+        (LAB / "assigned-desktop").read_bytes(), object_pairs_hook=deployment.unique
+    )
+    require(settings == cfg.clinic_settings() and fixture["callback"] == cfg.callback())
+    require(fixture.setdefault("client", settings["client"]) == cfg.provider_client)
+    return fixture
+
+
 def main(action):
     os.umask(0o077)
     require(action in ("offline", "configure", "rehearse", "serve"))
-    cfg = deployment.load()
+    site = deployment.load()
+    cfg = workspace.single_clinic(site)
 
     def stop(*_):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1180,11 +1194,11 @@ def main(action):
         if action == "offline":
             preflight()
             return
-        fixture = json.loads((LAB / "fixture.json").read_bytes())
+        fixture = retained_fixture(cfg)
         web = credentials(cfg, BASE / "google-web.json")
-        uid = subject(cfg, fixture, "preflight")
+        uid = subject(cfg, fixture, "preflight", site=site)
         staff = preflight(web, configure=action == "configure")
-        app = Clinic(cfg, web, staff, fixture, uid)
+        app = Clinic(cfg, web, staff, fixture, uid, site=site)
         if action == "serve":
             serve(app, db)
         else:

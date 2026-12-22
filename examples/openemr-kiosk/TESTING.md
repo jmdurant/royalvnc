@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 mixed application supervisor
+
+The [retained Mac upgrade](pilot/EMPLOYEES.md#refresh-the-retained-mac-agents) refreshed the installed supervisor and clinic code on the existing single desktop. The older fixture stores its client ID in the saved desktop registration. The clinic verified the settings and callback and used the matching registered client without rewriting the fixture. The first sample caught the clinic starting. The next passed. The repeat preview reported no changes.
+
+The secondary bridge and relay passed inspection. Installed route verification passed the five signed-out probes, TLS pin, peer membership and directory checks. The health report and all five launcher route checks passed. The live installation retained one approved assignment, zero running desktops and no outstanding access tokens, refresh tokens or saved approvals. The operator console showed the second VM as lab only.
+
+All 372 Python tests passed, including mixed application checks, rejection of a health report for another deployment and a simulated failed verification that restored the previous files. No live rollback or reboot was performed. Multi-application checks used test assignments. Live multi-application commissioning still needs a separate image, peer and route.
+
+The paired replay used an isolated OpenEMR clinic, two synthetic clinicians, simulated Directory and guest decisions and the real Chrome operator interface. Missing Google two-step eligibility was rejected. Both clinicians searched independently. The first API retry after suspension was denied, the second clinician continued working and final cleanup left no reusable grants. The 9.97 seconds observed from the start of the operator exercise through cleanup included browser confirmation and cancellation checks. It does not measure revocation delay alone. Two live Google MFA logins remain untested.
+
 ## December 22 persistent secondary network
 
 Installed [the manager bridge and relay](pilot/EMPLOYEES.md#keep-a-secondary-network-across-boots) for the retained unassigned application guest. The pin was derived from the private receipt and the current deployment. Service verification, full network teardown and recreation, disabling and reinstallation all passed while the VM was stopped. After a controlled exit of the lab relay child, systemd restarted the service and restored the exact listener set without replacing the bridge. The manager and Mac have not been rebooted in this exercise.

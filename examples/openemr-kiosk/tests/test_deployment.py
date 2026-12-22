@@ -10,15 +10,15 @@ import unittest
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from access import policy
 from broker import assignment
 from maintenance.identity import asset
 from netbird import pilot
-from pilot import clinic, deployment, manager, workspace
-from proxmox.desktop import ProxmoxDesktop
+from pilot import clinic, deployment, manager, secondary_network, workspace
+from proxmox.desktop import ApplicationDesktop, ProxmoxDesktop
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "pilot/deployment.example.json"
@@ -610,3 +610,194 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(manager[-1], "lima-mgt-west")
         self.assertIn("127.0.0.1:24112:127.0.0.1:24112", edge)
         self.assertIn("127.0.0.1:24114:127.0.0.1:24114", manager)
+
+    def application_site(self):
+        return replace(
+            self.cfg,
+            additional_desktops=(
+                deployment.Application(
+                    "billing", 3423, "10.26.0.5", "Billing", "Billing staff"
+                ),
+            ),
+        )
+
+    def test_single_clinic_and_application_use_one_clinical_link(self):
+        site = self.application_site()
+        primary, extra = site.profiles()
+        supervisor = workspace.Workspace(site)
+        self.assertEqual(workspace.single_clinic(site), primary)
+        with self.assertRaises(ValueError):
+            workspace.single_clinic(extra)
+        with (
+            patch.object(supervisor, "controller_ssh", return_value=(["ssh"], "host")),
+            patch.object(supervisor, "manager_ssh", return_value=["ssh"]),
+            patch.object(
+                workspace,
+                "output",
+                return_value="/home/pilot/dod-private-edge/private/links",
+            ),
+        ):
+            links = supervisor.supervisor_links()
+            self.assertEqual(len(links), 2)
+            self.assertEqual(links[1].count("-R"), 2)
+            self.assertEqual(supervisor.clinic_link().count("-R"), 1)
+            self.assertNotIn(extra.host("desktop"), str(links))
+        with patch.object(workspace, "output", return_value=primary.fingerprint()):
+            self.assertFalse(supervisor.clinic_check())
+        with patch.object(workspace, "output", return_value=site.fingerprint()):
+            self.assertTrue(supervisor.clinic_check())
+
+    def test_retained_clinic_uses_verified_original_kit_client_and_full_site(self):
+        site = self.application_site()
+        primary, _ = site.profiles()
+        settings = self.folder / "assigned-desktop"
+        settings.write_text(json.dumps(primary.clinic_settings()))
+        fixture = self.folder / "fixture.json"
+        data = {
+            "staffEmail": "one@example.invalid",
+            "callback": primary.callback(),
+            "uuid": str(uuid4()),
+        }
+        fixture.write_text(json.dumps(data))
+        self.enterContext(patch.object(clinic, "LAB", self.folder))
+        checked = clinic.retained_fixture(primary)
+        self.assertEqual(checked["client"], primary.provider_client)
+        with (
+            patch.object(clinic, "signal") as signals,
+            patch.object(deployment, "load", return_value=site),
+            patch.object(clinic, "database") as database,
+            patch.object(clinic, "credentials", return_value={}),
+            patch.object(clinic, "preflight", return_value=5),
+            patch.object(clinic, "manager_subject", return_value="12") as lookup,
+            patch.object(clinic, "Clinic") as app,
+            patch.object(clinic, "serve"),
+            patch.object(clinic.os, "umask"),
+        ):
+            clinic.main("serve")
+            signals.signal.assert_called_once()
+            database.assert_called_once_with(primary)
+            app.assert_called_once_with(primary, {}, 5, checked, "12", site=site)
+            self.assertEqual(lookup.call_args.args[0], site)
+            self.assertEqual(
+                lookup.call_args.args[1]["desktop_profile"], primary.fingerprint()
+            )
+        self.assertEqual(json.loads(fixture.read_text()), data)
+        for change in (
+            {"callback": "https://another.example.invalid/"},
+            {"client": "another"},
+        ):
+            fixture.write_text(json.dumps({**data, **change}))
+            with self.assertRaises(ValueError):
+                clinic.retained_fixture(primary)
+        fixture.write_text(json.dumps(data))
+        settings.write_text(
+            json.dumps({**primary.clinic_settings(), "client": "another"})
+        )
+        with self.assertRaises(ValueError):
+            clinic.retained_fixture(primary)
+
+    def test_manager_checks_both_assignments_without_starting_either(self):
+        site = self.application_site()
+        primary, extra = site.profiles()
+        uid = "123"
+        addr = "one@example.invalid"
+        desk = ProxmoxDesktop(
+            addr,
+            primary.assigned("desktop"),
+            "100.81.1.12",
+            "100.81.1.31",
+            primary.node,
+            primary.vmid,
+            str(uuid4()),
+        )
+        host = extra.assigned("desktop")
+        app = ApplicationDesktop(
+            addr,
+            host,
+            "100.81.1.14",
+            "100.81.1.31",
+            extra.node,
+            extra.vmid,
+            str(uuid4()),
+            extra.application,
+            ApplicationDesktop.binding(host, uid),
+        )
+        desks = {app.grant: app, desk.grant: desk}
+        with patch.object(manager, "directory", return_value=desks):
+            self.assertEqual(
+                manager.clinic_and_apps(site), (primary, desk, [(extra, app)])
+            )
+            with self.assertRaises(ValueError):
+                manager.target(site)
+            with self.assertRaises(ValueError):
+                manager.clinic_and_apps(self.pair())
+            with (
+                patch.dict(desks, {app.grant: app}, clear=True),
+                self.assertRaises(ValueError),
+            ):
+                manager.clinic_and_apps(site)
+        bindings = {
+            asset(d): {"policy": "google", "google_id": uid} for d in (desk, app)
+        }
+        handoff = {
+            "server": site.origin("clinic"),
+            "bindings": {asset(desk): {"google_id": uid}},
+        }
+        provider = Mock()
+        provider.api.request.return_value = {"status": "stopped"}
+        self.enterContext(
+            patch.object(
+                manager,
+                "identity_records",
+                return_value=({"bindings": bindings}, handoff),
+            )
+        )
+        self.enterContext(
+            patch.object(
+                manager,
+                "inspect",
+                side_effect=lambda *_: {
+                    "guest": True,
+                    "directory": True,
+                    "proxy_source": True,
+                },
+            )
+        )
+        self.enterContext(
+            patch.object(
+                secondary_network, "load", return_value=SimpleNamespace(member=extra)
+            )
+        )
+        self.enterContext(patch.object(secondary_network, "check_link"))
+        verify = self.enterContext(patch.object(secondary_network, "check_listeners"))
+        self.enterContext(patch.object(policy, "proxy_source", return_value=app.proxy))
+        lookup = self.enterContext(patch.object(policy, "subject", return_value=uid))
+
+        def inspect():
+            return manager.inspect_applications(
+                site, primary, desk, [(extra, app)], provider
+            )
+
+        self.assertTrue(all(inspect().values()))
+        provider.ready.assert_not_called()
+        provider.api.request.assert_called_once_with(
+            "GET", app.path + "/status/current"
+        )
+        provider.api.request.return_value = {"status": "running"}
+        provider.ready.return_value = True
+        lookup.return_value = None
+        self.assertFalse(inspect()["directory"])
+        provider.ready.assert_called_once_with(app, False)
+        with (
+            patch.dict(handoff["bindings"], {asset(app): {}}),
+            self.assertRaises(ValueError),
+        ):
+            inspect()
+        with (
+            patch.dict(bindings[asset(app)], google_id="456"),
+            self.assertRaises(ValueError),
+        ):
+            inspect()
+        verify.side_effect = ValueError("Wrong relay")
+        with self.assertRaises(ValueError):
+            inspect()

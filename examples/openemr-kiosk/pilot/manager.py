@@ -360,8 +360,7 @@ with idle.launch_lock():
 """
 
 
-def target(cfg):
-    (desk,) = directory(CONFIG / "assignments", None).values()
+def checked_provider(cfg, desk):
     cfg.require_desk(desk)
     if desk.node != os.uname().nodename:
         raise ValueError("Unexpected manager")
@@ -369,6 +368,63 @@ def target(cfg):
     if clone_uuid(pve, desk.node, desk.vmid) != desk.uuid:
         raise ValueError("VM identity mismatch")
     return Proxmox(pve), desk
+
+
+def target(cfg):
+    """Keep single-VM maintenance and update tools scoped to a single assignment."""
+    (desk,) = directory(CONFIG / "assignments", None).values()
+    return checked_provider(cfg, desk)
+
+
+def clinic_and_apps(site):
+    """Resolve the primary by profile, never by file order or employee address."""
+    primary, *apps = site.profiles()
+    if primary.application or not apps or not all(m.application for m in apps):
+        raise ValueError("Expected one clinical desktop and separate applications")
+    desks = directory(CONFIG / "assignments", site.assigned("workspace"))
+    members = site.require_assignments(desks)
+    by_id = {member.vmid: desks[k] for k, member in members.items()}
+    return primary, by_id[primary.vmid], [(m, by_id[m.vmid]) for m in apps]
+
+
+def inspect_applications(site, primary, desk, apps, provider):
+    """Aggregate readiness without waking guests or disclosing employee identities."""
+    from access import policy
+    from pilot import secondary_network
+
+    report = inspect(provider, desk, primary)
+    access, handoffs = identity_records()
+    bindings = access["bindings"]
+    expected = {asset(desk), *(asset(d) for _, d in apps)}
+    if (
+        set(bindings) != expected
+        or set(handoffs["bindings"]) != {asset(desk)}
+        or handoffs["server"] != site.origin("clinic")
+        or handoffs["bindings"][asset(desk)]["google_id"]
+        != bindings[asset(desk)]["google_id"]
+    ):
+        raise ValueError("Unexpected application or clinic bindings")
+    for member, app in apps:
+        key = asset(app)
+        uid = bindings[key]["google_id"]
+        if not app.matches(uid) or bindings[key] != {
+            "google_id": uid,
+            "policy": "google",
+        }:
+            raise ValueError("Unexpected application identity")
+        net = secondary_network.load(str(member.vmid))
+        if net.member != member:
+            raise ValueError("Unexpected application network")
+        secondary_network.check_link(net)
+        secondary_network.check_listeners(net)
+        report["directory"] &= policy.subject(key) == uid
+        report["proxy_source"] &= bool(policy.proxy_source(key))
+        state = provider.api.request("GET", app.path + "/status/current")["status"]
+        if state == "running":
+            report["guest"] &= provider.ready(app, False)
+        elif state != "stopped":
+            report["guest"] = False
+    return report
 
 
 def shutdown(provider, desk):
@@ -535,7 +591,18 @@ def main():
             raise ValueError("Missing profile")
         print(clinician(cfg, json.loads(sys.stdin.buffer.read(1024))))
         return
-    provider, desk = target(cfg)
+    if cfg.additional_desktops:
+        if not args.profile_id:
+            raise ValueError("Missing site profile")
+        primary, desk, apps = clinic_and_apps(cfg)
+        provider, desk = checked_provider(primary, desk)
+        if args.action == "check":
+            print(json.dumps(inspect_applications(cfg, primary, desk, apps, provider)))
+            return
+        # Mac start/stop buttons address the primary desktop only.
+        cfg = primary
+    else:
+        provider, desk = target(cfg)
     if args.action == "check":
         print(json.dumps(inspect(provider, desk, cfg)))
         return

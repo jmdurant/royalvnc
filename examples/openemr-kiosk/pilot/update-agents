@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Refresh retained Mac code without rebuilding the clinic, provider or launch jobs."""
+
+import argparse
+import json
+import os
+import plistlib
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import clinic
+import deployment
+import observe
+import workspace
+
+HERE = Path(__file__).resolve().parent
+ROOT = workspace.BASE
+JOB = "gui/" + str(os.getuid())
+FILES = (
+    "workspace.py",
+    "deployment.py",
+    "clinic.py",
+    "check-clinic.php",
+    "revoke-clinic.php",
+    "status_view.py",
+    "status.html",
+)
+
+
+def bundle(folder):
+    data = {}
+    for name in FILES:
+        path = folder / name
+        if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("Check the agent code paths")
+        if folder != HERE:
+            clinic.owned(path)
+        data[name] = path.read_bytes()
+        if name.endswith(".py"):
+            compile(data[name], str(path), "exec")
+    return data
+
+
+def write(folder, data):
+    for name, value in data.items():
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as temp:
+            pending = Path(temp.name)
+            temp.write(value)
+            temp.flush()
+            os.fchmod(temp.fileno(), 0o700 if name == "workspace.py" else 0o600)
+            os.fsync(temp.fileno())
+        try:
+            pending.replace(folder / name)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def validate(app):
+    clinic.owned(ROOT, stat.S_ISDIR)
+    binary = workspace.agent_python()
+    for path, action in (
+        (workspace.PLIST, "supervise"),
+        (workspace.CLINIC_PLIST, "serve-clinic"),
+    ):
+        clinic.owned(path)
+        job = plistlib.loads(path.read_bytes())
+        clinic.require(
+            job["Label"] == path.stem
+            and job["ProgramArguments"] == [binary, "-B", str(workspace.SCRIPT), action]
+        )
+        subprocess.run(
+            ["launchctl", "print", JOB + "/" + path.stem],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+    cfg = workspace.single_clinic(app.cfg)
+    clinic.retained_fixture(cfg)
+    counts = observe.counts(cfg)
+    clinic.require(
+        not any(
+            counts[k]
+            for k in ("unrevoked", "refresh_unrevoked", "persistent_approvals")
+        )
+    )
+    state = app.employees()
+    clinic.require(state["running"] == 0 and state["approved"] == state["assigned"] > 0)
+    clinic.require(
+        workspace.status_view.healthy(app.health()) and all(app.routes().values())
+    )
+
+
+def idle(app):
+    """Do not interrupt an employee who began launching since the previous check."""
+    clinic.require(deployment.load() == app.cfg and app.employees()["running"] == 0)
+    subprocess.run(
+        [
+            *app.manager_ssh(),
+            app.cfg.node,
+            'sudo -n /usr/bin/python3 -IB -c \'import pathlib,sys; p=pathlib.Path("/run/dod-workspace"); sys.exit(not p.is_dir() or any(p.glob("*.signin")))\'',
+        ],
+        check=True,
+        timeout=15,
+    )
+
+
+def stop_clinic():
+    subprocess.run(
+        ["launchctl", "bootout", JOB + "/" + workspace.CLINIC_PLIST.stem], check=True
+    )
+    for _ in range(100):
+        if not any((clinic.LAB / name).exists() for name in ("db.pid", "mysql.sock")):
+            return
+        time.sleep(0.4)
+    raise TimeoutError("Wait for the private clinic to finish shutting down")
+
+
+def start():
+    profile = deployment.load().fingerprint()
+    since = int(time.time())
+    subprocess.run(
+        ["launchctl", "kickstart", "-k", JOB + "/" + workspace.PLIST.stem], check=True
+    )
+    subprocess.run(["launchctl", "bootstrap", JOB, workspace.CLINIC_PLIST], check=True)
+    for _ in range(60):
+        time.sleep(2)
+        try:
+            health = json.loads((ROOT / "health.json").read_bytes())
+            if (
+                health["checked"] > since
+                and health["profile"] == profile
+                and workspace.status_view.healthy(health["checks"])
+            ):
+                return
+        except (OSError, KeyError, TypeError, ValueError):
+            continue
+    raise TimeoutError("Could not verify the refreshed agents")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Back up and refresh idle, installed agents",
+    )
+    parser.add_argument(
+        "--restore",
+        type=Path,
+        help="Use an existing agent backup instead of the checkout",
+    )
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.restore:
+        clinic.require(
+            args.restore.parent == ROOT
+            and args.restore.name.startswith("before-agents-")
+        )
+        clinic.owned(args.restore, stat.S_ISDIR)
+    app = workspace.Workspace(deployment.load())
+    old = bundle(ROOT)
+    new = bundle(args.restore or HERE)
+    validate(app)
+    changed = [name for name in FILES if old[name] != new[name]]
+    print("Changed files", ", ".join(changed) or "none", flush=True)
+    if not args.apply or not changed:
+        return
+    backup = Path(tempfile.mkdtemp(prefix="before-agents-", dir=ROOT))
+    write(backup, old)
+    clinic.require(
+        bundle(backup) == old and bundle(ROOT) == old and deployment.load() == app.cfg
+    )
+    print("Backup", backup, flush=True)
+    idle(app)
+    try:
+        stop_clinic()
+        idle(app)
+        write(ROOT, new)
+        clinic.require(bundle(ROOT) == new)
+        start()
+        validate(app)
+    except BaseException:  # noqa: BLE001 - restore prior files even on an interrupted update
+        if (
+            subprocess.run(
+                ["launchctl", "print", JOB + "/" + workspace.CLINIC_PLIST.stem],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        ):
+            stop_clinic()
+        write(ROOT, old)
+        start()
+        sys.exit(
+            "Update failed. Restored the previous code and observed healthy agents."
+        )
+    print(
+        "PASS refreshed Mac supervisor and clinic, trusted routes and idle employee assignments"
+    )
+
+
+if __name__ == "__main__":
+    main()
