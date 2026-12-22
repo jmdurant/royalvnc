@@ -7,15 +7,19 @@ import re
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from contextlib import closing
 from http.client import HTTPResponse
+from pathlib import Path
 from urllib.parse import urlencode
 
 if __package__:
+    from . import application_access as access
     from . import application_route as route
     from . import enroll, pilot, proxy_check, proxy_source
     from . import enrollment_login as login
 else:
+    import application_access as access
     import application_route as route
     import enroll
     import enrollment_login as login
@@ -24,9 +28,9 @@ else:
 
     import pilot
 
-GROUPS = "/api/groups"
-USERS = "/api/users"
-SERVICES = proxy_check.SERVICES
+GROUPS = access.GROUPS
+USERS = access.USERS
+SERVICES = access.SERVICES
 require = route.require
 
 
@@ -103,23 +107,6 @@ def channel(cid):
     return request
 
 
-def memberships(users):
-    rows = {
-        u["id"]: (
-            u["role"],
-            u["is_blocked"],
-            u["is_service_user"],
-            u["pending_approval"],
-            u.get("idp_id"),
-            u["status"],
-            sorted(u["auto_groups"] or []),
-        )
-        for u in users
-    }
-    require(len(rows) == len(users))
-    return rows
-
-
 def verify_owner(root, site, groups, connector, uid, *, granted):
     """Read membership from the running copy, independent of the HTTP responses."""
     path = root / "store.db"
@@ -192,10 +179,7 @@ def exercise(cid, root, settings):
     services = api(SERVICES)
     users = api(USERS)
     uid = route.tester(site, groups, users, provider["id"])
-    (person,) = [
-        u for u in users if groups[site.tester_group] in (u["auto_groups"] or [])
-    ]
-    ids, _ = route.inventory(
+    route.inventory(
         site, after, groups, api(enroll.PEERS), services, offline_restore=True
     )
     step("proxy")
@@ -203,77 +187,29 @@ def exercise(cid, root, settings):
     require(cluster["address"] == site.domain and cluster["online"] is True)
     step("owners")
 
-    def owners(expected, granted):
+    def owners(expected, subject, granted):
+        require(subject == uid)
         verify_owner(root, after, expected, provider["id"], uid, granted=granted)
 
-    grant_cycle(api, site, after, ids, groups, services, users, person, owners)
+    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
+        grant_cycle(api, site, after, provider["id"], Path(tmp), owners)
 
 
-def grant_cycle(api, site, after, ids, groups, services, users, person, owners):
-    """Read back each transition. Grant last, withdraw first, then remove the empty group."""
-    new = after.profiles()[-1]
-    require(new.tester_group.casefold() not in {g.casefold() for g in groups})
-    user = person["id"]
-    require(re.fullmatch(r"[a-zA-Z0-9_-]{8,180}", user))
-    old = memberships(users)
-    original = {s["domain"]: s["id"] for s in services}
-
-    def check(expected_groups, expected_services, expected_users):
-        rows = api(GROUPS)
-        require(
-            len(rows) == len(expected_groups)
-            and {g["name"]: g["id"] for g in rows} == expected_groups
-        )
-        current = api(SERVICES)
-        require({s["domain"]: s["id"] for s in current} == expected_services)
-        route.check_services(
-            site if expected_services == original else after,
-            ids,
-            expected_groups,
-            current,
-        )
-        require(memberships(api(USERS)) == expected_users)
-        owners(expected_groups, expected_users != old)
-
-    owners(groups, False)
-    step("group")
-    record = api(GROUPS, "POST", {"name": new.tester_group, "peers": []})
-    group = enroll.identifier(record["id"])
-    require(
-        group not in groups.values()
-        and record["name"] == new.tester_group
-        and not record.get("peers")
-    )
-    expanded = {**groups, new.tester_group: group}
-    check(expanded, original, old)
-    step("service")
-    spec = proxy_check.service_specs(ids, expanded, deployment=after)[-1]
-    created = api(SERVICES, "POST", spec)
-    service = enroll.identifier(created["id"])
-    require(
-        service not in original.values() and created["domain"] == new.host("desktop")
-    )
-    published = {**original, created["domain"]: service}
-    check(expanded, published, old)
-
-    def set_groups(values):
-        api(
-            USERS + "/" + user,
-            "PUT",
-            {"auto_groups": values, "role": "user", "is_blocked": False},
-        )
-
-    step("grant")
-    allowed = sorted([*person["auto_groups"], group])
-    updated = {**old, user: (*old[user][:-1], allowed)}
-    set_groups(allowed)
-    check(expanded, published, updated)
-    step("withdraw")
-    set_groups(person["auto_groups"])
-    check(expanded, published, old)
-    step("remove-service")
-    api(SERVICES + "/" + service, "DELETE")
-    check(expanded, original, old)
-    step("remove-group")
-    api(GROUPS + "/" + group, "DELETE")
-    check(groups, original, old)
+def grant_cycle(api, site, after, connector, folder, owners):
+    """Discard the operator's in-memory state between each API write."""
+    review = after.fingerprint()
+    for withdraw in (False, True):
+        for index in range(4):
+            done = access.advance(
+                api,
+                site,
+                after,
+                connector,
+                review,
+                folder,
+                owners,
+                step,
+                withdraw=withdraw,
+                offline_restore=True,
+            )
+            require(done == (index == 3))

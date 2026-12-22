@@ -78,6 +78,7 @@ def access_inputs(site, proposed, archive):
         "enrollment_login",
         "enroll",
         "application_route",
+        "application_access",
         "access_trial",
     ):
         modules[name] = move.ROOT / "netbird" / (name + ".py")

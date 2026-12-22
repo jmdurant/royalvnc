@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 interrupted application changes
+
+Ran the [application access rehearsal](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) on another fresh controller snapshot. It reloaded the private receipt after each write and verified the Google desktop owner independently on every entry. All six writes and the three restore boots passed. No live memberships changed.
+
+The 685-test suite also covered interruption after each write, partial rollback, missing create replies, changed user and guest state, conflicting service and group identities, stale review values, concurrent operators and private receipt handling. The rehearsal still used one running NetBird server for the full grant cycle.
+
 ## December 22 reserved hostname and gateway check
 
 After the initial prompt timed out, the operator authenticated with macOS. All five browser names now resolve exclusively to Mac loopback. Verified the exact backup and proposed files and installed then reversed the three Mac file changes on a private copy. The manager rejected an incorrect review and accepted the original digest for the two-desktop plan. One desktop remains live.

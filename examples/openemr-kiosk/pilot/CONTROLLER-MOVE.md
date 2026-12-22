@@ -129,6 +129,8 @@ Only this option transfers the snapshot's recovery login to the dedicated VM ove
 
 The [drill](../netbird/access_trial.py) adds an empty group, creates the application service, then grants the existing tester membership. It withdraws membership before deleting that service and group. It reads the API after each change and compares desktop ownership using the workspace reader. A failure discards the disposable copy. If the drill stops at `step=access-proxy`, check the live proxy and snapshot age. Use a fresh capture if the saved heartbeat expired. Remember that each capture retains a private backup.
 
+The [access operator](../netbird/application_access.py) makes at most one API change per call. It reopens a private receipt between changes and compares the original user permissions, guest identities, peer addresses and service IDs. The receipt holds only digests, newly created IDs and progress. A changed or blocked account stops the operation. Withdrawal can also start before the grant completes. A missing create response leaves the new ID unconfirmed. Stop and inspect the controller before recovery. Never adopt or delete a matching name on its own. The drill keeps this receipt in RAM outside the server container and discards it with the copy.
+
 A pass establishes the configuration changes and their reversal on the copy. The offline proxy cannot forward traffic or report a new service as active. Recheck the live manager plan, test both tiles through Google, and exercise withdrawal during a session separately.
 
 ### Rotate keys and controller trust

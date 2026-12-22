@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import runpy
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from maintenance.identity import asset
-from netbird import access_trial, enroll, proxy_check
+from netbird import access_trial, application_access, enroll, proxy_check
 from netbird import application_route as controller
 from pilot import application_route as operator
 from pilot import deployment, roster
@@ -181,20 +182,19 @@ class RouteTests(unittest.TestCase):
                     request(path)
             self.assertEqual(run.call_count, 4)
 
-    def cycle(self, change=None):
+    def cycle(self, change=None, *, scenario=None):
         import copy
         from contextlib import redirect_stderr
         from io import StringIO
 
-        ids, _ = controller.inventory(
-            self.before, self.after, self.group, self.peers, self.services
-        )
         groups, services, users = copy.deepcopy((self.group, self.services, self.users))
         calls = []
         states = []
 
         def api(path, method="GET", body=None):
             if method == "GET":
+                if path == enroll.PEERS:
+                    return self.peers
                 if path == access_trial.GROUPS:
                     return [{"name": name, "id": gid} for name, gid in groups.items()]
                 if path == access_trial.SERVICES:
@@ -238,20 +238,19 @@ class RouteTests(unittest.TestCase):
 
         stream = StringIO()
 
-        def check():
-            access_trial.grant_cycle(
-                api,
-                self.before,
-                self.after,
-                ids,
-                self.group,
-                self.services,
-                self.users,
-                self.user,
-                lambda groups, granted: states.append(granted),
-            )
+        def owners(groups, subject, granted):
+            self.assertEqual(subject, self.uid)
+            states.append(granted)
 
-        with redirect_stderr(stream):
+        def check():
+            args = (api, self.before, self.after, self.connector)
+            folder = Path(tmp).resolve()
+            if scenario:
+                scenario(args, folder, owners, calls, groups, services, users)
+            else:
+                access_trial.grant_cycle(*args, folder, owners)
+
+        with redirect_stderr(stream), tempfile.TemporaryDirectory() as tmp:
             if change:
                 with self.assertRaises(ValueError):
                     check()
@@ -270,13 +269,110 @@ class RouteTests(unittest.TestCase):
             [c[1] for c in calls[-2:]],
             [access_trial.SERVICES + "/created", access_trial.GROUPS + "/extra"],
         )
-        self.assertEqual(states, [False, False, False, True, False, False, False])
+        self.assertEqual(states, [False, False, False, True, True, False, False, False])
 
     def test_rehearsal_stops_on_wrong_route_or_unexpected_grant(self):
         for change, count in (("route", 2), ("blocked", 3), ("withdrawal", 4)):
             with self.subTest(change=change):
                 calls, _ = self.cycle(change)
                 self.assertEqual(len(calls), count)
+
+    def transition(self, args, folder, owners, *, withdraw=False, review="a" * 64):
+        return application_access.advance(
+            *args, review, folder, owners, lambda label: None, withdraw=withdraw
+        )
+
+    def test_resume_and_undo_after_each_write_without_replaying_it(self):
+        for limit in range(1, 7):
+
+            def run(args, folder, owners, calls, groups, services, users, limit=limit):
+                for index in range(limit):
+                    self.assertFalse(
+                        self.transition(args, folder, owners, withdraw=index >= 3)
+                    )
+                receipt = folder / "access.json"
+                self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn(self.user["id"], receipt.read_text())
+                self.assertNotIn(self.uid, receipt.read_text())
+                with self.assertRaises(ValueError):
+                    self.transition(
+                        args, folder, owners, withdraw=True, review="b" * 64
+                    )
+                self.assertEqual(len(calls), limit)
+                for _ in range(4):
+                    if self.transition(args, folder, owners, withdraw=True):
+                        break
+                self.assertEqual(groups, self.group)
+                self.assertEqual(services, self.services)
+                self.assertEqual(users, self.users)
+                self.assertTrue(self.transition(args, folder, owners, withdraw=True))
+                with self.assertRaises(ValueError):
+                    self.transition(args, folder, owners)
+                self.assertEqual(len(calls), 2 * min(limit, 3))
+
+            with self.subTest(interrupted_after=limit):
+                self.cycle(scenario=run)
+
+    def test_unknown_create_response_cannot_authorize_adoption_by_name(self):
+        for lost in (1, 2):
+
+            def run(args, folder, owners, calls, groups, services, users, lost=lost):
+                def interrupted(path, method="GET", body=None):
+                    result = args[0](path, method, body)
+                    if method == "POST" and len(calls) == lost:
+                        raise TimeoutError()
+                    return result
+
+                with self.assertRaises(TimeoutError):
+                    for _ in range(lost):
+                        self.transition((interrupted, *args[1:]), folder, owners)
+                for withdraw in (True, False):
+                    with self.assertRaises(ValueError):
+                        self.transition(args, folder, owners, withdraw=withdraw)
+                self.assertEqual(len(calls), lost)
+
+            with self.subTest(lost=lost):
+                self.cycle(scenario=run)
+
+    def test_resume_refuses_changed_identity_peer_or_route_and_never_regrants(self):
+        def run(args, folder, owners, calls, groups, services, users):
+            for _ in range(3):
+                self.assertFalse(self.transition(args, folder, owners))
+            self.assertTrue(self.transition(args, folder, owners))
+            for row, changed in (
+                (self.peers[0], {"ip": "100.70.20.28"}),
+                (self.peers[-1], {"connected": True}),
+                (users[0], {"is_blocked": True}),
+                (users[0], {"auto_groups": ["general", "one"]}),
+                (groups, {self.app.tester_group: "other"}),
+                (services[-1], {"id": "replacement"}),
+                (services[0], {"id": "new"}),
+            ):
+                with patch.dict(row, changed), self.assertRaises(ValueError):
+                    self.transition(args, folder, owners)
+            users.append({**users[0], "id": "other-user", "auto_groups": ["extra"]})
+            with self.assertRaises(ValueError):
+                self.transition(args, folder, owners, withdraw=True)
+            self.assertEqual(len(calls), 3)
+
+        self.cycle(scenario=run)
+
+    def test_refuse_untrusted_or_locked_receipt_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp).resolve()
+            with (
+                application_access.journal(folder),
+                self.assertRaises(BlockingIOError),
+                application_access.journal(folder),
+            ):
+                self.fail("concurrent operator")
+            folder.chmod(0o755)
+            with self.assertRaises(ValueError), application_access.journal(folder):
+                self.fail("readable directory")
+            folder.chmod(0o700)
+            (folder / "access.json").symlink_to(folder / "missing")
+            with self.assertRaises(ValueError), application_access.journal(folder):
+                self.fail("linked journal")
 
     def test_route_plan_is_bound_to_current_services_and_uses_fresh_comparisons(self):
         first = self.plan()
