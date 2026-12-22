@@ -32,7 +32,7 @@ def receive(proc):
 
 
 @contextmanager
-def channel(cmd):
+def channel(cmd, *, review_only=False):
     with subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True
     ) as proc:
@@ -44,7 +44,7 @@ def channel(cmd):
             if not proc.stdin.closed:
                 proc.stdin.close()
             proc.stdout.read()
-            if proc.wait():
+            if proc.wait() and not review_only:
                 print(
                     "Check enrollment cleanup on the manager and controller.",
                     file=sys.stderr,
@@ -53,10 +53,13 @@ def channel(cmd):
 
 
 @contextmanager
-def controller(app, site, candidate, *, lab_command=None, rehearse_tls=False):
+def controller(
+    app, site, candidate, *, lab_command=None, rehearse_tls=False, review_only=False
+):
     source = (ROOT / "netbird/enroll.py").read_bytes()
     lab = lab_command is not None
     require(not rehearse_tls or lab)
+    require(type(review_only) is bool and not (review_only and lab))
     trial = (ROOT / "netbird/lab_tls.py").read_bytes() if rehearse_tls else b""
     loader = f"""import sys
 scope={{'__name__':'enroll'}}
@@ -67,9 +70,12 @@ try:
         exec(compile(sys.stdin.buffer.read({len(trial)}),'lab_tls.py','exec'),test)
         test['rehearse'](scope)
     else:
-        scope['serve'](lab={lab})
+        scope['serve'](lab={lab}, review_only={review_only})
 except Exception as exc:
-    print("Controller enrollment stopped ("+type(exc).__name__+"). Check API authorization, policies and guest state.",file=sys.stderr)
+    if isinstance(exc,RuntimeError) and str(exc).endswith(("returned HTTP 401","returned HTTP 403")):
+        print("NetBird management API denied enrollment access. Check the controller operator credential. Employee Google login is separate.",file=sys.stderr)
+    else:
+        print("Controller enrollment stopped ("+type(exc).__name__+"). Check API authorization, policies and guest state.",file=sys.stderr)
     sys.exit(1)"""
     run = "exec python3 -Bu -c " + shlex.quote(loader)
     if lab:
@@ -79,7 +85,7 @@ except Exception as exc:
         require(site == app.cfg and site.assignment == "https")
         ssh, host = app.controller_ssh()
         command = [*ssh, host, "cd ~/dod-netbird-pilot && " + run]
-    with channel(command) as proc:
+    with channel(command, review_only=review_only) as proc:
         proc.stdin.write(source + trial)
         send(proc, {"current": site.fingerprint(), "candidate": candidate.settings()})
         trust = receive(proc)

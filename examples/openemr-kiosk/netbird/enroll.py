@@ -113,10 +113,11 @@ def one_time(name, group):
         require(not any(k["id"] == key_id for k in pilot.api(KEYS) or []))
 
 
-def serve(*, lab=False, rehearsal=None):
+def serve(*, lab=False, rehearsal=None, review_only=False):
     require(lab or rehearsal is None)
+    require(not (lab and review_only))
     if not lab:
-        return register(lab=False)
+        return register(lab=False, review_only=review_only)
     # Only an empty, private synthetic controller may own this rollback.
     require(
         pilot.profile().zone == "example.invalid"
@@ -135,7 +136,7 @@ def serve(*, lab=False, rehearsal=None):
         pilot.require_empty()
 
 
-def register(*, lab, created=None, rehearsal=None):
+def register(*, lab, created=None, rehearsal=None, review_only=False):
     os.umask(0o077)
     require(not sys.stdout.isatty() and not sys.stdin.isatty())
     site = pilot.profile()
@@ -162,6 +163,12 @@ def register(*, lab, created=None, rehearsal=None):
     group = identifier(groups["DOD guests"])
     names = [m.peer_prefix + "-guests" for m in members]
     require(set(names).isdisjoint(p["name"] for p in inventory()))
+    if review_only:
+        require(
+            not lab and set(names).isdisjoint(k["name"] for k in pilot.api(KEYS) or [])
+        )
+        send(pin=pin)
+        return
     send(pin=pin, **({"cert": cert.decode()} if lab else {}))
     peers = []
     for m, name in zip(members, names, strict=True):

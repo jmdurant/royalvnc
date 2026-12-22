@@ -150,7 +150,28 @@ def bindings(current):
     return tuple(desks.values())
 
 
-def review(current, proposed):
+class CapacityDeferred(ValueError):
+    """An idle check can briefly overlap a memory-intensive Proxmox command."""
+
+
+@contextmanager
+def reviewed_site(current, proposed):
+    for attempt in range(4):
+        with employee_lock():
+            try:
+                approved = review(current, proposed)
+            except CapacityDeferred:
+                if attempt == 3:
+                    raise
+            else:
+                yield approved
+                return
+        # Never hold the employee lock across a wait. Recheck every binding,
+        # power state, permission and resource limit on the next attempt.
+        time.sleep(2)
+
+
+def review(current, proposed, *, require_capacity=True):
     members = additions(current, proposed)
     desks = bindings(current)
     frontend = proxy_address()
@@ -176,10 +197,12 @@ def review(current, proposed):
         )
     for d in desks:
         states[d.vmid] = api.request("GET", d.path + "/status/current")
-    starts, blocked, _ = prewarm.capacity(
-        states, [m.vmid for m in members], prewarm.limits(), *prewarm.resources()
-    )
-    check(not blocked and len(starts) == len(members), "Insufficient startup capacity")
+    if require_capacity:
+        starts, blocked, _ = prewarm.capacity(
+            states, [m.vmid for m in members], prewarm.limits(), *prewarm.resources()
+        )
+        if blocked or len(starts) != len(members):
+            raise CapacityDeferred("Insufficient startup capacity")
     return {
         "site": current.fingerprint(),
         "assignments": sorted(map(asset, desks)),
@@ -549,8 +572,7 @@ def main():
     check(type(reserve) is int and reserve > 0, "Check space reserve")
     with open("/run/dod-clinic-guests.lock", "a") as outer:
         fcntl.flock(outer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with employee_lock():
-            approved = review(current, proposed)
+        with reviewed_site(current, proposed) as approved:
             if request.get("automatic") is True:
                 from pilot import enroll_guest
 
@@ -558,11 +580,10 @@ def main():
                     Path("/root/nb/ca.crt").read_bytes()
                 ).hexdigest()
                 approved["client"] = hashlib.sha256(enroll_guest.client()).hexdigest()
-                if request["review"] is not None:
-                    check(
-                        request.get("pin") == approved["pin"],
-                        "Different controller certificate",
-                    )
+                check(
+                    request.get("pin") == approved["pin"],
+                    "Different controller certificate",
+                )
             if request["review"] is None:
                 respond(
                     review=digest(approved),
@@ -594,7 +615,7 @@ if __name__ == "__main__":
         # Never include CLI arguments, guest payloads or inventory in SSH logs.
         reason = (
             str(error)
-            if type(error) is ValueError
+            if type(error) in (ValueError, CapacityDeferred)
             and str(error)
             in {
                 "Existing network pin",

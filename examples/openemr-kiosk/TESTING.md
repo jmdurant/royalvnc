@@ -1,5 +1,17 @@
 # OpenEMR workspace test record
 
+## December 22 full application clone
+
+The Mac pilot retained its assigned desktop and linked application rehearsal VM. The new [staging tool](pilot/EMPLOYEES.md#stage-one-full-clone-on-the-mac-pilot) created full clone 124 from the configured Arm64 template 9200. Both guest disks were independent qcow2 files without backing images. The operator kept the candidate, dedicated key, source hashes, review and setup receipts privately. Storage after the exercise was 21,264 MiB free on the manager against an 8,192 MiB reserve. The new VM occupied about 2.9 GiB.
+
+The first apply stopped after the VM-scoped permission changes. Proxmox reported all three effective privileges with propagation disabled. Enrollment had counted only truthy flags and activation had required ones. Updated both checks to compare exactly the three names and validate the flags. Staged and installed the manager tools with backups. The independent verification then matched the original digest, UUID, configuration, grants and disk layout without repeating the clone or changing ACLs.
+
+The manager deferred some checks at the startup RAM reserve. A subsequent review passed with the same limits. The first boot reached the controller TLS probe but the manual prompt received EOF. Verified shutdown and removal independently. The new unattended probe repeated boot, checked the unassigned guest identity, network isolation and trusted TLS, and acknowledged graceful shutdown. The bridge, relay namespace and network pin were absent afterward. Both the assigned VM and the unassigned clone were stopped.
+
+The default guest budget was 2,048 MiB plus 128 MiB overhead and the 1,024 MiB reserve. Available memory moved across the 3,200 MiB threshold during repeated Proxmox configuration checks. A bounded retry releases the employee lock for two seconds and repeats the full review, up to four attempts. Under sustained pressure the manager still refused to start the guest. After capacity recovered the same review passed a second unattended TLS, isolation and shutdown cycle. The stopped-clone verification does not require boot capacity. These trials do not establish concurrency capacity.
+
+The separate NetBird management request returned HTTP 401. Automatic review now reports the credential failure before asking the manager to start the VM or requesting a one-time key. The live employee check passed for one assignment, including Directory, clinic, controller and five signed-out routes. Both Caddy configurations passed isolated validation. The Google check covered the signed-out redirect, scopes and PKCE. No new employee login, peer, application certificate, roster activation or persistent route was tested. Leave this clone unassigned pending image review and commissioning.
+
 ## December 22 uninterrupted Debian build
 
 Repeated the [independent template procedure](proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) from unassigned source 110 with a fresh runner, candidate 121 and disconnected helper 122. The preview verified the signed indexes, 39 approved packages, prior three-boot report, plan, provider, read-only ISO and source at the same pins as the [earlier attempt](#december-22-independent-debian-template). The signature checker warned about additional keys while accepting the required Debian keys. The manager had 25,994 MiB available before copying and kept its 8,192 MiB reserve. The new root disk passed logical comparison.

@@ -201,6 +201,85 @@ class EnrollmentTests(unittest.TestCase):
             self.assertEqual(capture.call_count, 2)
             publish.assert_not_called()
 
+    def test_capacity_retry_releases_employee_lock_and_revalidates(self):
+        held = []
+
+        @contextmanager
+        def lock():
+            self.assertFalse(held)
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+
+        issue = enrollment.CapacityDeferred("Insufficient startup capacity")
+        with (
+            patch.object(enrollment, "employee_lock", lock),
+            patch.object(
+                enrollment.time, "sleep", side_effect=lambda _: self.assertFalse(held)
+            ) as delay,
+            patch.object(
+                enrollment, "review", side_effect=[issue, self.review]
+            ) as check,
+        ):
+            with enrollment.reviewed_site(self.site, self.candidate) as data:
+                self.assertIs(data, self.review)
+                self.assertTrue(held)
+            self.assertEqual(check.call_count, 2)
+            delay.assert_called_once()
+            check.side_effect = [issue, ValueError("configuration changed")]
+            with (
+                self.assertRaisesRegex(ValueError, "configuration changed"),
+                enrollment.reviewed_site(self.site, self.candidate),
+            ):
+                self.fail()
+            check.side_effect = issue
+            check.reset_mock()
+            with (
+                self.assertRaises(enrollment.CapacityDeferred),
+                enrollment.reviewed_site(self.site, self.candidate),
+            ):
+                self.fail()
+            self.assertEqual(check.call_count, 4)
+            self.assertFalse(held)
+
+    def test_probe_requires_shutdown_and_never_reads_or_registers(self):
+        command = runpy.run_path(
+            str(Path(enrollment.__file__).with_name("setup-desktops"))
+        )
+        exchange = command["exchange"]
+
+        def run(final, **kwargs):
+            replies = [{"ready": self.member.vmid}, {"action": "enroll"}, final]
+            proc = Mock(
+                stdin=io.BytesIO(),
+                stdout=io.BytesIO(
+                    b"".join(json.dumps(r).encode() + b"\n" for r in replies)
+                ),
+            )
+            exchange(
+                proc,
+                Mock(cfg=self.site),
+                Path("private"),
+                self.candidate,
+                "a" * 64,
+                8192,
+                probe_only=True,
+                **kwargs,
+            )
+            self.assertEqual(proc.stdin.getvalue().splitlines()[1:], [b"stop"])
+
+        with (
+            patch("builtins.input", side_effect=AssertionError),
+            redirect_stdout(io.StringIO()),
+        ):
+            run({"stopped": True})
+            with self.assertRaisesRegex(RuntimeError, "stopped"):
+                run({"stopped": False})
+            with self.assertRaises(ValueError):
+                run({"stopped": True}, automatic=True)
+
     def test_mac_opens_review_only_for_confirmed_inventory(self):
         command = runpy.run_path(
             str(Path(enrollment.__file__).with_name("setup-desktops"))

@@ -101,8 +101,21 @@ def stage(path, inventory):
 
 
 def exchange(
-    proc, app, path, candidate, review, reserve, *, automatic=False, connection=None
+    proc,
+    app,
+    path,
+    candidate,
+    review,
+    reserve,
+    *,
+    automatic=False,
+    connection=None,
+    probe_only=False,
 ):
+    if probe_only and (automatic or connection or not review):
+        raise ValueError(
+            "A probe requires the manual review and no enrollment connection"
+        )
     cfg = app.cfg
     members = candidate.profiles()[len(cfg.profiles()) :]
     ids = [m.vmid for m in members]
@@ -151,7 +164,9 @@ def exchange(
         )
     if receive(proc) != {"action": "enroll"}:
         raise RuntimeError("Check setup state")
-    if automatic:
+    if probe_only:
+        read = False
+    elif automatic:
         peer_setup.require(
             connection is not None
             and deployment.load() == cfg
@@ -192,21 +207,36 @@ def exchange(
     print("Setup VMs stopped and temporary networks removed. No roster activated.")
 
 
-def run(app, path, review, reserve, *, automatic=False):
+def run(app, path, review, reserve, *, automatic=False, probe_only=False):
     cfg = app.cfg
     candidate = deployment.load(path)
     if candidate.profiles()[: len(cfg.profiles())] != cfg.profiles() or len(
         candidate.profiles()
     ) <= len(cfg.profiles()):
         sys.exit("Append at least one new desktop to the current profile.")
-    if automatic and review:
-        with peer_setup.controller(app, cfg, candidate) as connection:
+    if automatic:
+        if probe_only:
+            raise ValueError("Probes do not enroll")
+        with peer_setup.controller(
+            app, cfg, candidate, review_only=review is None
+        ) as connection:
             manager(app, path, candidate, review, reserve, automatic, connection)
     else:
-        manager(app, path, candidate, review, reserve, automatic, None)
+        manager(
+            app,
+            path,
+            candidate,
+            review,
+            reserve,
+            automatic,
+            None,
+            probe_only=probe_only,
+        )
 
 
-def manager(app, path, candidate, review, reserve, automatic, connection):
+def manager(
+    app, path, candidate, review, reserve, automatic, connection, *, probe_only=False
+):
     cfg = app.cfg
     source = (ROOT / "pilot/enrollment.py").read_bytes()
     helper = (ROOT / "pilot/enroll_guest.py").read_bytes() if automatic else b""
@@ -237,6 +267,7 @@ def manager(app, path, candidate, review, reserve, automatic, connection):
                 reserve,
                 automatic=automatic,
                 connection=connection,
+                probe_only=probe_only,
             )
         finally:
             # EOF requests orderly shutdown, including on Ctrl-C. Drain the
@@ -258,7 +289,14 @@ def main():
         action="store_true",
         help="Review automatic NetBird enrollment and use it with --begin",
     )
+    parser.add_argument(
+        "--probe-only",
+        action="store_true",
+        help="Boot reviewed clones, verify isolation and controller TLS, then shut down without enrollment",
+    )
     args = parser.parse_args()
+    if args.probe_only and (not args.begin or args.enroll):
+        parser.error("Use --probe-only with --candidate and --begin, without --enroll")
     os.umask(0o077)
     if args.begin is not None and (
         not args.candidate or not re.fullmatch("[0-9a-f]{64}", args.begin)
@@ -277,7 +315,14 @@ def main():
             parser.error("Choose the retained lab application")
         lab(app, args.lab, reserve)
     else:
-        run(app, args.candidate, args.begin, reserve, automatic=args.enroll)
+        run(
+            app,
+            args.candidate,
+            args.begin,
+            reserve,
+            automatic=args.enroll,
+            probe_only=args.probe_only,
+        )
 
 
 if __name__ == "__main__":

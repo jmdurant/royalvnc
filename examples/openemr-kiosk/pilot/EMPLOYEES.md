@@ -30,6 +30,33 @@ On the operator Mac, a staff listing confirms the clinic link only. Saving check
 
 Run `python3 -B -m unittest discover -s tests -p test_onboarding.py` in the kiosk test environment to repeat the mixed-account checks without a live sign-in. Two simultaneous employee logins still require two separate Google identities that pass the live checks and have matching OpenEMR records and commissioned routes.
 
+### Stage one full clone on the Mac pilot
+
+The single-node Arm64 pilot can prepare one extra desktop through the Mac’s pinned manager SSH connection. Use this procedure or the [pool-based provisioner](../proxmox/README.md#stage-an-additional-desktop) for a given VM. Keep the linked rehearsal machines for testing. Never use an employee disk as the source.
+
+1. [Update the manager tools](#install-or-update) and start with a healthy, idle site. Prepare a private copy of the active deployment as `CANDIDATE`. [Append one desktop](#plan-additional-desktops) with an unused VM number, static guest address, label and group. The manager derives a separate bridge from the VM number. Set `PUB` to the path of the dedicated operator’s Ed25519 **public** key for this VM. Keep the private key with the operator in protected storage outside Git.
+2. Run the preview from the kiosk checkout. Check the source against your image inventory and update policy. Record the reviewed hashes and confirm the VM number, profile and operator. A match proves continuity from review to copy. It says nothing about outstanding advisories or suitability for employee release.
+
+   ```sh
+   python3 -B -m pilot.stage_clone --candidate "$CANDIDATE" --ssh-public-key "$PUB"
+   ```
+
+3. Set `STAGING_REVIEW` to that preview digest. The apply step checks the installed assignments, template disk hashes and configuration, free space on both filesystems, existing bridge and IP reservations and wake privileges again. It budgets both full virtual disks plus 1 GiB beyond the configured reserve. It creates a full copy with a new identity, no autostart, static networking, no default gateway and no external resolver. It grants the existing wake user and its token only the primary role on the new VM path with propagation disabled. The API lists the privilege names as keys and reports inheritance in the values, as defined in [Proxmox AccessControl](https://raw.githubusercontent.com/proxmox/pve-access-control/master/src/PVE/API2/AccessControl.pm). An unexpected privilege stops the check even if its flag is zero. No pool or new provisioning token is needed.
+
+   ```sh
+   python3 -B -m pilot.stage_clone --candidate "$CANDIDATE" --ssh-public-key "$PUB" --apply "$STAGING_REVIEW"
+   python3 -B -m pilot.stage_clone --candidate "$CANDIDATE" --ssh-public-key "$PUB" --verify "$STAGING_REVIEW"
+   ```
+
+4. Save the printed UUID privately. After an interruption, inspect the Proxmox task, VM power, permissions and root-only records under `/root/dod-full-clones/<vmid>/`. The manager writes `review.json` before cloning, `clone.json` before granting access and `verified.json` on a successful apply. The read-only `--verify` step can independently recheck a stopped clone with its first two records and completed grants. It compares the original review, active site, actual VM configuration and UUID, disk independence and exact permissions. It never repairs ACLs, overwrites a previous attempt or starts a guest. Resolve any discrepancy before proceeding.
+5. Use the [manual review](#prepare-unassigned-desktops) below and check that the returned VM and UUID match. For an unattended boot test, set `REVIEW` to this **new** setup digest. The manager separately checks CPU, RAM and storage before startup. If deferred, wait for capacity and repeat the review.
+
+   ```sh
+   python3 -B pilot/setup-desktops --candidate "$CANDIDATE" --begin "$REVIEW" --probe-only
+   ```
+
+   Require the final shutdown and network removal acknowledgment. The guest checks cloud-init, routing, closed clinical and management ports and trusted controller TLS. The command never requests a peer key or stages an assignment. Leave the clone stopped until ready for [enrollment](#automated-enrollment-for-new-clones). Setup retries only a capacity deferral, at most three times with a two-second pause. It releases the employee lock between attempts. Allow memory to recover before rerunning a deferred startup.
+
 ### Prepare unassigned desktops
 
 The permanent network depends on an active assignment. The admin screen needs a running peer to stage that assignment. Use a temporary controller connection for the first start. Leave the current site profile installed throughout this step. No employee can launch a new desktop from this procedure alone.
@@ -56,6 +83,8 @@ The permanent network depends on an active assignment. The admin screen needs a 
 #### Automated enrollment for new clones
 
 To have the manager install the guest client and register its peer, use the following commands in place of steps 2 and 3. Keep step 1 and the same provisioning and capacity requirements. This option is for new, stopped full clones without a peer identity. It requires authorized API access on the configured employee controller. A working bookmark alone does not establish that the admin credential is current.
+
+The automatic review reads the controller policy, guest group, existing peer and key names and certificate pin before manager review. It issues no key. If the management API returns 401 or 403, check the recovery operator’s account, permissions and token status through the private NetBird dashboard. Follow [NetBird’s authentication guide](https://docs.netbird.io/api/guides/authentication) if a new personal access token is needed. Replace only the token value in `private/pat.json` on the employee controller, using a private editor and mode 0600. Keep it out of shell history, logs and chat. Verify the review again and retire only the recognized superseded credential. Preserve the enrolled account and keep empty-lab bootstrap and token tools off this controller.
 
 ```sh
 python3 -B pilot/deployment.py plan "$CANDIDATE"

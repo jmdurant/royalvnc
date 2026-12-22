@@ -50,6 +50,58 @@ class ControllerTests(unittest.TestCase):
         self.address = "100.89.2.4"
         self.pin = hashlib.sha256(b"cert").hexdigest()
 
+    def test_automatic_review_checks_live_controller_without_creating_a_key(self):
+        request = {
+            "current": self.lab.fingerprint(),
+            "candidate": json.loads(json.dumps(self.candidate.settings())),
+        }
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "tls.crt").write_bytes(b"cert")
+            api = Mock(return_value=[])
+            with (
+                patch.multiple(
+                    enroll.pilot,
+                    PRIVATE=Path(root),
+                    profile=lambda: self.lab,
+                    configured_origin=lambda: "demo",
+                    demo_origin=lambda: "demo",
+                    inspect_pilot=lambda: ([{}], {"DOD guests": self.group}, []),
+                    api=api,
+                ),
+                patch.multiple(
+                    enroll,
+                    receive=lambda: request,
+                    send=Mock(),
+                    inventory=list,
+                    one_time=Mock(side_effect=AssertionError),
+                ),
+                patch.object(enroll.sys, "stdin", io.StringIO()),
+                redirect_stdout(io.StringIO()),
+            ):
+                enroll.serve(review_only=True)
+                api.assert_called_once_with(enroll.KEYS)
+                enroll.send.assert_called_once_with(pin=self.pin)
+                api.return_value = [{"name": self.name}]
+                with self.assertRaises(ValueError):
+                    enroll.serve(review_only=True)
+                with self.assertRaises(ValueError):
+                    enroll.serve(lab=True, review_only=True)
+                enroll.send.assert_called_once()
+                enroll.one_time.assert_not_called()
+
+    def test_unauthorized_controller_stops_review_before_manager(self):
+        run = SETUP["run"]
+        with (
+            patch.object(deployment, "load", return_value=self.candidate),
+            patch.object(
+                peer_setup, "controller", side_effect=ValueError
+            ) as controller,
+            patch.dict(run.__globals__, manager=Mock(side_effect=AssertionError)),
+            self.assertRaises(ValueError),
+        ):
+            run(Mock(cfg=self.lab), Path("private"), None, 8192, automatic=True)
+        self.assertTrue(controller.call_args.kwargs["review_only"])
+
     def test_local_controller_cannot_target_employee_hosts_or_copy_secrets(self):
         for name in (self.site.manager, self.site.controller, "../other", ""):
             with self.assertRaises(ValueError):
