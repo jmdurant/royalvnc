@@ -1,8 +1,34 @@
 # OpenEMR workspace test record
 
+## December 22 independent Debian template
+
+**Correction to the earlier [Debian fallback exercise](#december-22-debian-fallback-and-monitoring).** The GRUB packages and kernel changed on clone 117, but the EFI partition retained the previous loader. A read of the first 128 MiB of the powered-off clone and source 110 found identical bytes. Both copies of GRUB still had SHA-256 `3db6ed77b8de1677708189f8bac0fffdf0abb3b7886039231aa8a4acac8e0c22`. The Debian cloud hook skipped installation without its enable flag. A test of package versions and successful boots alone would have missed this.
+
+**New build.** Followed the [independent template procedure](proxmox/IMAGE-UPDATE.md#build-and-verify-an-independent-debian-template) with the same reviewed 39 packages. The signed indexes verified with the Debian release keys, with warnings about additional signatures. The prior seven-file review had digest `8d4e49f94e5be362bc1c9af9b13fb58997005ca4108bef7dfbc1d766fba168be`. The read-only ISO had digest `183a5e203c4eb3634c5f5bd4124ed51c9423be9020488aa174fc5440bbf93418`. The manager reported 12,513 MiB free against an 8,192 MiB reserve and 4,251 MiB build allowance. The independent compressed root disk used 1,251 MiB before updates and about 1,564 MiB after. A logical disk comparison passed before attachment to helper 119.
+
+The first installation stopped after the package and EFI steps. The Debian kernel hook skipped menu regeneration inside the chroot. The new kernel and initramfs existed but the original menu still listed only the previous kernel. The recovery checked the full installed set, the two installed EFI copies, the old menu and the proposed menu. It regenerated the menu on the same disk without replaying APT. Normal installs now regenerate the menu explicitly. The uninterrupted path has local test coverage and still needs a separate complete build.
+
+The original disk SHA-256 remained `a29c688ce1c60e4eed6030b3f2b6c511a2d275844e761bbed2e10861e5e7461a`. Unassigned template 118 had disk digest `600399bffef094ba8a9699243190613e8488e655af59fade98a12053b751cfe5` and candidate receipt `d362409c6b21bfc5033d5b0ae7d8d24caca3175d420a96edad9b1e51f93b5ac7`. The new disk contained two copies of the GRUB program from the separately checked signed archive, SHA-256 `17d0c5c79f3f941eabee2d577171021b5ec37dc44b68e3a0a8dd148e43d1146f`. The lab uses firmware without pre-enrolled keys. This test does not demonstrate Secure Boot enforcement.
+
+**Fresh clone 120.** The exercise used a networkless linked clone with the same verified Customizer release. Frame and test staff storage times start at navigation. The service probe includes browser startup. These measures exclude VM boot and Google authentication.
+
+| Boot | Linux source | Flutter frame | Staff saved | Service to probe |
+| --- | --- | ---: | ---: | ---: |
+| Updated | 6.12.122-1 | 10.801 s | 11.785 s | 19.707 s |
+| Previous kernel once | 6.12.111-1 | 2.609 s | 2.883 s | 5.450 s |
+| Automatic return | 6.12.122-1 | 6.121 s | 7.318 s | 9.725 s |
+
+Both signed GRUB copies, the installed module, shim, Chromium and the 531-package inventory passed on all three boots. The one-time selection was consumed. The separate [monitor probe](maintenance/README.md#verify-arm64-boot-files) ran over the guest agent on each boot and reported a match even while the previous kernel was running. This is why both the boot files and the running kernel need separate checks. Each Flutter provider reached the staff probe with a fresh session. Browser profiles, grants, listeners and runtime files were cleared each time.
+
+**Review remains open.** With Debian data from 10:44:55 UTC and CISA catalog 2026.12.18, both updated boots had zero running-kernel source matches with listed fixes. The older boot had 3,689. All three scans still had 3,693 installed source matches with listed fixes, including four [non-kernel matches](#december-22-debian-update-and-release-checks), and one known-exploited catalog match. A source match does not establish that a specific guest is vulnerable. The updated kernel still has findings without listed fixes. The fallback is for isolated recovery testing only. The image has no release label or enrollment.
+
+The manager reported success and all 23 VMs stopped. A private copy of the logs, receipts, before and after inventories and both sets of boot evidence was checked again on the Mac. The SHA-256 of its checksum manifest was `c9be1aedcca16e2736c134130a52b26da583c42a884ccac7605b3ff73e000eee`. Both templates and test guests are retained. After the scan, 10,694 MiB was free on the manager. This is above the reserve but below the 12,443 MiB required to repeat the full copy with the same inputs.
+
+**Pilot scope.** All 460 local Python tests passed. The new dashboard passed the Chrome check at five widths, including missing and mismatched EFI evidence. The new monitor and release check were tested from the checkout. The installed pilot still runs its earlier monitor and the original employee image. The 19 health checks and five signed-out routes passed. The assignment was temporarily deferred for capacity during the work. After shutdown and scan completion, one employee was approved, eligible and able to start. No Mac restart, Google sign-in, employee replacement or access changes were part of this exercise.
+
 ## December 22 Debian fallback and monitoring
 
-The [full Debian fallback exercise](proxmox/IMAGE-UPDATE.md#verify-a-fallback-after-the-full-debian-update) passed on the existing disconnected clone after the [39-package transaction](#december-22-debian-update-and-release-checks), including the GRUB updates. The runner rechecked the original review, both signed indexes, exact plan, all archives, guest configuration and source digest. The four-file Debian report digest was `6bb2a3b66fae30ce62b494d191332ca63c1f168c0f6a39d0992acfeb0bff6ce8`. The release-specific signing keys verified the indexes. The verifier again reported missing keys for additional signatures.
+The [full Debian fallback exercise](proxmox/IMAGE-UPDATE.md#verify-a-fallback-after-the-full-debian-update) passed on the existing disconnected clone after the [39-package transaction](#december-22-debian-update-and-release-checks), including the GRUB package updates. The later [offline disk inspection](#december-22-independent-debian-template) found that the EFI programs on this clone had stayed at the old revision. The runner rechecked the original review, both signed indexes, exact plan, all archives, guest configuration and source digest. The four-file Debian report digest was `6bb2a3b66fae30ce62b494d191332ca63c1f168c0f6a39d0992acfeb0bff6ce8`. The release-specific signing keys verified the indexes. The verifier again reported missing keys for additional signatures.
 
 | Boot | Linux source revision | Expected version running | Running matches with fixes | Flutter frame | Staff saved | Service to probe |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
