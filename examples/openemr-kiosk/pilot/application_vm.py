@@ -290,6 +290,7 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
     record = folder / "status.json"
     if action == "verify":
         leaf = roster.private(record)["leaf"].encode()
+        check(sha(leaf) == inputs["leaf"], "Different guest certificate")
         tls.validate(tls.cert(ca), tls.cert(leaf), desk.peer, datetime.now(UTC))
     with enrollment.setup_network(net, pin):
         if action == "verify":
@@ -323,18 +324,38 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
                 review(site, proposed, member, inputs, state["revision"])[0] == state,
                 "Review changed",
             )
-            if action != "verify":
-                leaf = install(files, member, desk, ca, manager, action)
-                if action == "install":
-                    activation.persist(
-                        record,
-                        {
-                            "state": state,
-                            "sources": inputs["sources"],
-                            "leaf": leaf.decode(),
-                        },
-                    )
-            enrollment.controller_only(net, running=True)
+        # The enrollment lock and running VM exclude a simultaneous roster
+        # activation. Keep employee suspensions available during guest I/O.
+        if action != "verify":
+            leaf = install(files, member, desk, ca, manager, action)
+            if action == "install":
+                activation.persist(
+                    record,
+                    {
+                        "state": state,
+                        "sources": inputs["sources"],
+                        "leaf": leaf.decode(),
+                    },
+                )
+        enrollment.controller_only(net, running=True)
+    if action == "verify":
+        # An installation receipt does not prove the VM can start by itself.
+        # Publish evidence only after normal shutdown and relay cleanup.
+        with enrollment.employee_lock():
+            enrollment.checked_site(site, proposed, inputs)
+            check(enrollment.inspect_clone(member) == pin, "Guest changed after boot")
+            expected = {
+                "state": state,
+                "sources": inputs["sources"],
+                "leaf": leaf.decode(),
+            }
+            check(
+                roster.private(record) == expected, "Installation changed during boot"
+            )
+            activation.manager.record_application_boot(
+                folder, member, desk, pin, expected
+            )
+            phase("boot-receipt")
     phase("stopped")
     enrollment.respond(stopped=True, action=action, leaf=sha(leaf))
 

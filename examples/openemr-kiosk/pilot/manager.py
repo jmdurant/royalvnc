@@ -413,6 +413,100 @@ def clinic_and_apps(site):
     return primary, by_id[primary.vmid], [(m, by_id[m.vmid]) for m in apps]
 
 
+def record_application_boot(folder, member, desk, pin, installation):
+    """Publish a common receipt after the installer verifies a full cold boot."""
+    from pilot import activation, roster
+
+    member.require_desk(desk)
+    roster.check_file(folder.parent, folder=True)
+    roster.check_file(folder, folder=True)
+    if not (
+        member.application
+        and folder.name == str(member.vmid)
+        and pin == roster.private(folder / "clone.json")
+        and pin["vmid"] == member.vmid
+        and pin["uuid"] == desk.uuid
+        and installation["state"]["asset"] == asset(desk)
+        and re.fullmatch("[0-9a-f]{64}", installation["sources"])
+    ):
+        raise ValueError("Unexpected application boot record")
+    proof = {
+        "member": member.fingerprint(),
+        "clone": pin,
+        "installation": hashlib.sha256(
+            json.dumps(installation, sort_keys=True).encode()
+        ).hexdigest(),
+    }
+    for name, data in (
+        ("application.json", installation),
+        ("verified-boot.json", proof),
+    ):
+        target = folder / name
+        if os.path.lexists(target):
+            if roster.private(target) != data:
+                raise ValueError("Unexpected application proof")
+        else:
+            activation.persist(target, data)
+
+
+def application_certificate(
+    member, desk, *, root=Path("/root/dod-full-clones"), now=None
+):
+    """Check the offline proof without waking a guest or exposing its assignment."""
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
+
+    from pilot import peer_tls, roster
+
+    member.require_desk(desk)
+    if not member.application:
+        raise ValueError("Expected named application")
+    try:
+        folder = root / str(member.vmid)
+        roster.check_file(root, folder=True)
+        roster.check_file(folder, folder=True)
+        installed = roster.private(folder / "application.json")
+        clone = roster.private(folder / "clone.json")
+        state = installed["state"]
+        proof = roster.private(folder / "verified-boot.json")
+        digest = hashlib.sha256(
+            json.dumps(installed, sort_keys=True).encode()
+        ).hexdigest()
+        ca = peer_tls.read(peer_tls.CA)
+        if (
+            proof
+            != {"member": member.fingerprint(), "installation": digest, "clone": clone}
+            or clone["vmid"] != member.vmid
+            or clone["uuid"] != desk.uuid
+            or state["asset"] != asset(desk)
+            or state["ca"] != hashlib.sha256(ca).hexdigest()
+            or state["manager"] != peer_tls.address()
+        ):
+            return False
+        issuer = peer_tls.cert(ca)
+        leaf = peer_tls.cert(installed["leaf"].encode("ascii"))
+        when = now or datetime.now(UTC)
+        peer_tls.validate(issuer, leaf, desk.peer, when)
+        return min(
+            issuer.not_valid_after_utc, leaf.not_valid_after_utc
+        ) > when + timedelta(days=2)
+    except (
+        OSError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        subprocess.SubprocessError,
+        InvalidSignature,
+        UnsupportedAlgorithm,
+        x509.ExtensionNotFound,
+        x509.DuplicateExtension,
+    ):
+        return False
+
+
 def inspect_applications(site, primary, desk, apps, provider):
     """Aggregate readiness without waking guests or disclosing employee identities."""
     from access import policy
@@ -443,6 +537,8 @@ def inspect_applications(site, primary, desk, apps, provider):
             "policy": "google",
         }:
             raise ValueError("Unexpected application identity")
+        if member.application:
+            report["private_tls"] &= application_certificate(member, app)
         net = secondary_network.load(str(member.vmid))
         if net.member != member:
             raise ValueError("Unexpected application network")

@@ -414,11 +414,15 @@ The commands run the roster plan, compare employee eligibility and the full clon
 
 Verify performs a fresh boot with the permanent guest services and a temporary controller-only bridge. Compare the two certificate fingerprints. The assigned employee must still be denied while the roster is inactive. After installation use `verify` for further pre-release checks on the same source tree. The unassigned guest guards in `setup-desktops` intentionally reject a commissioned VM.
 
+After a successful shutdown, the manager records the checked installation in `application.json` and the result in `verified-boot.json` beside the clone record. A repeated check accepts identical evidence only. The manager checks application identity, clone UUID, guest profile, manager address, private CA, server certificate and remaining validity during release and routine health checks. Both CA and leaf must have more than two days left. These checks run while the VM sleeps. They verify the recorded installation and cannot detect a later change to files inside a stopped guest.
+
 If a command stops midway, check the VM and private receipt first. Do not repeat enrollment, replace keys, delete the rollback folder or load the roster to clear an error. The rehearsal tests an orderly restore. A loss of power during installation requires inspecting the original guest files and any partial service configuration before recovery. Keep the installed site active on the primary profile until the [coordinated change](#load-verify-and-release-an-application-assignment).
 
 The [recorded trial](../TESTING.md#december-22-retained-application-installation-and-rollback) includes the installed VM and a separate Chrome page test. Repeat the page test with `CHROME_BIN` and `puppeteer-core` available to `node tests/application-status.cjs`.
 
 ### Configure a second application
+
+The status installer is the first implementation. For other applications the installer must verify a real boot and use `pilot.manager.record_application_boot` with the matching private installation, source digest and clone record after clean shutdown. The release check rejects missing proof. Custom images still need an installer that exercises their own application before recording this result.
 
 1. Keep the primary OpenEMR desktop. Add an entry to the site profile's `additional_desktops` array. For a named application use `application` in place of `provider_client`. Supply a distinct VM, address, host label and NetBird group. Use a short unique display name. These sample values are illustrative.
 

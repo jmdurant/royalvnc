@@ -1132,6 +1132,7 @@ class DeploymentTests(unittest.TestCase):
                     "guest": True,
                     "directory": True,
                     "proxy_source": True,
+                    "private_tls": True,
                 },
             )
         )
@@ -1150,7 +1151,11 @@ class DeploymentTests(unittest.TestCase):
                 site, primary, desk, [(extra, app)], provider
             )
 
+        cert = self.enterContext(
+            patch.object(manager, "application_certificate", return_value=True)
+        )
         self.assertTrue(all(inspect().values()))
+        cert.assert_called_once_with(extra, app)
         provider.ready.assert_not_called()
         provider.api.request.assert_called_once_with(
             "GET", app.path + "/status/current"
@@ -1160,6 +1165,8 @@ class DeploymentTests(unittest.TestCase):
         lookup.return_value = None
         self.assertFalse(inspect()["directory"])
         provider.ready.assert_called_once_with(app, False)
+        cert.return_value = False
+        self.assertFalse(inspect()["private_tls"])
         with (
             patch.dict(handoff["bindings"], {asset(app): {}}),
             self.assertRaises(ValueError),

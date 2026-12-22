@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from pilot import application_vm
+from pilot import application_vm, enrollment, manager, roster
 from pilot import peer_tls as tls
 
 
@@ -87,6 +87,72 @@ class PeerTLSTests(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 application_vm.issue(ca, signer, body, address, self.now)
+
+    def test_application_health_requires_verified_boot_and_current_certificate(self):
+        folder = self.path / "987"
+        folder.mkdir(mode=0o700)
+        clone = {"uuid": "expected", "vmid": 987, "config": "pin"}
+        member = Mock(application="Demo", vmid=987)
+        member.fingerprint.return_value = "profile"
+        desk = SimpleNamespace(peer=self.ip, uuid=clone["uuid"], vmid=clone["vmid"])
+        ca = self.ca.public_bytes(tls.PEM)
+        addr = "100.66.0.4"
+        state = {"ca": application_vm.sha(ca), "manager": addr, "asset": "key"}
+        receipt = {
+            "state": state,
+            "sources": "f" * 64,
+            "leaf": self.leaf.public_bytes(tls.PEM).decode(),
+        }
+        roster.save(folder / "clone.json", clone)
+        proof = {
+            "member": "profile",
+            "installation": enrollment.digest(receipt),
+            "clone": clone,
+        }
+        marker = folder / "verified-boot.json"
+        self.enterContext(patch.object(tls, "read", return_value=ca))
+        address = self.enterContext(patch.object(tls, "address", return_value=addr))
+        self.enterContext(patch.object(manager, "asset", return_value="key"))
+
+        def valid(days=0):
+            return manager.application_certificate(
+                member, desk, root=self.path, now=self.now + timedelta(days=days)
+            )
+
+        self.assertFalse(valid())
+        manager.record_application_boot(folder, member, desk, clone, receipt)
+        manager.record_application_boot(folder, member, desk, clone, receipt)
+        self.assertEqual(roster.private(marker), proof)
+        with self.assertRaises(ValueError):
+            manager.record_application_boot(
+                folder, member, desk, clone, {**receipt, "sources": "a" * 64}
+            )
+        with self.assertRaises(ValueError):
+            manager.record_application_boot(
+                folder, member, desk, {**clone, "vmid": 123}, receipt
+            )
+        marker.unlink()
+        self.assertFalse(valid())
+        roster.save(marker, proof)
+        self.assertTrue(valid())
+        self.assertFalse(valid(4))
+        self.assertFalse(valid(-1))
+        with patch.object(desk, "peer", "100.99.1.1"):
+            self.assertFalse(valid())
+        with patch.object(desk, "uuid", "different"):
+            self.assertFalse(valid())
+        address.return_value = "100.66.0.5"
+        self.assertFalse(valid())
+        address.return_value = addr
+        marker.chmod(0o644)
+        self.assertFalse(valid())
+        for row in ({"member": "other"}, {"installation": "invalid"}, {"clone": {}}):
+            marker.unlink()
+            roster.save(marker, {**proof, **row})
+            self.assertFalse(valid())
+        marker.unlink()
+        marker.symlink_to(folder / "application.json")
+        self.assertFalse(valid())
 
     def test_overlap_and_identity(self):
         new = tls.issue(self.ca, self.key, self.now, 730)

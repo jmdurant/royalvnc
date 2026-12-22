@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 application boot evidence
+
+The first [installed reboot](#december-22-retained-application-installation-and-rollback) confirmed the guest directly. The manager had an installation record but no durable result covering the reboot. A repeat cold start verified the same peer, certificate and broker denials. After shutdown and bridge cleanup, the operator tool rechecked the deployed site, guest configuration and installation record and saved a private boot receipt.
+
+Installed the updated manager checks with a backup. The active single-desktop check, signed-out routes and two-desktop plan passed. The offline certificate check matched the staged application and failed at a synthetic date 89 days ahead with less than two days left. This exercise did not change any clocks or issue replacement keys.
+
+A third post-installation cold boot verified the shared application receipt format. Compared the generic and status-specific private records on the manager. The installed code matched the checkout, the check passed against the actual staged grant, and the manager rejected the expiry case. The live site still had one assignment with all five signed-out checks passing. No sign-in was attempted.
+
 ## December 22 retained application installation and rollback
 
 The staged application [reconnected on its original full clone](#december-22-application-isolation-during-reconnect). Its base image already contained a Flutter web tree including an OAuth callback. The [status installer](pilot/EMPLOYEES.md#install-the-workspace-status-application) moves that tree into a root-only backup and serves only the dedicated status page. This application shows the current viewport and checks its own loopback web service. Employee sessions never receive the operator report.
