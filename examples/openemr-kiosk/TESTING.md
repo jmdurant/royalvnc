@@ -29,6 +29,12 @@ At 01:31:25 UTC, verified the single live assigned grant and delivered invocatio
 
 After the proof window expired, **Open desktop** led to a plain-text request for a fresh Google two-step sign-in. One additional MFA denial was recorded with no new consent, grant or search. Closed the temporary browser window. The guest idle check, health and signed-out routes passed. No persistent approvals, unrevoked rows, logged bodies or credential parameter matches remained.
 
+### Recovery instructions and follow-up health
+
+After the stale sign-in test, installed a new recovery screen on the retained Mac clinic adapter. It displays the configured workspace bookmark and explains how to start with a fresh private session. The module and stock OpenEMR stayed unchanged. The adapter now also uses the previously tested shared listener code with a single commissioned assignment. The VM was stopped with no grants. Saved and verified the previous scripts and plist privately. Eight offline checks and eleven module rehearsal checks passed. The rehearsal added one authorization request and no grant. The loaded service passed all 19 health checks and all five signed-out routes. The 277-test suite covered the known refusal, cookie expiry, replay and generic errors. The new screen still needs visual confirmation on a fresh browser denial.
+
+The supervisor recorded missing proxy decisions at 01:20:14, 01:32:42 and 01:33:15 UTC. The controller was reachable on a later check. A separate Directory refresh failed at 01:35:49. The gap between successful refreshes was 36.5 seconds. The maintenance preflight stopped while eligibility was unavailable. Both checks recovered without an operator override before installation. These observations do not establish the cause of either failure. Check both sources during further live tests.
+
 ## December 21 Chrome on the search-only release
 
 Chrome Guest opened the trusted employee bookmark against a running VM. Google accepted the assigned tester's password and second factor. The workspace opened without a certificate warning or a second password. Stock OpenEMR with the workspace SSO module accepted MFA. One permission page listed Patient Read and Search and the three API flags. Remember Me remained off. The Developmental On Demand provider dashboard appeared, Patient List accepted keyboard input and the screen showed **No patients found for "labtest"**. End session displayed **Your desktop is closed**. The temporary Chrome Guest window was closed.

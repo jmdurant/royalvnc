@@ -4,6 +4,7 @@ import base64
 import errno
 import fcntl
 import hashlib
+import html
 import json
 import os
 import re
@@ -54,11 +55,44 @@ MODULE_MFA_DENIAL = (
     b"Recent Google multi-factor sign-in is required. "
     b"Sign in to Google again, then restart from your assigned desktop."
 )
-MFA_RETRY = (
-    b"Google could not confirm a recent two-step sign-in. "
-    b"Open your workspace bookmark in a new private browser session. "
-    b"Sign in with your assigned Google account and complete two-step verification."
-)
+
+
+def verification_page(cfg):
+    """A second visit in the same browser can reuse the same stale proof."""
+    bookmark = html.escape(cfg.plan()["bookmark"])
+    return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in again | OpenEMR workspace</title>
+<style>
+* {{ box-sizing:border-box }}
+body {{ margin:0; padding:1rem; background:#eef4f7; color:#123549; font:1rem/1.5 system-ui;
+       min-height:100vh; min-height:100dvh; display:flex }}
+main {{ background:white; margin:auto; padding:clamp(1.25rem,5vw,2rem);
+       width:min(100%,31rem); border:1px solid #cedee6; border-radius:1rem }}
+strong {{ color:#056558 }}
+h1 {{ margin:1rem 0 .5rem; font-size:1.55rem; line-height:1.2 }}
+p {{ color:#435f70; margin:.5rem 0 }}
+ol {{ padding-left:1.3rem }}
+li {{ margin:.5rem 0 }}
+code {{ display:block; margin-top:.5rem; padding:.7rem; overflow-wrap:anywhere;
+       background:#eef4f7; border-radius:.5rem; user-select:all }}
+</style>
+<main>
+<strong>OpenEMR workspace</strong>
+<h1>Sign in again</h1>
+<p>Google could not confirm a recent two-step sign-in. OpenEMR needs a fresh sign-in to continue.</p>
+<ol>
+<li>Start a fresh private browsing session. If you already use private browsing,
+save your work and close all private windows first.</li>
+<li>Open your workspace bookmark or enter this address in the new window.
+<code dir="ltr">{bookmark}</code></li>
+<li>Use your assigned Google account and complete two-step verification.</li>
+</ol>
+<p>Refreshing this page won’t restart sign-in.</p>
+</main>
+</html>""".encode()
 
 
 def require(ok):
@@ -572,7 +606,7 @@ class Clinic:
             and content == MODULE_MFA_DENIAL
         ):
             self.session = None
-            return 403, "", MFA_RETRY
+            return 403, "", verification_page(self.cfg)
         if path == CONFIRM:
             self.google(status, url, silent=False)
             s["step"] = RETURN
@@ -783,7 +817,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         # Chrome sends Origin: null for form POSTs under no-referrer.
         # Keep the origin check strict. Never forward a referrer to Google.
-        self.send_header("Referrer-Policy", "same-origin" if html else "no-referrer")
+        self.send_header(
+            "Referrer-Policy", "same-origin" if html and status == 200 else "no-referrer"
+        )
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(data)))
         if api:
@@ -793,13 +829,14 @@ class Handler(BaseHTTPRequestHandler):
                 "Access-Control-Allow-Headers", "authorization, content-type, accept"
             )
         if html:
-            action = (
-                self.callback if self.path == CONSENT else "https://accounts.google.com"
-            )
+            action = "'none'"
+            if status == 200:
+                target = self.callback if self.path == CONSENT else "https://accounts.google.com"
+                action = "'self' " + target
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; style-src 'unsafe-inline'; "
-                "base-uri 'none'; frame-ancestors 'none'; form-action 'self' " + action,
+                "base-uri 'none'; frame-ancestors 'none'; form-action " + action,
             )
             self.send_header("Content-Type", "text/html; charset=utf-8")
         elif api or self.path == TOKEN:
@@ -938,7 +975,7 @@ class Handler(BaseHTTPRequestHandler):
             data,
             location=location,
             cookie="" if path == SUBMIT or status == 403 else None,
-            html=status == 200,
+            html=status in (200, 403),
         )
 
 
