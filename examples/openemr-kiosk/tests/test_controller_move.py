@@ -140,6 +140,7 @@ class ControllerMoveTests(unittest.TestCase):
             patch.object(move, "BASE", self.base),
             patch.object(move, "preflight"),
             patch.object(move, "verify_files"),
+            patch.object(move, "idle"),
             patch.object(move, "hosts"),
             patch("pilot.observe.drained"),
             patch.object(workspace.Workspace, "employees", return_value={"running": 0}),
@@ -194,8 +195,12 @@ class ControllerMoveTests(unittest.TestCase):
             patch.object(move, "BINDING", self.base / "binding"),
             patch.object(move, "preflight"),
             patch.object(move, "hosts") as hosts,
+            patch.object(move, "verify_files"),
+            patch.object(
+                move, "status", return_value=[["running", "unless-stopped"]] * 6
+            ),
+            patch.object(move, "idle", side_effect=ValueError("busy")),
             patch("pilot.observe.drained"),
-            patch.object(workspace.Workspace, "employees", return_value={"running": 1}),
             patch.object(move, "stop_original") as stop,
             patch.object(move, "stop_new") as rollback,
         ):
@@ -205,3 +210,99 @@ class ControllerMoveTests(unittest.TestCase):
             self.assertEqual([c.args[1] for c in hosts.call_args_list], [True, False])
             stop.assert_not_called()
             rollback.assert_not_called()
+
+    def test_failed_destination_health_restores_dns_before_rechecking_original(self):
+        binding = self.base / "controller-local.json"
+        operations = []
+
+        def hosts(site, enabled):
+            operations.append("local names" if enabled else "original names")
+
+        def agents():
+            if binding.exists():
+                operations.append("test destination")
+                raise TimeoutError("unhealthy")
+            operations.append("test original")
+
+        with (
+            patch.object(move, "BINDING", binding),
+            patch.object(move, "preflight"),
+            patch.object(move, "verify_files"),
+            patch.object(move, "idle"),
+            patch.object(move, "hosts", side_effect=hosts),
+            patch("pilot.observe.drained"),
+            patch.object(
+                move, "status", return_value=[["running", "unless-stopped"]] * 6
+            ),
+            patch.object(
+                move,
+                "stop_original",
+                side_effect=lambda *_: operations.append("stop original"),
+            ),
+            patch.object(
+                move, "volume", side_effect=lambda *_: operations.append("copy")
+            ),
+            patch.object(
+                move,
+                "remote",
+                side_effect=lambda *a, **k: operations.append("activate"),
+            ),
+            patch.object(move, "restart_agents", side_effect=agents),
+            patch.object(
+                move,
+                "stop_new",
+                side_effect=lambda *_: operations.append("stop destination"),
+            ),
+            patch.object(
+                move,
+                "restore_original",
+                side_effect=lambda *_: operations.append("start original"),
+            ),
+            patch.object(workspace, "local_binding", return_value=self.target),
+            self.assertRaisesRegex(TimeoutError, "unhealthy"),
+        ):
+            move.private_move(self.site, self.target, None, None)
+        self.assertFalse(binding.exists())
+        self.assertEqual(
+            operations,
+            [
+                "local names",
+                "stop original",
+                "copy",
+                "activate",
+                "test destination",
+                "stop destination",
+                "start original",
+                "original names",
+                "test original",
+            ],
+        )
+
+    def test_volume_operations_require_pinned_image_and_no_automatic_population(self):
+        with patch.object(move, "remote") as op:
+            move.export_database(None, move.DATA)
+            move.restore_database(None, move.DATA, {"store.db": "f" * 64})
+            commands = [row.args[1] for row in op.call_args_list]
+            self.assertEqual(len(commands), 2)
+            for script in commands:
+                self.assertIn(move.copy_image(), script)
+                self.assertEqual(
+                    script.count("docker run"), script.count("volume-nocopy")
+                )
+                self.assertEqual(
+                    script.count("docker run"), script.count("--network=none")
+                )
+            self.assertIn('test -z "$(ls -A)"', commands[-1])
+            op.reset_mock()
+            for name in (
+                "",
+                "other",
+                "../foo",
+                "dod-copy-123-dest",
+                move.DATA + "-test",
+            ):
+                with self.assertRaises(ValueError):
+                    move.export_database(None, name)
+            with self.assertRaises(ValueError):
+                move.restore_database(None, move.DATA, {"../store.db": "e" * 64})
+            op.assert_not_called()

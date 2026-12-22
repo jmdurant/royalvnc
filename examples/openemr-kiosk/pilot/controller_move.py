@@ -411,38 +411,67 @@ def check_backup(raw):
         }
 
 
-def volume(source, dest, site):
-    require(status(source, site) == [["exited", "no"]] * 6)
+def copy_image():
     (caddy,) = re.findall(
         r"image: (caddy@sha256:[a-f0-9]{64})",
         (ROOT / "netbird/compose.yaml").read_text(),
     )
-    raw = remote(
+    return caddy
+
+
+def volume_name(name):
+    require(name == DATA or re.fullmatch(r"dod-copy-[0-9a-f]{16}-(source|dest)", name))
+    return name
+
+
+def export_database(source, name):
+    caddy = copy_image()
+    volume_name(name)
+    return remote(
         source,
         f"""
 echo step=backup >&2
-test -z "$(docker ps -q --filter volume={DATA})"
-docker volume inspect {DATA} >/dev/null
-docker run --rm --pull=never --network=none --read-only -v {DATA}:/data:ro --entrypoint tar {caddy} -cf - -C /data .
+test -z "$(docker ps -q --filter volume={name})"
+docker volume inspect {name} >/dev/null
+docker run --rm --pull=never --network=none --read-only --mount type=volume,src={name},dst=/data,volume-nocopy,readonly --entrypoint tar {caddy} -cf - -C /data .
 """,
         timeout=120,
     )
-    hashes = check_backup(raw)
-    transfer(raw, "database.tar", dest)
-    checks = "\n".join(f"{digest}  {name}" for name, digest in hashes.items())
+
+
+def restore_database(dest, name, hashes):
+    caddy = copy_image()
+    volume_name(name)
+    require(
+        hashes
+        and all(
+            re.fullmatch(r"[a-zA-Z0-9._-]+", filename)
+            and re.fullmatch(r"[a-f0-9]{64}", digest)
+            for filename, digest in hashes.items()
+        )
+    )
+    checks = "\n".join(f"{digest}  {filename}" for filename, digest in hashes.items())
     remote(
         dest,
         f"""
 echo step=restore >&2
-test -z "$(docker ps -q --filter volume={DATA})"
-docker volume inspect {DATA} >/dev/null
-docker run --rm --pull=never --network=none --read-only -i -v {DATA}:/data --entrypoint sh {caddy} -ec 'cd /data; test -z "$(ls -A)"; tar -xf -' <~/.dod-move/database.tar
+test -z "$(docker ps -q --filter volume={name})"
+docker volume inspect {name} >/dev/null
+docker run --rm --pull=never --network=none --read-only -i --mount type=volume,src={name},dst=/data,volume-nocopy --entrypoint sh {caddy} -ec 'cd /data; test -z "$(ls -A)"; tar -xf -' <"$HOME/.dod-move/database.tar"
 echo step=verify-copy >&2
-docker run --rm --pull=never --network=none --read-only -i -v {DATA}:/data:ro --entrypoint sh {caddy} -ec 'cd /data; sha256sum -c - >/dev/null' <<'SUMS'
+docker run --rm --pull=never --network=none --read-only -i --mount type=volume,src={name},dst=/data,volume-nocopy,readonly --entrypoint sh {caddy} -ec 'cd /data; sha256sum -c - >/dev/null' <<'SUMS'
 {checks}
 SUMS
 """,
     )
+
+
+def volume(source, dest, site):
+    require(status(source, site) == [["exited", "no"]] * 6)
+    raw = export_database(source, DATA)
+    hashes = check_backup(raw)
+    transfer(raw, "database.tar", dest)
+    restore_database(dest, DATA, hashes)
     require(status(source, site) == [["exited", "no"]] * 6)
     print("PASS source stopped, all", len(hashes), "volume files matched", flush=True)
 
@@ -675,12 +704,39 @@ test -z "$(docker ps -q)" """,
     )
 
 
+def agent_tools():
+    """Reuse the same sign-in guard and graceful database shutdown as an agent update."""
+    import runpy
+
+    sys.path.insert(0, str(ROOT / "pilot"))
+    try:
+        return runpy.run_path(str(ROOT / "pilot/update-agents"))
+    finally:
+        sys.path.pop(0)
+
+
+def idle(site):
+    # The standalone updater imports its sibling deployment module as a script.
+    agent = agent_tools()
+    cfg = agent["deployment"].parse(site.settings())
+    agent["idle"](agent["workspace"].Workspace(cfg))
+
+
 def restart_agents():
-    who = "gui/" + str(os.getuid()) + "/"
-    for label in (workspace.LABEL, workspace.LABEL + ".clinic"):
+    agent = agent_tools()
+    job = agent["JOB"] + "/" + workspace.CLINIC_PLIST.stem
+    if (
         subprocess.run(
-            ["launchctl", "kickstart", "-k", who + label], timeout=40, check=True
-        )
+            ["launchctl", "print", job],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        ).returncode
+        == 0
+    ):
+        agent["stop_clinic"]()
+    agent["start"]()
 
 
 def verify_files(site, source, dest):
@@ -716,6 +772,7 @@ def preflight(site, target, source, dest):
     require(status(source, site) == [["running", "unless-stopped"]] * 6)
     verify_files(site, source, dest)
     ready(site)
+    idle(site)
     staged_browser(site, target, dest)
     print(
         "PASS idle source and staged destination. No names or services changed.",
@@ -730,9 +787,9 @@ def private_move(site, target, source, dest):
 
     try:
         observe.drained(site)
-        require(workspace.Workspace(site).employees()["running"] == 0)
         require(status(source, site) == [["running", "unless-stopped"]] * 6)
         verify_files(site, source, dest)
+        idle(site)
     except BaseException:
         # A desktop may have opened while we waited for the Mac prompt.
         # No service has stopped. Restore the bookmark without touching Docker.
@@ -756,8 +813,11 @@ def private_move(site, target, source, dest):
             require(workspace.local_binding(site, BINDING) == target)
             BINDING.unlink()
         restore_original(source, site)
-        restart_agents()
-        hosts(site, False)
+        # Health checks on the original pilot require its original DNS.
+        try:
+            hosts(site, False)
+        finally:
+            restart_agents()
         print("Stopped destination and restarted original deployment", flush=True)
         raise
 

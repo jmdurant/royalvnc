@@ -56,7 +56,13 @@ python3 -B -m pilot.controller_move preflight
 
 To repeat the [gateway restart check](../TESTING.md#december-22-retained-controller-copy) **before the transfer only**, first confirm the source is up, the destination is staged, and nobody is testing. Use the same `NEXT` value as during installation. Run `limactl stop "$NEXT"` and run preflight again. The three destination gateway services must return without running management. The lab commands refuse this VM once it has private employee files.
 
+To exercise the actual archive and Docker volume commands without moving any enrolled data, run `PYTHONPATH=. python3 -B tests/controller_copy.py` from the kiosk checkout while staged. This creates two private scratch volumes, checks the six synthetic files after restore, refuses a second restore to the occupied volume, then removes the temporary data. It requires the destination management service to be inactive with restart disabled. Both ends of this test use the staged VM.
+
 ## Move during a quiet period
+
+**Finder** — Double-click [Move OpenEMR to Mac.command](Move%20OpenEMR%20to%20Mac.command) in the checkout. The launcher lists the four names and waits for Return. Close the window before pressing Return to cancel. The macOS approval timer starts only after preflight succeeds. Stay at the Mac for any recovery prompt and keep Terminal open. The launcher runs the recovery, employee route and signed-out Google checks after the switch. Use the ordinary bookmark for normal work.
+
+**Terminal** — To test the launcher without approval or a transfer, run `"pilot/Move OpenEMR to Mac.command" --check`. For a manual transfer, set the same MariaDB client path as above and run the command below, then follow the verification section.
 
 ```sh
 python3 -B -m pilot.controller_move move
@@ -64,7 +70,7 @@ python3 -B -m pilot.controller_move move
 
 The move runs preflight again under a single operator lock. The Mac displays an administrator prompt to map **only** the four configured browser names to Mac loopback. Check the names using `python3 -B pilot/deployment.py plan`. Approve locally while the prompt is open. If it times out, follow the interrupted transfer checks below. The original hosts file is preserved under the private directory. The tool refuses changed or conflicting entries. No public DNS, Google project, browser, certificate authority or MFA settings change.
 
-After confirmation, the tool rechecks that the clinic and desktop are idle. It stops the six named pilot containers on the original machine and disables their automatic restart. The old data volume stays intact. It transfers a cold archive into an empty destination volume, validates each file by SHA-256 and checks the source is still stopped before starting management. The proxy uses its existing registration. A new read-only route reader checks the transferred database. The Mac supervisor and clinic reconnect through the pinned VM. The browser port reaches only the VM's browser listener. The private clinic endpoint stays on its own connection. Leave the six old pilot services stopped. Other workloads on the old host are independent.
+After confirmation, the tool rechecks the file hashes and confirms that the clinic and desktop are idle with no pending sign-in. It stops the six named pilot containers on the original machine and disables their automatic restart. The old data volume stays intact. It transfers a cold archive into an empty destination volume, validates each file by SHA-256 and checks the source is still stopped before starting management. The proxy uses its existing registration. A new read-only route reader checks the transferred database. The migration uses the agent updater to close the clinic cleanly and reconnect through the pinned VM. The supervisor must report fresh, healthy results for the same site. The browser port reaches only the VM's browser listener. The private clinic endpoint stays on its own connection. Leave the six old pilot services stopped. Other workloads on the old host are independent.
 
 ## Verify after the agents reconnect
 
