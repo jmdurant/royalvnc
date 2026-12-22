@@ -24,7 +24,19 @@ def docker(*args, timeout=25):
         ["docker", *args], check=False, capture_output=True, text=True, timeout=timeout
     )
     if result.returncode:
-        raise RuntimeError("Docker " + args[0] + " failed")
+        # Container output can contain credentials or an OIDC response. Only
+        # emit known failure categories, never the response or command line.
+        failures = (
+            "ConnectionRefusedError",
+            "TimeoutError",
+            "SSLCertVerificationError",
+            "SSLError",
+            "Expected private NetBird OIDC redirect with S256 PKCE",
+        )
+        reason = next(
+            (kind for kind in failures if kind in result.stderr), "container error"
+        )
+        raise RuntimeError(f"Docker {args[0]} failed ({result.returncode}, {reason})")
     return result.stdout.strip()
 
 

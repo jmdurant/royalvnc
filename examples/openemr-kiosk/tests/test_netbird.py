@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import os
+import socket
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from netbird import check_peers, pilot, proxy_source, retained_proxy
+from netbird import check_peers, pilot, proxy_check, proxy_source, retained_proxy
 from pilot import deployment
 
 
@@ -349,6 +351,59 @@ class PilotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pilot.require_empty()
         self.assertFalse(self.writes)
+
+    def test_proxy_waits_only_for_initial_tcp_listener(self):
+        def run_probe():
+            # Run the exact checked-in container script with sockets mocked.
+            exec(proxy_check.CHECK, {})  # noqa: S102
+
+        args = [
+            "probe",
+            "127.0.0.1",
+            "desk.example.invalid",
+            "/",
+            "GET",
+            "https://example.invalid",
+        ]
+        for phase, failures, outcome, attempts in (
+            ("startup", [ConnectionRefusedError(), ssl.SSLError()], ssl.SSLError, 2),
+            ("ready", [ConnectionRefusedError()], ConnectionRefusedError, 1),
+            ("startup", [TimeoutError()], TimeoutError, 1),
+        ):
+            with (
+                self.subTest(phase=phase, error=outcome),
+                patch("sys.argv", [*args, phase]),
+                patch("ssl.create_default_context"),
+                patch("time.sleep"),
+                patch.object(
+                    socket, "create_connection", side_effect=failures
+                ) as start,
+                self.assertRaises(outcome),
+            ):
+                run_probe()
+            self.assertEqual(start.call_count, attempts)
+        with (
+            patch("sys.argv", [*args, "startup"]),
+            patch("ssl.create_default_context"),
+            patch("time.monotonic", side_effect=[0, 21]),
+            patch.object(
+                socket, "create_connection", side_effect=ConnectionRefusedError
+            ),
+            self.assertRaises(ConnectionRefusedError),
+        ):
+            run_probe()
+
+    def test_proxy_errors_report_class_without_private_output(self):
+        result = subprocess.CompletedProcess(
+            [], 1, "", "ConnectionRefusedError: confidential"
+        )
+        with (
+            patch.object(subprocess, "run", return_value=result),
+            self.assertRaisesRegex(RuntimeError, "ConnectionRefusedError") as failure,
+        ):
+            check_peers.docker("run", "private-argument")
+        self.assertNotIn("private-argument", str(failure.exception))
+        self.assertNotIn("confidential", str(failure.exception))
 
     def test_timeout_after_container_creation_cleans_only_this_run(self):
         def setup(path, method="GET", body=None):

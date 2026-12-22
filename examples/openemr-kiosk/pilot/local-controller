@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""Install and exercise a standalone, loopback-only NetBird lab on the operator Mac."""
+
+import argparse
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+from dataclasses import replace
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from pilot import deployment, workspace
+
+FILES = (
+    "pilot/deployment.py",
+    "netbird/compose.yaml",
+    "netbird/Caddyfile.in",
+    "netbird/pilot.py",
+)
+PROBES = (
+    "netbird/check_peers.py",
+    "netbird/proxy_check.py",
+)
+LAB = "dod-controller-lab"
+TEMPLATE = ROOT / "pilot/controller.yaml"
+
+
+def need(condition):
+    if not condition:
+        raise ValueError("Check the standalone controller VM and private lab directory")
+
+
+def profile(cfg, machine):
+    need(
+        re.fullmatch(deployment.LABEL, machine)
+        and 2 <= len(machine) <= 58
+        and machine not in (cfg.manager, cfg.controller)
+    )
+    # The synthetic lab cannot use the employee's browser endpoints.
+    return replace(
+        cfg,
+        zone="example.invalid",
+        domain="local.example.invalid",
+        controller=machine,
+        ssh_user="dodcontrol",
+        peer_prefix="local-test",
+        additional_desktops=(),
+        assignment="https",
+    )
+
+
+def archive(cfg, *, probes=False):
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w") as bundle:
+        for file in PROBES if probes else FILES:
+            bundle.add(ROOT / file, arcname=Path(file).name, recursive=False)
+        if not probes:
+            raw = json.dumps(cfg.settings()).encode()
+            info = tarfile.TarInfo("deployment.json")
+            info.size = len(raw)
+            info.mode = 0o600
+            bundle.addfile(info, io.BytesIO(raw))
+    return output.getvalue()
+
+
+def images():
+    pins = set()
+    for name in (*FILES, *PROBES, "netbird/demo.py"):
+        pins.update(
+            re.findall(
+                r"[\w/-]+(?::[.a-z0-9-]+)?@sha256:[a-f0-9]{64}",
+                (ROOT / name).read_text(),
+            )
+        )
+    repositories = {pin.split("@")[0].split(":")[0] for pin in pins}
+    need(
+        repositories
+        == {
+            "caddy",
+            "python",
+            "netbirdio/dashboard",
+            "netbirdio/netbird-server",
+            "netbirdio/netbird",
+            "netbirdio/reverse-proxy",
+        }
+    )
+    return sorted(pins)
+
+
+def remote(cfg, code):
+    return [
+        workspace.LIMA,
+        "shell",
+        "--workdir=/tmp",
+        cfg.controller,
+        "--",
+        "sudo",
+        "-n",
+        "-H",
+        "-u",
+        cfg.ssh_user,
+        "bash",
+        "-ec",
+        'set -euo pipefail\numask 077\n[[ $(hostname) == "$1" && $(id -u) == 1000 && $HOME == /home/dodcontrol ]]\ncd "$HOME"\n'
+        + code,
+        "--",
+        "lima-" + cfg.controller,
+        LAB,
+        cfg.fingerprint(),
+    ]
+
+
+CHECK = r"""
+[[ -d "$2" && -O "$2" && ! -L "$2" && $(stat -c %a "$2") == 700 ]]
+cd "$2"
+test "$(python3 -B -c 'import pilot; print(pilot.profile().fingerprint())')" = "$3"
+[[ -d private && ! -L private && -O private && $(stat -c %a private) == 700 ]]
+test "$(docker compose config --format json | python3 -c 'import json,sys;print(json.load(sys.stdin)["name"])')" = dod-netbird-pilot
+"""
+
+INIT = r"""
+[[ ! -e "$2" && ! -L "$2" ]]
+for resource in container network volume; do
+    test -z "$(docker "$resource" ls -q --filter label=com.docker.compose.project=dod-netbird-pilot)"
+done
+mkdir -m700 "$2"
+cd "$2"
+tar --no-same-owner -xf -
+python3 -B pilot.py configure
+test "$(python3 -B -c 'import pilot; print(pilot.profile().fingerprint())')" = "$3"
+python3 -B pilot.py bootstrap
+python3 -B pilot.py baseline
+python3 -B pilot.py verify
+"""
+
+ACTIONS = {
+    "init": INIT,
+    "check": CHECK + "python3 -B pilot.py verify",
+    "retain": CHECK
+    + """
+python3 -B - <<'RETAIN'
+import pilot
+pilot.require_empty()
+if pilot.verify() or pilot.configured_origin()!=pilot.local_origin():
+    raise ValueError("Expected only the empty synthetic controller")
+pilot.configure(retain=True)
+RETAIN
+docker compose up -d --pull never
+python3 -B pilot.py verify
+""",
+    "health": """
+python3 -B - <<'HEALTH'
+import json,subprocess,pilot
+pilot.ready()
+instances=subprocess.check_output(["docker","compose","ps","-q"],text=True).splitlines()
+if len(instances)!=3:
+    raise ValueError("Controller did not restart")
+rows=json.loads(subprocess.check_output(["docker","inspect",*instances]))
+services={r["Config"]["Labels"]["com.docker.compose.service"]:r for r in rows}
+port=str(pilot.profile().controller_port)
+bound=services["edge"]["NetworkSettings"]["Ports"]
+if (set(services)!={"edge","dashboard","management"}
+    or any(row["State"]["Status"]!="running" or row["HostConfig"]["RestartPolicy"]["Name"]!="unless-stopped" for row in rows)
+    or any(row["HostConfig"]["NetworkMode"]=="host" for row in rows)
+    or any(row["NetworkSettings"]["Ports"] and any(row["NetworkSettings"]["Ports"].values())
+           for k,row in services.items() if k!="edge")
+    or {k:v for k,v in bound.items() if v}!={port+"/tcp":[{"HostIp":"127.0.0.1","HostPort":port}]}
+    or "NB_SETUP_PAT_ENABLED=false" not in services["management"]["Config"]["Env"]
+    or pilot.configured_origin()!=pilot.local_origin()):
+    raise ValueError("Unexpected lab services or exposed port")
+print("PASS trusted local OIDC, loopback publication, three restart policies and bootstrap disabled")
+HEALTH
+""",
+    "verify": CHECK
+    + """
+tmp=$(mktemp -d "$PWD/test.XXXXXXXX")
+trap 'rm -f "$tmp/check_peers.py" "$tmp/proxy_check.py" && rmdir "$tmp"' EXIT
+tar --no-same-owner -xf - -C "$tmp"
+export PYTHONPATH="$PWD"
+python3 -B pilot.py check-device
+python3 -Bu "$tmp/check_peers.py"
+python3 -Bu "$tmp/check_peers.py" --proxy
+python3 -B pilot.py verify
+""",
+    "sleep": CHECK
+    + """
+python3 -B -c 'import pilot;pilot.require_empty()'
+docker compose stop
+""",
+}
+# Restart must still work when the one-day administration token has expired.
+ACTIONS["wake"] = CHECK + "docker compose up -d --pull never\n" + ACTIONS["health"]
+ACTIONS["health"] = CHECK + ACTIONS["health"]
+
+
+def instance(machine):
+    return Path.home() / ".lima" / machine
+
+
+def validate_vm(machine):
+    folder = instance(machine)
+    config = folder / "lima.yaml"
+    need(
+        not folder.is_symlink()
+        and not config.is_symlink()
+        and config.read_bytes() == TEMPLATE.read_bytes()
+    )
+
+
+def state(machine):
+    result = json.loads(workspace.output([workspace.LIMA, "list", "--json", machine]))
+    need(result["name"] == machine and result["status"] in ("Stopped", "Running"))
+    return result["status"]
+
+
+def place_disk(machine, root):
+    # Only the disk created in this invocation can be relocated. A failed copy
+    # leaves the original in place. No existing destination is ever replaced.
+    source = instance(machine) / "disk"
+    folder = root / machine
+    target = folder / "disk"
+    link = source.with_name("disk.link")
+    need(source.is_file() and not source.is_symlink() and source.stat().st_size > 0)
+    folder.mkdir(mode=0o700)
+    source.chmod(0o600)
+    subprocess.run(["/bin/cp", str(source), str(target)], check=True)
+    subprocess.run(["/usr/bin/cmp", "-s", str(source), str(target)], check=True)
+    need(state(machine) == "Stopped")
+    link.symlink_to(target)
+    link.replace(source)
+
+
+def create(machine, root):
+    # The caller must supply an existing private directory on a mounted volume.
+    folder = instance(machine)
+    need(root.is_absolute() and root.is_dir() and not root.is_symlink())
+    root = root.resolve(strict=True)
+    target = root / machine
+    need(
+        root.stat().st_uid == os.getuid()
+        and not root.stat().st_mode & 0o077
+        and not folder.exists()
+        and not folder.is_symlink()
+        and not target.exists()
+        and not target.is_symlink()
+        and shutil.disk_usage(root).free > 20 * 2**30
+        and shutil.disk_usage(Path.home()).free > 8 * 2**30
+    )
+    subprocess.run(
+        [workspace.LIMA, "create", "--tty=false", "--name=" + machine, str(TEMPLATE)],
+        check=True,
+    )
+    validate_vm(machine)
+    need(state(machine) == "Stopped")
+    place_disk(machine, root)
+    subprocess.run(
+        [workspace.LIMA, "start", "--tty=false", "--timeout=300s", machine], check=True
+    )
+    with (ROOT / "pilot/bootstrap-controller").open("rb") as script:
+        subprocess.run(
+            [
+                workspace.LIMA,
+                "shell",
+                "--workdir=/tmp",
+                machine,
+                "--",
+                "sudo",
+                "-n",
+                "bash",
+                "-s",
+                "--",
+                "lima-" + machine,
+            ],
+            stdin=script,
+            check=True,
+        )
+    print("Controller VM ready. Continue with pull, init and retain.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("machine")
+    parser.add_argument("command", choices=["create", "pull", *ACTIONS])
+    parser.add_argument(
+        "--disk-root", type=Path, help="existing private directory for a new VM"
+    )
+    args = parser.parse_args()
+    os.umask(0o077)
+    cfg = profile(deployment.load(), args.machine)
+    if (args.command == "create") != (args.disk_root is not None):
+        parser.error("Supply --disk-root only with create, where it is required")
+    if args.command == "create":
+        return create(cfg.controller, args.disk_root)
+    validate_vm(cfg.controller)
+    if args.command == "wake" and state(cfg.controller) == "Stopped":
+        disk = (instance(cfg.controller) / "disk").resolve(strict=True)
+        need(
+            disk.is_file()
+            and disk.stat().st_size > 0
+            and os.access(disk, os.R_OK | os.W_OK)
+        )
+        workspace.output(
+            [
+                workspace.LIMA,
+                "start",
+                "--tty=false",
+                "--timeout=180s",
+                cfg.controller,
+            ],
+            timeout=210,
+        )
+    if args.command == "pull":
+        code = (
+            "for image in "
+            + shlex.join(images())
+            + """; do
+    repo=${image%%@*}
+    ref=${repo%%:*}@${image#*@}
+    if ! docker image inspect "$ref" >/dev/null 2>&1; then
+        docker pull --quiet "$image"
+    fi
+    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/arm64
+    printf 'PASS linux/arm64 %s\n' "$repo"
+done"""
+        )
+    else:
+        code = ACTIONS[args.command]
+    subprocess.run(
+        remote(cfg, code),
+        input=archive(cfg, probes=args.command == "verify")
+        if args.command in ("init", "verify")
+        else b"",
+        check=True,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(
+            f"Controller {sys.argv[2] if len(sys.argv) > 2 else 'check'} failed ({type(exc).__name__}). Check the VM, disk and lab state before retrying."
+        )

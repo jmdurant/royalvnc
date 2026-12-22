@@ -16,7 +16,7 @@ from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from pilot import admin, deployment, workspace
+from pilot import admin, deployment, peer_setup, workspace
 
 
 def lab(app, label, reserve):
@@ -100,7 +100,9 @@ def stage(path, inventory):
             worker.join()
 
 
-def exchange(proc, app, path, candidate, review, reserve):
+def exchange(
+    proc, app, path, candidate, review, reserve, *, automatic=False, connection=None
+):
     cfg = app.cfg
     members = candidate.profiles()[len(cfg.profiles()) :]
     ids = [m.vmid for m in members]
@@ -112,6 +114,8 @@ def exchange(proc, app, path, candidate, review, reserve):
                 "current": cfg.fingerprint(),
                 "review": review,
                 "reserve": reserve,
+                "automatic": automatic,
+                "pin": connection[1]["pin"] if connection else None,
             }
         ),
     )
@@ -129,6 +133,9 @@ def exchange(proc, app, path, candidate, review, reserve):
         )
         for row in guests:
             print("VM", row["vmid"], "UUID", row["uuid"])
+        if automatic:
+            peer_setup.require(re.fullmatch("[a-f0-9]{64}", reply["client"]))
+            print("NetBird client SHA-256", reply["client"])
         print("Review digest", reply["review"])
         return
     for m in members:
@@ -144,15 +151,28 @@ def exchange(proc, app, path, candidate, review, reserve):
         )
     if receive(proc) != {"action": "enroll"}:
         raise RuntimeError("Check setup state")
-    print(
-        "Enroll the guest peers using the trusted guest console. Keep setup keys out of this window."
-    )
-    if (
-        input(
-            "Enter read after all peers are connected, or press Return to shut them down. "
+    if automatic:
+        peer_setup.require(
+            connection is not None
+            and deployment.load() == cfg
+            and deployment.load(path) == candidate
         )
-        == "read"
-    ):
+        control, trust = connection
+        send(proc, "enroll")
+        peer_setup.relay(proc, control, members, trust["pin"])
+        print("NetBird verified all guest identities and removed the one-time keys.")
+        read = True
+    else:
+        print(
+            "Enroll the guest peers using the trusted guest console. Keep setup keys out of this window."
+        )
+        read = (
+            input(
+                "Enter read after all peers are connected, or press Return to shut them down. "
+            )
+            == "read"
+        )
+    if read:
         if deployment.load() != cfg or deployment.load(path) != candidate:
             raise ValueError("Profile changed")
         send(proc, "read")
@@ -172,15 +192,31 @@ def exchange(proc, app, path, candidate, review, reserve):
     print("Setup VMs stopped and temporary networks removed. No roster activated.")
 
 
-def run(app, path, review, reserve):
+def run(app, path, review, reserve, *, automatic=False):
     cfg = app.cfg
     candidate = deployment.load(path)
     if candidate.profiles()[: len(cfg.profiles())] != cfg.profiles() or len(
         candidate.profiles()
     ) <= len(cfg.profiles()):
         sys.exit("Append at least one new desktop to the current profile.")
+    if automatic and review:
+        with peer_setup.controller(app, cfg, candidate) as connection:
+            manager(app, path, candidate, review, reserve, automatic, connection)
+    else:
+        manager(app, path, candidate, review, reserve, automatic, None)
+
+
+def manager(app, path, candidate, review, reserve, automatic, connection):
+    cfg = app.cfg
     source = (ROOT / "pilot/enrollment.py").read_bytes()
+    helper = (ROOT / "pilot/enroll_guest.py").read_bytes() if automatic else b""
     loader = f"import sys; exec(compile(sys.stdin.buffer.read({len(source)}), 'enrollment.py', 'exec'))"
+    if helper:
+        loader = (
+            f"import sys,types,pilot; pilot.enroll_guest=types.ModuleType('pilot.enroll_guest'); "
+            f"exec(compile(sys.stdin.buffer.read({len(helper)}),'enroll_guest.py','exec'),pilot.enroll_guest.__dict__); "
+            + loader
+        )
     remote = "cd /opt/dod-workspace && " + shlex.join(
         ["sudo", "-n", "/usr/bin/python3", "-Bu", "-c", loader]
     )
@@ -191,8 +227,17 @@ def run(app, path, review, reserve):
         start_new_session=True,
     ) as proc:
         try:
-            proc.stdin.write(source)
-            exchange(proc, app, path, candidate, review, reserve)
+            proc.stdin.write(helper + source)
+            exchange(
+                proc,
+                app,
+                path,
+                candidate,
+                review,
+                reserve,
+                automatic=automatic,
+                connection=connection,
+            )
         finally:
             # EOF requests orderly shutdown, including on Ctrl-C. Drain the
             # confirmation before closing the SSH output and never force-stop.
@@ -208,12 +253,19 @@ def main():
     mode.add_argument("--lab", metavar="LABEL")
     mode.add_argument("--candidate", type=Path)
     parser.add_argument("--begin", metavar="REVIEW")
+    parser.add_argument(
+        "--enroll",
+        action="store_true",
+        help="Review automatic NetBird enrollment and use it with --begin",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     if args.begin is not None and (
         not args.candidate or not re.fullmatch("[0-9a-f]{64}", args.begin)
     ):
         parser.error("Use --begin with a candidate and its full review digest")
+    if args.enroll and not args.candidate:
+        parser.error("Use --enroll with a candidate profile")
     cfg = deployment.load()
     app = workspace.Workspace(cfg)
     capacity = app.storage()
@@ -225,7 +277,7 @@ def main():
             parser.error("Choose the retained lab application")
         lab(app, args.lab, reserve)
     else:
-        run(app, args.candidate, args.begin, reserve)
+        run(app, args.candidate, args.begin, reserve, automatic=args.enroll)
 
 
 if __name__ == "__main__":

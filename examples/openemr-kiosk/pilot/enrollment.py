@@ -207,7 +207,7 @@ def power(vm):
 
 
 @contextmanager
-def setup_network(net, approved, *, inspect=inspect_clone):
+def setup_network(net, approved, *, inspect=inspect_clone, local_port=None):
     member = net.member
     vm = str(member.vmid)
 
@@ -221,7 +221,12 @@ def setup_network(net, approved, *, inspect=inspect_clone):
     try:
         # Clinical guests also receive only the controller during setup.
         port = member.controller_port
-        net.start_relays([(port, f"127.0.0.1:{port}")])
+        target = port if local_port is None else local_port
+        check(
+            type(target) is int and 1024 <= target <= 65535,
+            "Invalid controller relay port",
+        )
+        net.start_relays([(port, f"127.0.0.1:{target}")])
         controller_only(net, running=False)
         unchanged()
         check(power(vm) == "status: stopped", "VM started outside setup")
@@ -368,7 +373,7 @@ exit 1
 """
 
 
-def probe(member, identity):
+def probe(member, identity, *, certificate=None):
     vm = str(member.vmid)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
@@ -417,7 +422,9 @@ def probe(member, identity):
             str(member.controller_port),
             str(member.clinic_port),
             str(member.subnet),
-            data=Path("/root/nb/ca.crt").read_text(),
+            data=Path("/root/nb/ca.crt").read_text()
+            if certificate is None
+            else certificate,
             timeout=75,
         )
     )
@@ -441,6 +448,49 @@ def employee_lock():
         yield
 
 
+def enroll(current, proposed, reviewed, networks, stream):
+    from pilot import enroll_guest
+
+    def receive():
+        line = stream.readline(1024)
+        check(line.endswith("\n"), "Controller enrollment stopped")
+        return json.loads(line, object_pairs_hook=deployment.unique)
+
+    binary = enroll_guest.client()
+    certificate = Path("/root/nb/ca.crt").read_bytes()
+    check(
+        hashlib.sha256(binary).hexdigest() == reviewed["client"]
+        and hashlib.sha256(certificate).hexdigest() == reviewed["pin"],
+        "Enrollment inputs changed",
+    )
+    pairs = list(zip(networks, reviewed["guests"], strict=True))
+    for net, pin in pairs:
+        m = net.member
+        check(inspect_clone(m) == pin, "Reviewed clone changed")
+        controller_only(net, running=True)
+        enroll_guest.prepare(m, pin["uuid"], certificate, binary, retain=True)
+
+    addresses = {}
+    for net, pin in pairs:
+        m = net.member
+        with employee_lock():
+            checked_site(current, proposed, reviewed)
+            check(inspect_clone(m) == pin, "Reviewed clone changed")
+            controller_only(net, running=True)
+        respond(ready=m.vmid, pin=reviewed["pin"])
+        reply = receive()
+        check(set(reply) == {"vmid", "key"} and reply["vmid"] == m.vmid, "Wrong VM")
+        address = enroll_guest.start(m, pin["uuid"], reply["key"], retain=True)
+        del reply
+        check(address not in addresses.values(), "Repeated address")
+        addresses[m.desktop] = address
+        respond(vmid=m.vmid, address=address)
+        check(receive() == {"verified": m.vmid}, "Unconfirmed guest")
+    respond(verify=True)
+    check(receive() == {"confirmed": len(pairs)}, "Unexpected inventory")
+    return addresses
+
+
 def session(current, proposed, reviewed, reserve, stream):
     members = additions(current, proposed)
     nets = [guest_network.GuestNetwork(proposed, m.desktop) for m in members]
@@ -460,6 +510,11 @@ def session(current, proposed, reviewed, reserve, stream):
             respond(ready=net.member.vmid)
         respond(action="enroll")
         command = stream.readline(32)
+        expected = None
+        if "pin" in reviewed:
+            check(command == "enroll\n", "Automatic enrollment expected")
+            expected = enroll(current, proposed, reviewed, nets, stream)
+            command = stream.readline(32)
         if not command or command == "stop\n":
             return
         check(command == "read\n", "Unknown enrollment action")
@@ -468,6 +523,11 @@ def session(current, proposed, reviewed, reserve, stream):
             check(
                 capture(current, proposed, reviewed, nets) == data, "Inventory changed"
             )
+            if expected is not None:
+                check(
+                    {k: v["peer"] for k, v in data["desktops"].items()} == expected,
+                    "Unconfirmed tunnel addresses",
+                )
             name = publish(data)
         respond(inventory=name, count=len(nets))
         check(stream.readline(32) in ("", "stop\n"), "End setup after staging")
@@ -492,9 +552,22 @@ def main():
         fcntl.flock(outer, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with employee_lock():
             approved = review(current, proposed)
+            if request.get("automatic") is True:
+                from pilot import enroll_guest
+
+                approved["pin"] = hashlib.sha256(
+                    Path("/root/nb/ca.crt").read_bytes()
+                ).hexdigest()
+                approved["client"] = hashlib.sha256(enroll_guest.client()).hexdigest()
+                if request["review"] is not None:
+                    check(
+                        request.get("pin") == approved["pin"],
+                        "Different controller certificate",
+                    )
             if request["review"] is None:
                 respond(
                     review=digest(approved),
+                    client=approved.get("client"),
                     guests=[
                         {"vmid": r["vmid"], "uuid": r["uuid"]}
                         for r in approved["guests"]

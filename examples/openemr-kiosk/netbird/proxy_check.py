@@ -86,10 +86,21 @@ def service_specs(peers, groups, *, deployment=None):
 
 # Run on the mobile peer with the test CA. Never follow a redirect or print state.
 CHECK = r"""
-import http.client,re,ssl,sys,socket,urllib.parse
-ip,host,path,method,issuer=sys.argv[1:]
+import http.client,re,ssl,sys,socket,time,urllib.parse
+ip,host,path,method,issuer,phase=sys.argv[1:]
 tls=ssl.create_default_context(cafile='/trust.crt')
-with socket.create_connection((ip,443),timeout=6) as raw:
+# Management can report the cluster as online before the first TCP listener
+# opens. Wait only for that listener. Never retry a request or a TLS error.
+deadline=time.monotonic()+20
+while True:
+    try:
+        raw=socket.create_connection((ip,443),timeout=6)
+        break
+    except ConnectionRefusedError:
+        if phase != "startup" or time.monotonic() >= deadline:
+            raise
+        time.sleep(0.25)
+with raw:
     with tls.wrap_socket(raw,server_hostname=host) as sock:
         headers = [
             method+' '+path+' HTTP/1.1', 'Host: '+host, 'Accept: text/html',
@@ -205,6 +216,10 @@ def check(docker, names, addresses, groups, folder, label):
                 "NB_PROXY_CERTIFICATE_DIRECTORY=/certs",
                 "-e",
                 "NB_PROXY_SUPPORTS_CUSTOM_PORTS=false",
+                # These disposable routes have no geographic rules. Do not
+                # wait for a new GeoLite download on each isolated run.
+                "-e",
+                "NB_PROXY_DISABLE_GEOLOCATION=true",
                 PROXY,
             ],
             env=dict(os.environ, NB_PROXY_TOKEN=token["plain_token"]),
@@ -245,7 +260,7 @@ def check(docker, names, addresses, groups, folder, label):
             ):
                 raise ValueError("Unexpected authentication or TLS policy")
         print("Proxy registered. SSO readback passed.")
-        time.sleep(3)
+        phase = "startup"
         for spec in specs:
             probes = [("GET", t["path"]) for t in spec["targets"]]
             if spec["domain"] == "desk." + DOMAIN:
@@ -273,8 +288,10 @@ def check(docker, names, addresses, groups, folder, label):
                     path,
                     method,
                     pilot.local_origin(),
+                    phase,
                     timeout=90,
                 )
                 if result != "sign-in required":
                     raise RuntimeError("Expected private NetBird OIDC redirect")
+                phase = "ready"
                 print("PASS", spec["name"], method, path, "requires sign-in")

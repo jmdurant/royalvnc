@@ -1,10 +1,14 @@
 """Exercise controller-only setup using an existing, unassigned application lab VM."""
 
 import fcntl
+import hashlib
+import json
 import os
 import re
 import shutil
 import sys
+from contextlib import redirect_stdout
+from dataclasses import replace
 
 import clinic_guests as lab
 import secondary_vm
@@ -13,7 +17,74 @@ from pilot import deployment, enrollment, guest_network, secondary_network
 from pilot.guest_network import check, output
 
 
-def exercise(label, reserve):
+def request():
+    line = sys.stdin.readline(16384)
+    check(line.endswith("\n"), "Enrollment stream closed")
+    return json.loads(line, object_pairs_hook=deployment.unique)
+
+
+def send(**values):
+    print(json.dumps(values), flush=True, file=sys.__stdout__)
+
+
+def check_peer(member, identity, options):
+    from pilot import enroll_guest as peer
+
+    cert = options["cert"].encode()
+    pin = hashlib.sha256(cert).hexdigest()
+    member = replace(member, peer_prefix=options["prefix"] + "-" + str(member.vmid))
+    check(
+        pin == options["pin"]
+        and re.fullmatch(deployment.LABEL, member.peer_prefix + "-guests"),
+        "Invalid lab peer",
+    )
+    check(
+        peer.guest(
+            member,
+            identity,
+            "test ! -e /root/nb; test ! -e /sys/class/net/wt0; echo clean",
+        )
+        == "clean",
+        "Peer already enrolled",
+    )
+    print("Checking the guest client and preparing volatile peer state", flush=True)
+    outcome = peer.prepare(member, identity, cert, peer.client(), retain=False)
+    print("PASS verified controller pin and guest NetBird client", outcome, flush=True)
+    send(ready=member.vmid, pin=pin)
+    reply = request()
+    check(reply["vmid"] == member.vmid, "Unexpected guest")
+    address = peer.start(member, identity, reply["key"])
+    send(vmid=member.vmid, address=address)
+    check(request() == {"verified": member.vmid}, "Controller did not confirm peer")
+    print(
+        "PASS controller and guest agree, one-time enrollment key removed", flush=True
+    )
+    peer.stop(member, identity)
+    check(peer.start(member, identity, None) == address, "Peer changed on reconnect")
+    send(verify=True)
+    check(request() == {"confirmed": 1}, "Controller did not confirm reconnect")
+    print("PASS reconnected the same peer without a setup key", flush=True)
+    peer.stop(member, identity)
+    send(remove=True)
+    check(request() == {"removed": True}, "Review peer cleanup")
+    check(
+        not peer.guest(
+            member,
+            identity,
+            r"""
+[[ ! -e /root/nb && ! -e /sys/class/net/wt0 && ! -e /run/dod-enroll/once ]]
+[[ $(findmnt -no FSTYPE -T /run/dod-enroll) == tmpfs ]]
+""",
+        ),
+        "Enrollment state persisted",
+    )
+    print(
+        "PASS no persistent network identity, no tunnel, empty test controller",
+        flush=True,
+    )
+
+
+def exercise(label, reserve, options=None):
     check(
         os.geteuid() == 0 and re.fullmatch(deployment.LABEL, label) and reserve > 0,
         "Check manager arguments",
@@ -72,11 +143,17 @@ def exercise(label, reserve):
         output("systemctl", "stop", relay, timeout=65)
         output("systemctl", "stop", bridge, timeout=65)
         print("Stopped lab network temporarily for VM", vm)
-        with enrollment.setup_network(net, record, inspect=identify):
+        target = options["port"] if options else None
+        cert = options["cert"] if options else None
+        with enrollment.setup_network(net, record, inspect=identify, local_port=target):
             print("Started isolated VM", vm)
-            enrollment.probe(member, record["uuid"])
+            enrollment.probe(member, record["uuid"], certificate=cert)
             enrollment.controller_only(net, running=True)
-            secondary_vm.verify_guest(member, record["uuid"])
+            if options:
+                check_peer(member, record["uuid"], options)
+                enrollment.controller_only(net, running=True)
+            else:
+                secondary_vm.verify_guest(member, record["uuid"])
             print(
                 "PASS verified localhost controller TLS and no clinic listener or assignment"
             )
@@ -95,11 +172,21 @@ def exercise(label, reserve):
     print("PASS unchanged employee roster")
 
 
-if __name__ == "__main__":
+def run(label, reserve, options=None):
     with (
         open("/run/dod-clinic-guests.lock", "a") as outer,
         open("/run/dod-install-employees.lock", "a") as inner,
     ):
         for lock in (outer, inner):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        exercise(sys.argv[1], int(sys.argv[2]))
+        exercise(label, reserve, options)
+
+
+if __name__ == "__main__":
+    if sys.argv[3:] == ["--local"]:
+        options = request()
+        with redirect_stdout(sys.stderr):
+            run(sys.argv[1], int(sys.argv[2]), options)
+        send(stopped=True)
+    else:
+        run(sys.argv[1], int(sys.argv[2]))
