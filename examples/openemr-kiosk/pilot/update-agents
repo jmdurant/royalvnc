@@ -2,6 +2,7 @@
 """Refresh retained Mac code without rebuilding the clinic, provider or launch jobs."""
 
 import argparse
+import ast
 import json
 import os
 import plistlib
@@ -85,11 +86,17 @@ def changes(cfg, old, new):
     if cfg.controller_transport == "lima":
         # Never silently change a commissioned VM's trust in its exact template.
         current = workspace.HOME / ".lima" / cfg.controller / "lima.yaml"
-        clinic.require(
-            TEMPLATE in new
-            and not current.is_symlink()
-            and current.read_bytes() == new[TEMPLATE]
-        )
+        clinic.require(TEMPLATE in new and not current.is_symlink())
+        actual = current.read_bytes()
+        if actual != new[TEMPLATE]:
+            clinic.require(
+                actual == workspace.operator_template(new[TEMPLATE], cfg.ssh_user)
+                and any(
+                    isinstance(node, ast.FunctionDef)
+                    and node.name == "operator_template"
+                    for node in ast.parse(new.get("workspace.py", b"")).body
+                )
+            )
     return [name for name in FILES if old.get(name) != new.get(name)]
 
 

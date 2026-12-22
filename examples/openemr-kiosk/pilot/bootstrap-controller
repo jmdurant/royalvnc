@@ -2,7 +2,7 @@
 # Install only on a new, private Debian controller guest. Never run on the host.
 set -euo pipefail
 umask 077
-[[ $EUID == 0 && $# == 1 && "$1" =~ ^lima-[a-z0-9][a-z0-9-]+$ ]]
+[[ $EUID == 0 && ( $# == 1 || $# == 2 ) && "$1" =~ ^lima-[a-z0-9][a-z0-9-]+$ ]]
 [[ $(hostname) == "$1" && $(dpkg --print-architecture) == arm64 ]]
 source /etc/os-release
 [[ $ID == debian && $VERSION_CODENAME == trixie && -c /dev/net/tun ]]
@@ -10,6 +10,12 @@ source /etc/os-release
 [[ -z $(findmnt -t virtiofs,9p -n || :) ]]
 [[ -z $(swapon --show=NAME --noheadings) ]]
 (( $(df -m --output=avail / | tail -1) > 4096 ))
+if [[ $# == 2 ]]; then
+    [[ $2 =~ ^[a-z][a-z0-9_-]{0,30}$ && $2 != dodcontrol && $2 == "$SUDO_USER" ]]
+    [[ $(id -u "$2") == 1000 && $(getent passwd "$2" | cut -d: -f6-) == /home/"$2":/bin/bash ]]
+    [[ ! -e /home/"$2"/dod-netbird-pilot && ! -e /home/"$2"/dod-private-edge ]]
+    [[ $(stat -c %u /home/"$2") == 1000 && ! -L /home/"$2" ]]
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=2 update
 apt-get -y --no-install-recommends install ca-certificates docker.io docker-cli docker-compose openssl python3 socat
@@ -17,17 +23,25 @@ systemctl enable --now docker.service
 docker compose version
 docker version --format 'Docker {{.Server.Version}} {{.Server.Arch}}'
 test "$(docker info --format '{{.Architecture}}')" = aarch64
-test -z "$(ss -H -lnt '( sport = :2375 or sport = :2376 )')"
+listeners=$(ss -H -lnt '( sport = :2375 or sport = :2376 )')
+[[ -z $listeners ]]
 # The pinned proxy process reads private key files as UID 1000. Lima normally
 # maps the Mac user's UID (often 501), so use a separate local, locked owner.
-if ! id dodcontrol >/dev/null 2>&1; then
-    ! getent passwd 1000 >/dev/null || exit 1
-    useradd --create-home --uid 1000 --shell /usr/sbin/nologin --groups docker dodcontrol
+if [[ $# == 2 ]]; then
+    # New candidate only. The SSH user owns both controller files and sockets.
+    usermod -aG docker "$2"
+    chmod 700 "/home/$2"
+    sudo -H -u "$2" docker info --format 'Candidate controller {{.Architecture}}'
+else
+    if ! id dodcontrol >/dev/null 2>&1; then
+        ! getent passwd 1000 >/dev/null || exit 1
+        useradd --create-home --uid 1000 --shell /usr/sbin/nologin --groups docker dodcontrol
+    fi
+    [[ $(id -u dodcontrol) == 1000 && $(getent passwd dodcontrol | cut -d: -f6-) == /home/dodcontrol:/usr/sbin/nologin ]]
+    [[ $(passwd -S dodcontrol | cut -d' ' -f2) == L ]]
+    chmod 700 /home/dodcontrol
+    sudo -H -u dodcontrol docker info --format 'Local controller {{.Architecture}}'
 fi
-[[ $(id -u dodcontrol) == 1000 && $(getent passwd dodcontrol | cut -d: -f6-) == /home/dodcontrol:/usr/sbin/nologin ]]
-[[ $(passwd -S dodcontrol | cut -d' ' -f2) == L ]]
-chmod 700 /home/dodcontrol
-sudo -H -u dodcontrol docker info --format 'Local controller {{.Architecture}}'
 # Keep this initialized VM's own host key across Lima instance-ID changes.
 pin=/etc/cloud/cloud.cfg.d/99-dod-retain-host.cfg
 test -s /etc/ssh/ssh_host_ed25519_key

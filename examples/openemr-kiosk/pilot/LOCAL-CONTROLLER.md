@@ -193,9 +193,68 @@ For a restart drill, first confirm the lab is idle and containers are configured
 - [Build and retain the Caddy image](CADDY.md#rebuild-and-test-on-apple-silicon) to validate the direct gateway and a private platform in front of it. The Cloudflare-enabled image is separate from the controller's internal listener. [Reuse its full image ID](CADDY.md#repeat-with-the-saved-image) to repeat both route and reload checks without another build.
 - Set `DOD_PAIR_CONTROLLER="$CONTROL"` for the [two-clinician tests](../sso/module-tests/README.md#test-the-private-proxy-with-two-clinicians). The isolated proxy runs locally. The two Flutter VMs use the retained manager. Unset the variable to use the installed controller again.
 
+## Prepare a separate controller operator
+
+The first lab keeps its own NetBird identity and uses a locked Docker owner. To rehearse the employee tools, use a second, empty Linux VM where the SSH login owns the controller files, Docker access and private clinic sockets. The pinned reverse proxy runs as Linux UID 1000. The [installer](local-controller) sets this UID in the new VM only. Never change the Mac login, give other users access to a private key or repurpose the original lab.
+
+The new VM uses the same CPU, RAM and disk limits as the first lab. Keep the parked VM stopped between trials to release its RAM. The [disk requirements](#first-installation-on-another-mac) apply to each new VM. The Mac supervisor runs only the installed site automatically. The manual candidate checks can start their own VM.
+
+### First setup
+
+Run from the kiosk checkout on a Mac with the original site installed. Export `NEXT` as an unused Lima name, `OPERATOR` as a new Linux login, `CANDIDATE` as an unused absolute file path under a private directory and `DISK_ROOT` as the existing private directory on the mounted storage volume. Use a lowercase login starting with a letter. The remaining characters can be letters, digits, hyphens or underscores, up to 31 characters total. Treat the account as privileged because it can use Docker and sudo.
+
+```sh
+umask 077
+export NEXT OPERATOR CANDIDATE DISK_ROOT
+python3 -B - <<'PY'
+from dataclasses import replace
+from pathlib import Path
+import json, os
+from pilot import deployment
+site = deployment.load()
+target = replace(site, controller_transport="lima", controller=os.environ["NEXT"],
+                 ssh_user=os.environ["OPERATOR"], assignment="https",
+                 zone="example.invalid", domain="operator.example.invalid",
+                 platform_ip="", additional_desktops=(), peer_prefix="operator-preview")
+path = Path(os.environ["CANDIDATE"])
+if not path.is_absolute() or path.parent.stat().st_mode & 0o077:
+    raise ValueError("Use a private directory and an absolute filename")
+with path.open("x") as out:
+    json.dump(target.settings(), out, indent=2)
+PY
+python3 -B pilot/deployment.py plan "$CANDIDATE"
+python3 -B pilot/local-controller "$NEXT" create-operator --candidate "$CANDIDATE" --disk-root "$DISK_ROOT"
+python3 -B pilot/local-controller "$NEXT" pull-operator --candidate "$CANDIDATE"
+```
+
+This creates a synthetic profile. The script derives the other settings from the installed site and imports no credentials. The installer verifies the new disk, renders the template with the requested login and home, installs Docker, and pins the VM's host key. It refuses a preexisting disk, pin, VM or the installed controller and manager names. A changed template, login, UID, home or host key stops the check. Run `pull-operator` again to fetch missing pinned images. Use a fresh SSH connection after group membership changes. An earlier Lima shell can still lack the Docker group until reconnect.
+
+### Repeat the checks
+
+The December 22 candidate was `dod-controller-next` with profile `candidates/controller-operator.json` under the private Mac pilot directory. These values are per installation. Use the name and file selected during first setup.
+
+```sh
+python3 -B pilot/local-controller "$NEXT" check-operator --candidate "$CANDIDATE"
+python3 -B pilot/local-controller "$NEXT" verify-operator --candidate "$CANDIDATE"
+```
+
+- `check-operator` checks the pinned SSH connection, operator identity, home permissions, local Docker daemon and tunnel device. It needs no Google or NetBird login.
+- `verify-operator` checks the reserved example zone, cached digests and empty Docker inventory. It creates a private, temporary Compose project, checks device authorization, four peers, service policy and the signed-out reverse proxy. The one-day bootstrap token and controller database belong only to that run. Cleanup targets the random test project. The VM, image cache, original lab and test scripts stay available. After an interruption inspect any remaining project before retrying. Never prune Docker to clear a failure.
+- For the [direct and platform gateway tests](CADDY.md#rebuild-and-test-on-apple-silicon) use the verified Arm64 binary. Record the full image ID on the first pass and use it on subsequent runs. The two Docker engines have independent image stores.
+
+```sh
+python3 -B pilot/local-controller "$NEXT" edge-operator --candidate "$CANDIDATE" --binary "$BUILDROOT/caddy"
+# On later runs use the saved full image ID from this candidate.
+python3 -B pilot/local-controller "$NEXT" edge-operator --candidate "$CANDIDATE" --image "$OPERATOR_EDGE_IMAGE"
+```
+
+Both exercises require an empty machine with no existing containers, volumes or employee service directories. Run them sequentially. For [two Flutter desktops](../sso/module-tests/README.md#exercise-both-flutter-desktops-against-the-empty-clinic), export `DOD_PAIR_CONTROLLER="$NEXT"` in the test shell and run both assignment orders. The clinic test uses a separate offline Caddy with Unix sockets. It supplies synthetic identities. Unset the variable afterward. Check that both test guests stopped and the controller has no remaining test containers.
+
+After all tests are idle, park only the candidate with `limactl stop "$NEXT"`. Repeat `check-operator` to test a cold Linux start. The [observed results](../TESTING.md#december-22-mac-controller-operator) cover both Linux identities, Caddy and the paired clinic. The candidate has no permanent network identity, employee listener or private CA. It is ready for another rehearsal.
+
 ## Moving the employee bookmark later
 
 1. Keep the distributed installation as a rollback target. Choose a tested offline migration or a separate site with fresh identities. Never run two copies of a controller database. Leave this synthetic lab available for future tests.
-2. Provide a private listener reachable before NetBird sign-in. Select [direct or platform Caddy](CADDY.md). Plan a distinct employee VM and controller owner. The lab uses a Lima login for SSH and the locked `dodcontrol` account for Docker. Employee automation expects the SSH operator to own the deployed files and have the required Docker access. Resolve the account, home directory, proxy UID and permissions before commissioning. Do not reuse lab credentials.
+2. Provide a private listener reachable before NetBird sign-in. Select [direct or platform Caddy](CADDY.md). The [operator setup](#prepare-a-separate-controller-operator) aligns the controller login, proxy UID and permissions. Use a separate, reviewed employee profile. Never transfer rehearsal keys or use an example domain as a live issuer. The current gateway installer expects a Tailscale address on the Linux gateway. The Mac's own VPN address does not automatically belong to its VM.
 3. The supervisor accepts `"controller_transport": "lima"`, with `controller` set to the separate VM name and `ssh_user` set to its Lima login. Pin the host while it is still separate from the installed site. Verify the private gateway, clinic sockets, route reader, proxy and the [full profile](SETUP.md#configure-a-site) on the candidate. The default remote transport remains available. The lab commands intentionally refuse a commissioned employee controller.
 4. Commission the matching controller, manager and guests before installing the candidate supervisor. Rehearse the generated issuer and Google callbacks, login with enforced MFA, OpenEMR search, logout, unassigned denial, VM recovery and rollback. Test with Alienware unavailable before retiring any dependency. The Mac reboot remains deferred.

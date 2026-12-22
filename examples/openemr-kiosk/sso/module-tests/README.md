@@ -82,7 +82,7 @@ The lab passes the clinic links in reverse order. Keep that reversal when adding
 
 On the pilot Mac, choose the controller for this run. By default the installed controller must be reachable with its pinned SSH key and the private HTTPS edge running. The exercise uses the image ID from that process in a temporary container. It never reloads the deployed edge. No live Google account or desktop VM is required for `--pair-edge`.
 
-For the [one-Mac lab](../../pilot/LOCAL-CONTROLLER.md#use-the-retained-lab), set `CONTROL` to the separate Lima instance, pin it, and use `export DOD_PAIR_CONTROLLER="$CONTROL"` before running `--pair-edge`, `--pair-vms` or `--pair-browsers`. The lab operator verifies the VM and pinned host key and runs the locally cached standard Caddy image from `netbird/compose.yaml` without pulling. Use `unset DOD_PAIR_CONTROLLER` to return to the installed controller. The [platform Caddy test](../../pilot/CADDY.md) runs separately.
+For the [one-Mac lab](../../pilot/LOCAL-CONTROLLER.md#use-the-retained-lab), set `CONTROL` to the separate Lima instance, pin it, and use `export DOD_PAIR_CONTROLLER="$CONTROL"` before running `--pair-edge`, `--pair-vms` or `--pair-browsers`. The lab operator verifies the VM and pinned host key and runs the locally cached standard Caddy image from `netbird/compose.yaml` without pulling. Use `unset DOD_PAIR_CONTROLLER` to return to the installed controller. For a [candidate operator VM](../../pilot/LOCAL-CONTROLLER.md#repeat-the-checks), set `DOD_PAIR_CONTROLLER` to that VM instead. Its UID 1000 operator uses Docker directly. The [platform Caddy test](../../pilot/CADDY.md) runs separately.
 
 ```sh
 sso/module-tests/replay-pilot --pair-edge "$KIT"

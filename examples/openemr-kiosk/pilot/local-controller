@@ -117,9 +117,10 @@ PAYLOADS = {
 def archive(cfg, command="init"):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as bundle:
-        for file in PAYLOADS[command]:
+        files = (*FILES, *PROBES) if command == "verify-operator" else PAYLOADS[command]
+        for file in files:
             bundle.add(ROOT / file, arcname=Path(file).name, recursive=False)
-        if command == "init":
+        if command in ("init", "verify-operator"):
             raw = json.dumps(cfg.settings()).encode()
             info = tarfile.TarInfo("deployment.json")
             info.size = len(raw)
@@ -186,7 +187,8 @@ test "$(docker compose config --format json | python3 -c 'import json,sys;print(
 INIT = r"""
 [[ ! -e "$2" && ! -L "$2" ]]
 for resource in container network volume; do
-    test -z "$(docker "$resource" ls -q --filter label=com.docker.compose.project=dod-netbird-pilot)"
+    used=$(docker "$resource" ls -q --filter label=com.docker.compose.project=dod-netbird-pilot)
+    [[ -z $used ]]
 done
 mkdir -m700 "$2"
 cd "$2"
@@ -331,7 +333,7 @@ echo "DOD_CADDY_IMAGE=$image"
 """
 
 
-def edge(cfg, binary, image=None):
+def edge(cfg, binary, image=None, *, candidate=False):
     expected = "aa44db79a9c59b99415ae01d9efb690a05d4ccb02f14ee1858ebef1f0e470bf3"
     if image is not None:
         need(binary is None and re.fullmatch("sha256:[0-9a-f]{64}", image))
@@ -366,12 +368,24 @@ def edge(cfg, binary, image=None):
             info.size = len(raw)
             bundle.addfile(info, io.BytesIO(raw))
         payload.seek(0)
-        args = remote(cfg, CHECK + EDGE_CODE)
+        if candidate:
+            prefix = [
+                "bash",
+                "-ec",
+                OPERATOR_CHECK + EMPTY_OPERATOR + EDGE_CODE,
+                "--",
+                cfg.ssh_user,
+                cfg.controller,
+                cfg.fingerprint(),
+            ]
+        else:
+            args = remote(cfg, CHECK + EDGE_CODE)
+            prefix = args[args.index("--") + 1 :]
         from netbird import proxy_check
 
         command = shlex.join(
             [
-                *args[args.index("--") + 1 :],
+                *prefix,
                 expected,
                 base,
                 proxy_check.PYTHON,
@@ -385,13 +399,13 @@ def instance(machine):
     return Path.home() / ".lima" / machine
 
 
-def validate_vm(machine):
+def validate_vm(machine, template=TEMPLATE):
     folder = instance(machine)
     config = folder / "lima.yaml"
     need(
         not folder.is_symlink()
         and not config.is_symlink()
-        and config.read_bytes() == TEMPLATE.read_bytes()
+        and config.read_bytes() == template.read_bytes()
     )
 
 
@@ -418,7 +432,7 @@ def place_disk(machine, root):
     link.replace(source)
 
 
-def create(machine, root):
+def create(machine, root, *, template=TEMPLATE, operator=None):
     # The caller must supply an existing private directory on a mounted volume.
     folder = instance(machine)
     need(root.is_absolute() and root.is_dir() and not root.is_symlink())
@@ -435,10 +449,10 @@ def create(machine, root):
         and shutil.disk_usage(Path.home()).free > 8 * 2**30
     )
     subprocess.run(
-        [workspace.LIMA, "create", "--tty=false", "--name=" + machine, str(TEMPLATE)],
+        [workspace.LIMA, "create", "--tty=false", "--name=" + machine, str(template)],
         check=True,
     )
-    validate_vm(machine)
+    validate_vm(machine, template)
     need(state(machine) == "Stopped")
     place_disk(machine, root)
     subprocess.run(
@@ -458,11 +472,162 @@ def create(machine, root):
                 "-s",
                 "--",
                 "lima-" + machine,
+                *([operator] if operator else []),
             ],
             stdin=script,
             check=True,
         )
-    print("Controller VM ready. Continue with pull, init and retain.")
+    if not operator:
+        print("Controller VM ready. Continue with pull, init and retain.")
+
+
+def pull_code():
+    return (
+        "for image in "
+        + shlex.join(images())
+        + """; do
+    repo=${image%%@*}
+    ref=${repo%%:*}@${image#*@}
+    if ! docker image inspect "$ref" >/dev/null 2>&1; then
+        docker pull --quiet "$image"
+    fi
+    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/arm64
+    printf 'PASS linux/arm64 %s\n' "$repo"
+done"""
+    )
+
+
+def candidate_profile(site, machine, path):
+    cfg = deployment.load(path)
+    need(
+        path.is_absolute()
+        and not path.stat().st_mode & 0o077
+        and cfg.controller_transport == "lima"
+        and cfg.assignment == "https"
+        and cfg.controller == machine
+        and machine not in (site.manager, site.controller, cfg.manager)
+    )
+    return cfg
+
+
+def operator(cfg, command, disk_root, *, binary=None, image=None):
+    """Create or check a separate operator VM without installing any employee profile."""
+    template = workspace.operator_template(TEMPLATE.read_bytes(), cfg.ssh_user)
+    if command in ("verify-operator", "edge-operator"):
+        need(
+            cfg.zone == "example.invalid"
+            and not cfg.platform_ip
+            and not cfg.additional_desktops
+        )
+    app = workspace.Workspace(cfg)
+    if command == "create-operator":
+        pin = deployment.BASE / ("known-" + cfg.controller)
+        need(not os.path.lexists(pin))
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "controller.yaml"
+            source.write_bytes(template)
+            create(cfg.controller, disk_root, template=source, operator=cfg.ssh_user)
+        pin_controller(cfg.controller, cfg.manager)
+    else:
+        need((instance(cfg.controller) / "lima.yaml").read_bytes() == template)
+    app.ensure_controller()
+    if command == "edge-operator":
+        return edge(cfg, binary, image, candidate=True)
+    ssh, host = app.controller_ssh()
+    code = OPERATOR_CHECK
+    payload = b""
+    if command == "pull-operator":
+        code += pull_code()
+    if command == "verify-operator":
+        payload = archive(cfg, command)
+        code += EMPTY_OPERATOR + OPERATOR_PROBE
+    args = ["bash", "-ec", code, "--", cfg.ssh_user]
+    if payload:
+        args.extend(images())
+    subprocess.run(
+        [*ssh, host, shlex.join(args)],
+        input=payload,
+        timeout=600 if payload or command == "pull-operator" else 30,
+        check=True,
+    )
+
+
+OPERATOR_CHECK = r"""
+set -euo pipefail
+[[ $(id -un) == "$1" && $(id -u) == 1000 && $HOME == /home/"$1" ]]
+[[ -O $HOME && ! -L $HOME && $(stat -c %a "$HOME") == 700 ]]
+[[ ! -e /etc/pve && ! -e /etc/dod-workspace && ! -e /root/nb ]]
+[[ -z $(findmnt -t virtiofs,9p -n || :) && -c /dev/net/tun ]]
+[[ -z ${DOCKER_HOST:-} && -z ${DOCKER_CONTEXT:-} ]]
+[[ $(docker context inspect --format '{{.Endpoints.docker.Host}}') == unix:///var/run/docker.sock ]]
+[[ $(docker info --format '{{.Architecture}}') == aarch64 ]]
+listeners=$(ss -H -lnt '( sport = :2375 or sport = :2376 )')
+[[ -z $listeners ]]
+docker compose version
+echo 'PASS private SSH operator, proxy file owner, dedicated Docker daemon and TUN'
+"""
+
+
+EMPTY_OPERATOR = r"""
+# Never run either exercise alongside employee services or another trial.
+umask 077
+cd "$HOME"
+for path in dod-netbird-pilot dod-private-edge dod-controller-lab; do
+    [[ ! -e $path && ! -L $path ]] || exit 1
+done
+exec 9<"$HOME"
+flock -n 9
+containers=$(docker ps -aq)
+volumes=$(docker volume ls -q)
+[[ -z $containers && -z $volumes ]] || exit 1
+"""
+
+
+OPERATOR_PROBE = r"""
+for image in "${@:2}"; do
+    ref=${image%%@*}
+    docker image inspect "${ref%%:*}@${image#*@}" >/dev/null
+done
+stage=$(mktemp -d "$HOME/.dod-operator.XXXXXXXX")
+cd "$stage"
+tar --no-same-owner -xf -
+export COMPOSE_PROJECT_NAME="dod-preview-$(python3 -B -c 'import secrets;print(secrets.token_hex(10))')"
+python3 -B pilot.py configure
+project=$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])')
+[[ $project == "$COMPOSE_PROJECT_NAME" ]] || exit 1
+cleanup() {
+    docker compose down --volumes --timeout 10 || return 1
+    local left
+    for resource in container volume network; do
+        left=$(docker "$resource" ls -q --filter "label=com.docker.compose.project=$project") || return 1
+        [[ -z $left ]] || return 1
+    done
+    cd "$HOME"
+    python3 -IB -c 'import shutil,sys;shutil.rmtree(sys.argv[1])' "$stage"
+    echo "PASS disposable operator trial removed"
+}
+trap cleanup EXIT
+python3 -B pilot.py bootstrap
+python3 -B pilot.py baseline
+python3 -B pilot.py check-device
+for variant in access proxy; do
+    python3 -Bu - "$variant" <<'CHECK'
+import json,os,subprocess,sys
+import check_peers, pilot
+cfg=json.loads(subprocess.check_output(["docker","compose","config","--format","json"]))
+check_peers.NETWORK=cfg["networks"]["default"]["name"]
+if check_peers.NETWORK!=os.environ["COMPOSE_PROJECT_NAME"]+"_default":
+    raise ValueError("Unexpected network")
+sys.argv[1:]=["--proxy"] if sys.argv[1]=="proxy" else []
+check_peers.run()
+pilot.require_empty()
+if pilot.verify():
+    raise ValueError("Unexpected connector")
+CHECK
+done
+trap - EXIT
+cleanup
+"""
 
 
 INSTALL_RECOVERY = r"""
@@ -563,6 +728,11 @@ def main():
         "command",
         choices=[
             "create",
+            "create-operator",
+            "check-operator",
+            "pull-operator",
+            "verify-operator",
+            "edge-operator",
             "pin",
             "supervise-check",
             "install-recovery",
@@ -577,6 +747,7 @@ def main():
     parser.add_argument(
         "--disk-root", type=Path, help="existing private directory for a new VM"
     )
+    parser.add_argument("--candidate", type=Path, help="private operator VM profile")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--binary", type=Path, help="Caddy output of build-mac-edge")
     source.add_argument("--image", help="Full retained local edge image ID")
@@ -584,10 +755,20 @@ def main():
     os.umask(0o077)
     site = deployment.load()
     cfg = profile(site, args.machine)
-    if (args.command == "create") != (args.disk_root is not None):
-        parser.error("Supply --disk-root only with create, where it is required")
-    if (args.command == "edge") != (args.binary is not None or args.image is not None):
-        parser.error("Supply --binary or --image only with edge, where one is required")
+    creating = args.command in ("create", "create-operator")
+    if creating != (args.disk_root is not None):
+        parser.error("Supply --disk-root only when creating a new VM")
+    if args.command.endswith("-operator") != (args.candidate is not None):
+        parser.error("Supply --candidate only for operator VM commands")
+    if (args.command in ("edge", "edge-operator")) != (
+        args.binary is not None or args.image is not None
+    ):
+        parser.error("Supply --binary or --image only for an edge check")
+    if args.candidate:
+        target = candidate_profile(site, args.machine, args.candidate)
+        return operator(
+            target, args.command, args.disk_root, binary=args.binary, image=args.image
+        )
     if args.command == "create":
         return create(cfg.controller, args.disk_root)
     validate_vm(cfg.controller)
@@ -625,19 +806,7 @@ def main():
     if args.command == "init":
         pin_controller(args.machine, site.manager)
     if args.command == "pull":
-        code = (
-            "for image in "
-            + shlex.join(images())
-            + """; do
-    repo=${image%%@*}
-    ref=${repo%%:*}@${image#*@}
-    if ! docker image inspect "$ref" >/dev/null 2>&1; then
-        docker pull --quiet "$image"
-    fi
-    test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref")" = linux/arm64
-    printf 'PASS linux/arm64 %s\n' "$repo"
-done"""
-        )
+        code = pull_code()
     else:
         code = ACTIONS[args.command]
     subprocess.run(

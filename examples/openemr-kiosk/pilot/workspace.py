@@ -338,6 +338,23 @@ def clean_links(ssh, host, root, mode, files):
 MANAGER_LINKS = Path("/run/dod-clinic-guests")
 
 
+def operator_template(template, user):
+    """Give the dedicated SSH operator the proxy image's file owner in a new VM."""
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", user) or user in {
+        "root",
+        "daemon",
+        "nobody",
+        "docker",
+        "dodcontrol",
+    }:
+        raise ValueError("Choose a dedicated controller operator")
+    # Quote even syntactically valid names like 'yes' that YAML could coerce.
+    return (
+        template
+        + (f'\nuser:\n  name: "{user}"\n  uid: 1000\n  home: /home/{user}\n').encode()
+    )
+
+
 def lima_controller(machine, manager):
     """Verify the local instance and template before starting or contacting it."""
     if not re.fullmatch(deployment.LABEL, machine) or machine == manager:
@@ -349,12 +366,26 @@ def lima_controller(machine, manager):
         or config.is_symlink()
         or config.stat().st_uid != os.getuid()
         or config.stat().st_mode & 0o022
-        or config.read_bytes()
-        != Path(__file__).with_name("controller.yaml").read_bytes()
     ):
         raise ValueError("Check the controller VM template")
+    template = Path(__file__).with_name("controller.yaml").read_bytes()
+    actual = config.read_bytes()
+    operator = None
+    if actual != template:
+        match = re.search(rb'\nuser:\n  name: "([a-z][a-z0-9_-]{0,30})"\n', actual)
+        operator = match[1].decode() if match else None
+        if not operator or actual != operator_template(template, operator):
+            raise ValueError("Check the controller VM template")
     row = json.loads(output([LIMA, "list", "--json", machine]))
     spec = row["config"]
+    if operator:
+        owner = spec["user"]
+        if (
+            owner["name"] != operator
+            or owner["uid"] != 1000
+            or owner["home"] != "/home/" + operator
+        ):
+            raise ValueError("Check the controller VM template and operator")
     if (
         row["name"] != machine
         or row["hostname"] != "lima-" + machine

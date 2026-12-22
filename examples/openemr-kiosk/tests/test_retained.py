@@ -112,7 +112,9 @@ class LoginAgentTests(unittest.TestCase):
 
     def test_lima_refresh_requires_the_same_template_as_the_running_instance(self):
         agent = self.updater()
-        cfg = SimpleNamespace(controller_transport="lima", controller="control-lab")
+        cfg = SimpleNamespace(
+            controller_transport="lima", controller="control-lab", ssh_user="operator"
+        )
         vm = self.base / ".lima" / cfg.controller / "lima.yaml"
         vm.parent.mkdir(parents=True)
         vm.write_bytes(b"selected")
@@ -124,6 +126,31 @@ class LoginAgentTests(unittest.TestCase):
                 agent["changes"](cfg, {}, {"controller.yaml": b"selected"}),
                 ["controller.yaml"],
             )
+
+    def test_operator_refresh_rejects_incompatible_backup_and_different_user(self):
+        agent = self.updater()
+        cfg = SimpleNamespace(
+            controller_transport="lima", controller="next", ssh_user="staffops"
+        )
+        vm = self.base / ".lima" / cfg.controller / "lima.yaml"
+        vm.parent.mkdir(parents=True)
+        template = b"plain: true\n"
+        vm.write_bytes(workspace.operator_template(template, cfg.ssh_user))
+        current = {
+            "controller.yaml": template,
+            "workspace.py": Path(workspace.__file__).read_bytes(),
+        }
+        with patch.object(workspace, "HOME", self.base):
+            self.assertEqual(agent["changes"](cfg, current, current), [])
+            with self.assertRaises(ValueError):
+                agent["changes"](
+                    cfg,
+                    current,
+                    dict(current, **{"workspace.py": b"# def operator_template("}),
+                )
+            cfg.ssh_user = "changed"
+            with self.assertRaises(ValueError):
+                agent["changes"](cfg, current, current)
 
     def test_agent_upgrade_requires_health_from_current_deployment(self):
         agent = self.updater()

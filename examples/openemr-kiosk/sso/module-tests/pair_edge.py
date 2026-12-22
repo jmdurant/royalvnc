@@ -29,7 +29,8 @@ if "lab_image" in request:
     ref=request["lab_image"]
     if not re.fullmatch("caddy@sha256:[a-f0-9]{64}",ref):
         raise ValueError("Expected a pinned lab image")
-    engine=["sudo","-n","docker"]
+    if os.getuid()!=1000:
+        engine=["sudo","-n","docker"]
     image=read(*engine,"image","inspect","-f","{{.Id}}",ref)
 else:
     (edge,) = read("docker","ps","-q","--filter","label=com.docker.compose.project=dod-private-edge",

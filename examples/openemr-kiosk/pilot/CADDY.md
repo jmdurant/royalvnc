@@ -212,6 +212,8 @@ The renderer keeps [Caddy's default WebSocket close behavior](https://caddyserve
 
 ## Rebuild and test on Apple Silicon
 
+For a [candidate with its own SSH operator](LOCAL-CONTROLLER.md#repeat-the-checks), use `edge-operator` with the candidate profile. The commands below target the original retained lab. Both run the same binary, image and route checks.
+
 Use the [separate retained controller](LOCAL-CONTROLLER.md#use-the-retained-lab). Set `CONTROL` to its Lima name. For a fresh build, export `BUILDROOT` as an unused absolute directory on a volume with more than 16 GiB free. The build uses about 2 GiB of that space on the test Mac. Keep it outside Git. Skip the build command when rechecking an existing verified binary. If the image is already available, [replay it directly](#repeat-with-the-saved-image).
 
 ```sh

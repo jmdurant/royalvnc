@@ -1,5 +1,20 @@
 # OpenEMR workspace test record
 
+## December 22 Mac controller operator
+
+Built [a separate controller candidate](pilot/LOCAL-CONTROLLER.md#prepare-a-separate-controller-operator) from the cached Arm64 Debian image. The verified sparse disk used about 3 GiB on the external volume after loading the images. The stock lab still signs in as UID 501 and uses a separate locked Docker owner. The new VM's SSH account, home directory and proxy file owner matched UID 1000. One already-open Lima shell lacked the new group until reconnect. A fresh pinned SSH connection and a subsequent Linux boot both confirmed Docker access.
+
+On the empty candidate, ran a fresh NetBird controller with a dedicated Compose volume. Four peers connected. The two permitted routes passed, both attempts on the blocked port failed and all five workspace requests required sign-in with S256. Repeating with a separate test volume present stopped before bootstrap and preserved the volume. The operator removed only that empty fixture. Tested both Caddy paths with the reviewed Cloudflare binary, then replayed the same image by full ID. Both TLS hops, all five names, forged header handling, restricted routes, private callback mapping, viewer WebSockets, certificate rejection, platform reload and rollback passed.
+
+| Synthetic clinical assignments | Both Flutter identities visible including probes | Both searches with separate audit receipts |
+| --- | ---: | ---: |
+| First order | 11.70 s | 6.20 s |
+| Reversed order | 10.17 s | 5.08 s |
+
+The paired exercise used two isolated Proxmox guests, the existing Customizer builds, the workspace SSO module, an empty clinic and Caddy on the candidate. Each run rejected the wrong route owner and disabled client. Logout revoked one grant while the second user searched again. Both browser profiles, guest overlays and test sockets were cleared, and both guests stopped. The timings cover separate phases of this test. It supplied the external identities and Directory replies, so it does not time employee Google sign-in. NetBird and the clinic were exercised separately.
+
+Updated the installed Mac supervisor with a private backup. Started the candidate from stopped with that installed code, checked a changed Linux boot ID, pinned SSH and empty container and volume lists. The employee site still used its original remote controller. The installed dashboard returned to 19 of 19 and passed all five Chrome widths. No employee identity, bookmark, DNS record or controller trust changed. The Mac reboot remains deferred.
+
 ## December 22 controller startup order
 
 The first restart from the installed Mac supervisor reached the isolated Linux VM over pinned SSH, but Docker tried to start NetBird management before Caddy. Management exited with code 128 and Docker named the stopped Caddy container in its network join error. Starting management by hand restored discovery. That run required intervention.
