@@ -1,5 +1,23 @@
 # OpenEMR workspace test record
 
+## December 22 Debian fallback and monitoring
+
+The [full Debian fallback exercise](proxmox/IMAGE-UPDATE.md#verify-a-fallback-after-the-full-debian-update) passed on the existing disconnected clone after the [39-package transaction](#december-22-debian-update-and-release-checks), including the GRUB updates. The runner rechecked the original review, both signed indexes, exact plan, all archives, guest configuration and source digest. The four-file Debian report digest was `6bb2a3b66fae30ce62b494d191332ca63c1f168c0f6a39d0992acfeb0bff6ce8`. The release-specific signing keys verified the indexes. The verifier again reported missing keys for additional signatures.
+
+| Boot | Linux source revision | Expected version running | Running matches with fixes | Flutter frame | Staff saved | Service to probe |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Updated | 6.12.122-1 | Yes | 0 | 19.597 s | 21.684 s | 31.509 s |
+| Previous kernel once | 6.12.111-1 | No | 3,689 | 3.641 s | 3.805 s | 7.512 s |
+| Automatic return | 6.12.122-1 | Yes | 0 | 3.025 s | 3.155 s | 6.461 s |
+
+All three boots had different boot IDs and identical installed packages (531), menu, kernel and initramfs digests. Each had the same guest identities, a fresh browser session, working CanvasKit Flutter provider and verified profile, grant and listener cleanup. Frame and synthetic staff storage times start at navigation. Timing excludes boot and real Google interaction. These three observations cannot isolate a kernel performance effect. The guest shut down cleanly on each pass. No source template changed.
+
+**Replacement check.** All three inventories reported no reboot pending. Each included the running Linux source, even during fallback. Replaying the new selection check over the saved inventories flagged only the middle boot. A separate controller test refused an otherwise reviewed fallback before contacting the guest. Both updated boots passed the version check alone. All three full scans still had 3,693 source matches with fixes and one known-exploited catalog match. The Debian tracker timestamp was December 22 at 10:32:34 UTC and the CISA catalog version was 2026.12.18. The image remains unlabelled and isolated. No enrolled replacement or whole-image rollback occurred.
+
+**Retained pilot.** Backed up the previous reports, [refreshed the advisory monitor](pilot/SETUP.md#schedule-advisory-checks) and [updated the idle Mac agents](pilot/EMPLOYEES.md#refresh-the-retained-mac-agents) with private rollback copies. This included the clinic listener code. The single commissioned registration still uses the single-client path. Both advisory timers ran. The monitor reported one matching kernel from the sleeping desktop's cached inventory, with 3,798 source matches with fixes and one catalog match requiring review. No automatic switch was enabled. The employee VM stayed off. All 20 retained guests finished stopped.
+
+The installed dashboard passed the Chrome test at five widths, including incomplete and mismatched kernel selections, expired data and refresh. All 447 local Python tests, 19 service checks and five signed-out route checks passed. One employee was approved, eligible and able to start. No new Google session, employee assignment, certificate or Mac reboot was part of this run.
+
 ## December 22 parallel clinician sign-in
 
 A focused regression held one token exchange open. On the original multi-desktop listener, the second client timed out waiting for a reply during the hold. The updated listener let the second client finish before the first was released. It bounds the number of accepted sign-in requests by the number of clinical registrations. A single lock per client still covers changes to that desktop's sign-in, API and revocation state. The one-desktop listener, broker deadline and MFA rules are unchanged.

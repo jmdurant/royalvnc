@@ -1,10 +1,18 @@
 # From the first OpenEMR desktop to a repeatable pilot
 
-**Current milestone · Phase 5** — Automate employee onboarding and removal, then size the pool of preassigned desktops. The [employee tools](pilot/EMPLOYEES.md) and [two-guest drill](TESTING.md#december-21-employee-administration) now cover registration matching and removal in an empty clinic. The live pilot still serves one assignment. The two-user Flutter and Google session checks in Phase 3 remain open.
+**Current milestone · Phase 5.** The retained bookmark serves one approved employee on a search-only desktop. Two [Flutter desktops on separate VMs](TESTING.md#december-22-parallel-clinician-sign-in) reached the same empty OpenEMR clinic, searched under different staff identities and signed out independently. The [operator screen](pilot/EMPLOYEES.md) reads staff groups, stages assignments and supports suspension. Sample providers can exercise these workflows without Google accounts in the isolated clinic. Live acceptance still requires two employees with enforced Google two-step verification, independent registrations and verified routes. Automatic image replacement is disabled.
 
 ## Five-phase status on December 22
 
-A check means the named test passed within the stated scope. Open boxes are the remaining work. The [test record](TESTING.md) includes failed attempts and timing details. This is a synthetic, search-only pilot.
+**46 of 66 checks passed within their stated scope.** Each item counts once, regardless of effort. The [test record](TESTING.md) includes failed attempts and timing details.
+
+| Phase | Verified | Next evidence |
+| --- | ---: | --- |
+| 1. Repeatable workspace | 5/7 | Recover on another host, rotate controller trust and run the deferred Mac restart test. |
+| 2. Employee experience | 4/7 | Retest Safari, session endings, phones and warm and cold launches. |
+| 3. Security | 6/10 | Verify two real Google logins, Directory suspension, device controls and enrolled rollback. |
+| 4. Telehealth | 1/5 | Use physical cameras and microphones in a two-party encrypted visit and test recovery. |
+| 5. Scale and administration | 30/37 | Commission more assignments, complete lifecycle automation, benchmark the pool and verify image replacement. |
 
 ### 1. Repeatable workspace
 
@@ -74,7 +82,7 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [x] [Route each clinical VM through a separate private API connection](TESTING.md#december-22-retained-clinic-relays). Verify two registrations on the Mac, exercise isolated searches from two Proxmox guests and recheck the retained single assignment.
 - [x] [Prepare disabled OpenEMR clients from the operator screen](TESTING.md#december-22-clinical-onboarding). Check the saved registration against the manager before activation, test retries, rollback, Google refusals and isolation with the installed broker.
 - [ ] [Commission another clinical VM](pilot/EMPLOYEES.md#connect-a-second-clinical-desktop) with its own registration and MFA-enabled Google identity. Verify both live route maps, group memberships, relay destinations and assignment isolation before releasing access. Exercise two concurrent browser sessions and withdrawal of one grant.
-- [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired API drill uses synthetic identities and guest lease events.
+- [ ] Size and operate the pool with multiple enrolled employee desktops. Measure concurrent Google sign-ins, Flutter searches and appointments on the target hardware. The paired Flutter drill uses synthetic Google identities and real launcher leases.
 - [x] [Review desktop assignments on the Mac](pilot/EMPLOYEES.md#review-assignments-on-the-mac) using OpenEMR groups, current Google two-step eligibility, private proposals and an audit log. [Exercise synthetic providers and a reviewer](TESTING.md#december-22-staff-assignment-review).
 - [x] [Suspend an employee and stage removal](pilot/EMPLOYEES.md#suspend-access-and-stage-removal) from the Mac. [Verify the two-provider Chrome flow](TESTING.md#december-22-employee-access-controls), including loss of access, token cleanup and the remaining employee's search.
 - [x] [Apply a reviewed secondary employee removal](TESTING.md#december-22-coordinated-employee-removal). Keep sign-ins closed during recovery, disable the specific clinical client and check for remaining access before reopening. Live two-employee acceptance is still pending.
@@ -83,8 +91,8 @@ A check means the named test passed within the stated scope. Open boxes are the 
 - [ ] Commission a separate application and complete a [coordinated roster release](pilot/EMPLOYEES.md#load-verify-and-release-an-application-assignment) on the retained stack. Migrate secondary network pins and controller trust together with the Mac profile. Verify removal across the broker, external identities, routes and VMs with two enrolled employees.
 - [x] [Rehearse an authenticated kernel update](proxmox/IMAGE-UPDATE.md#rehearse-a-kernel-update) on an offline test clone. Verify the running version, retained boot entry, unchanged source template and [before and after scans](TESTING.md#december-22-offline-kernel-rehearsal).
 - [x] [Boot the previous kernel once and return automatically](TESTING.md#december-22-kernel-rollback-and-return). Verify Flutter, identity, sessions and browser cleanup on all three boots of the retained offline clone.
-- [x] [Rehearse a Debian point and security update](TESTING.md#december-22-debian-update-and-release-checks) on a networkless clone. Verify the complete package change, boot and fallback menu, Flutter start, cleanup, unchanged template and separate counts for running and retained code.
-- [x] Exercise the [optional replacement controller](maintenance/README.md#replace-one-workspace) in local tests. Verify scan coverage and refuse release if the candidate inventory, scan receipt or assignment changes across a broker restart.
+- [x] [Rehearse a Debian point and security update](TESTING.md#december-22-debian-update-and-release-checks) on a networkless clone. Verify the complete package change, [three boots with the updated GRUB packages](TESTING.md#december-22-debian-fallback-and-monitoring), Flutter start, cleanup, unchanged template and separate counts for running and retained code.
+- [x] Exercise the [optional replacement controller](maintenance/README.md#replace-one-workspace) in local tests. Verify scan coverage, reject an unexpected kernel and refuse release if the candidate inventory, scan receipt or assignment changes across a broker restart.
 - [ ] Resolve outstanding OS updates and automate staged image replacement with health checks and rollback. Automatic replacement remains disabled.
 
 **Before the next image build**, check [free space on both volumes](pilot/README.md#operator-dashboard) and the [recovery trial failures](TESTING.md#combined-image-browser-exercise). Reuse the existing networkless guests for diagnostics. Keep the current deployment on its commissioned VM. The new templates remain offline pending kernel, package, startup and enrollment checks.
