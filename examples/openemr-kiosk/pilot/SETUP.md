@@ -533,6 +533,33 @@ The [worker](../proxmox/prewarm.py) also accepts a bounded list of reviewed assi
 
 With the clinic drained, run `python3 -B pilot/workspace.py stop` and verify the guest identified by `provisioning.vmid` is stopped. Leave the login agent loaded. Set `LIMA_NAME` from the [manager setup](#prepare-a-replacement-manager-and-one-guest) and run `limactl stop "$LIMA_NAME"` and let launchd recover it. Check the **new boot** journal and the timestamp in `$BASE/health.json`. Require a new Directory decision without an admin prompt, the same VM UUID, and the guest still stopped. Check the MAC and peer IDs privately. Run `python3 -B pilot/workspace.py start` to test wake separately, then stop when idle. Preserve the manager disk and kit. Do not snapshot a signed-in machine.
 
+### External disk maintenance
+
+The login agents and synthetic clinic can stay under Application Support while the Lima instance's `disk` points to another volume. Keep the original Lima instance directory, SSH keys and settings in place. Treat the disk as sensitive because it holds service credentials. Use encrypted storage with access restricted to the operator. For unattended recovery, verify that the volume mounts and unlocks at the expected path after login.
+
+1. Schedule downtime, pause scheduled warm-ups and drain all sessions. In the installed pilot directory run `python3 -B workspace.py check`. If the assigned guest is running, use `python3 -B workspace.py stop` and respect any busy refusal. Verify **all** guests are stopped with `sudo -n /usr/sbin/qm list` on the manager. Check other VMs sharing the drive too.
+2. From the installed directory, unload both login agents before stopping the manager. Stop and investigate any command failure. Record the original disk path, file size and checksum while the VM is off.
+
+   ```sh
+   cd "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot"
+   LIMA_NAME=$(python3 -B -c 'import deployment; print(deployment.load().manager)')
+   launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr.clinic"
+   launchctl bootout "gui/$(id -u)/com.desktopondemand.openemr"
+   limactl stop "$LIMA_NAME"
+   limactl list
+   ```
+
+3. Confirm Lima reports stopped and no processes have the disk open. For relocation, preserve sparse allocation, verify the destination against the offline original and keep a recovery copy. Point `~/.lima/<manager>/disk` at the verified file. Keep separate instances on separate disk files. Never launch two instances against the same disk.
+4. Mount the drive and run the following from the installed directory. The first command resolves the configured link and checks for a nonempty readable, writable file. If it fails, fix the volume or link before proceeding. A successful file check alone cannot establish disk identity or integrity.
+
+   ```sh
+   python3 -B -c 'import deployment, workspace; print(workspace.Workspace(deployment.load()).manager_disk())'
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.plist"
+   launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.clinic.plist"
+   ```
+
+5. Allow the manager and proxy time to reconnect. Run `python3 -B workspace.py` separately with `check`, `routes`, `employees` and `storage`. Check the internal drive separately with `df -h "$HOME"`. Run an idle wake and stop drill before restoring any scheduled warm-ups. If the volume mounts late, launchd retries automatically while the job is loaded. Never create a blank replacement for a missing disk.
+
 ## Employee route acceptance
 
 The [first warm Safari run](../TESTING.md#safari-through-the-retained-https-bookmark) passed through search and cleanup. Keep the other checks below open until recorded.

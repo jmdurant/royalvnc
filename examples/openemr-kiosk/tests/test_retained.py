@@ -227,7 +227,10 @@ class OperatorTests(unittest.TestCase):
             self.app.ssh_config = path / "ssh.config"
             with self.assertRaises(FileNotFoundError):
                 self.app.storage()
-            (path / "disk").touch()
+            volume = path / "external"
+            volume.mkdir()
+            (volume / "disk").write_bytes(b"retained")
+            (path / "disk").symlink_to(volume / "disk")
             with (
                 patch.object(self.app, "manager_ssh", return_value=["pinned"]),
                 patch.object(
@@ -241,7 +244,7 @@ class OperatorTests(unittest.TestCase):
                     self.app.storage(),
                     {"mac_mib": 1024, "manager_mib": 2048, "reserve_mib": 8192},
                 )
-                usage.assert_called_with((path / "disk").resolve())
+                usage.assert_called_with((volume / "disk").resolve())
                 self.assertEqual(
                     remote.call_args.args[0][:2], ["pinned", self.app.cfg.node]
                 )
@@ -281,19 +284,44 @@ class OperatorTests(unittest.TestCase):
             patch.object(self.app, "machine", return_value="Running")
         )
         run = self.enterContext(patch.object(workspace, "output"))
-        config = self.enterContext(patch.object(self.app, "ssh_config"))
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.app.ssh_config = home / "ssh.config"
         self.app.ensure()
         state.return_value = "Stopped"
-        config.parent.__truediv__.return_value.read_text.return_value = (
-            "# plain: true\n"
-        )
+        (home / "disk").write_bytes(b"retained")
+        (home / "lima.yaml").write_text("# plain: true\n")
         with self.assertRaises(RuntimeError):
             self.app.ensure()
         run.assert_not_called()
-        config.parent.__truediv__.return_value.read_text.return_value = "plain: true\n"
+        (home / "lima.yaml").write_text("plain: true\n")
         self.app.ensure()
         self.assertEqual(run.call_args.args[0][-1], self.cfg.manager)
         self.assertNotIn("--name", run.call_args.args[0])
+
+    def test_wait_for_existing_external_disk_before_starting_manager(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.app.ssh_config = home / "ssh.config"
+        (home / "lima.yaml").write_text("plain: true\n")
+        disk = home / "external" / "disk"
+        (home / "disk").symlink_to(disk)
+        self.enterContext(patch.object(self.app, "machine", return_value="Stopped"))
+        run = self.enterContext(patch.object(workspace, "output"))
+        with self.assertRaises(FileNotFoundError):
+            self.app.ensure()
+        self.assertFalse(disk.parent.exists())
+        disk.parent.mkdir()
+        disk.touch()
+        with self.assertRaises(ValueError):
+            self.app.ensure()
+        disk.write_bytes(b"retained")
+        with patch.object(workspace.os, "access", return_value=False):
+            with self.assertRaises(ValueError):
+                self.app.ensure()
+        run.assert_not_called()
+        self.app.ensure()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:2], [workspace.LIMA, "start"])
+        self.assertEqual(disk.read_bytes(), b"retained")
 
     def test_probe_never_follows_public_dns_or_disables_trust(self):
         answer = self.enterContext(patch.object(workspace.socket, "gethostbyname_ex"))

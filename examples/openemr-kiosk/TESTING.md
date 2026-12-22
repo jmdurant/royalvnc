@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 21 retained disks on external storage
+
+After the operator moved both Lima disk files, verified the links, restored both login agents and confirmed the virtualization process had the external manager disk open. The existing Proxmox inventory showed 17 entries, all stopped. The separate kiosk test instance remained off. The clinic and agent files stayed on the internal drive. The Mac reported 41 GiB free internally and 758 GiB on the external drive. The Proxmox image store had about 13.9 GiB available inside its sparse disk.
+
+After the services converged, all 19 service checks, the five signed-out routes and one eligible assignment passed. The assigned guest's tunnel became ready in 20.1 seconds. The live audit showed one warm desktop. All five routes still required sign-in. Idle shutdown succeeded, the audit returned to zero running and all service checks passed again. This measured a guest wake without Google login or Flutter startup. The Mac reboot drill remains open.
+
+Added a [pre-start disk check and maintenance procedure](pilot/SETUP.md#external-disk-maintenance). The local suite passed 301 tests, including a missing link target, empty file, denied access and subsequent successful retry using a fixture. Reloaded the installed supervisor with the real drive mounted. The service, route, employee and storage checks passed. The Chrome operator page passed at five widths. No live disk disconnection or drive security changes were performed.
+
 ## December 21 employee administration
 
 The [Phase 5 tools](pilot/EMPLOYEES.md) built the paired clinic's assignment, Directory access, handoff and warm-up records from the two actual test registrations. The inventory was in reverse order. Both the local pair and the [two-VM HTTPS exercise](sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) passed. After independent searches, local suspension blocked the first employee, the old bearer failed and the clinic revoked both token types. The test switched to a new one-person revision while the broker retained its original in-memory mapping. The old employee still failed at the bookmark, handoff, guest and API. The other employee searched again. After the remaining account was disabled both grants were clear. Synthetic Google responses and lease events were used. Neither the live account nor its enrollment was changed.

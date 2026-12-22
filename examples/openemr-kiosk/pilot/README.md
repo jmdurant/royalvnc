@@ -8,7 +8,9 @@ The [deployment profile](SETUP.md#configure-a-site) selects the site, endpoints,
 
 ## Use the existing setup
 
-The user login agent runs from `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. It starts the existing Lima VM named by `manager` after macOS login, retries the SSH connections under launchd and writes a health report roughly every 20 seconds in HTTPS mode. The Mac needs Tailscale, the existing SSH permissions to the configured controller and the local Lima disk. The source checkout can be on a detached drive. FileVault unlock and a Mac login remain necessary.
+The user login agent runs from `~/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/`. It starts the existing Lima VM named by `manager` after macOS login, retries the SSH connections under launchd and writes a health report roughly every 20 seconds in HTTPS mode. The Mac needs Tailscale, the existing SSH permissions to the configured controller and access to the retained Lima disk. FileVault unlock and a Mac login remain necessary.
+
+**Keep the drive containing the manager disk connected while Lima is running**, even with the desktop asleep. The source checkout is optional at runtime. If the disk is on an external volume, mount and unlock it at its usual path. The agent checks the disk before starting the manager and launchd retries if the volume is late. See [external disk maintenance](SETUP.md#external-disk-maintenance) before disconnecting the drive.
 
 Run from the local application folder or use the installed launcher. The check returns nonzero if any required dependency is unavailable. A stopped guest is a normal idle state. A check never wakes it.
 

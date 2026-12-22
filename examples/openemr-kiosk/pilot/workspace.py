@@ -285,13 +285,21 @@ class Workspace:
             raise ValueError("Unexpected manager")
         return row["status"]
 
-    def storage(self):
-        # The manager sees free space inside a sparse disk. The Mac can fill
-        # first. Sample the filesystem containing the disk, even if relocated.
+    def manager_disk(self):
+        # An external volume can mount after the login agent starts. Let
+        # launchd retry without asking Lima to open a missing or empty disk.
         path = (self.ssh_config.parent / "disk").resolve(strict=True)
-        if not path.is_file():
-            raise ValueError("Missing Lima disk")
-        mac = shutil.disk_usage(path).free // (1024**2)
+        if (
+            not path.is_file()
+            or path.stat().st_size == 0
+            or not os.access(path, os.R_OK | os.W_OK)
+        ):
+            raise ValueError("Existing Lima disk unavailable")
+        return path
+
+    def storage(self):
+        # A relocated sparse disk can fill its host volume before Proxmox fills.
+        mac = shutil.disk_usage(self.manager_disk()).free // (1024**2)
         setting = self.desk / "storage-reserve-mib"
         raw = setting.read_text().strip() if setting.exists() else "8192"
         if not re.fullmatch("[1-9][0-9]{0,8}", raw):
@@ -509,14 +517,16 @@ pwd -P""",
         )
 
     def ensure(self):
-        if self.machine() == "Running":
+        state = self.machine()
+        if state == "Running":
             return
         if (
-            self.machine() != "Stopped"
+            state != "Stopped"
             or "plain: true"
             not in (self.ssh_config.parent / "lima.yaml").read_text().splitlines()
         ):
             raise RuntimeError("Manager unavailable or automatic forwarding enabled")
+        self.manager_disk()
         output([LIMA, "start", "--tty=false", "--timeout=180s", self.cfg.manager], 210)
 
     def routes(self):
