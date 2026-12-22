@@ -31,6 +31,13 @@ PROBES = (
     "netbird/check_peers.py",
     "netbird/proxy_check.py",
 )
+ROTATION = (
+    *PROBES,
+    "netbird/lab_tls.py",
+    "netbird/lab_proxy.py",
+    "netbird/retained_proxy.py",
+    "netbird/enroll.py",
+)
 LAB = "dod-controller-lab"
 TEMPLATE = ROOT / "pilot/controller.yaml"
 
@@ -88,12 +95,15 @@ def pin_controller(machine, manager):
     print("PASS pinned controller SSH identity")
 
 
-def archive(cfg, *, probes=False):
+PAYLOADS = {"init": FILES, "verify": PROBES, "rehearse-proxy-tls": ROTATION}
+
+
+def archive(cfg, command="init"):
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w") as bundle:
-        for file in PROBES if probes else FILES:
+        for file in PAYLOADS[command]:
             bundle.add(ROOT / file, arcname=Path(file).name, recursive=False)
-        if not probes:
+        if command == "init":
             raw = json.dumps(cfg.settings()).encode()
             info = tarfile.TarInfo("deployment.json")
             info.size = len(raw)
@@ -172,6 +182,24 @@ python3 -B pilot.py baseline
 python3 -B pilot.py verify
 """
 
+
+def probe_action(command, script):
+    files = " ".join(
+        '"$tmp"/' + shlex.quote(Path(name).name) for name in PAYLOADS[command]
+    )
+    return (
+        CHECK
+        + f"""
+tmp=$(mktemp -d "$PWD/test.XXXXXXXX")
+trap 'rm -f {files} && rmdir "$tmp"' EXIT
+tar --no-same-owner -xf - -C "$tmp"
+export PYTHONPATH="$PWD"
+{script}
+python3 -B pilot.py verify
+"""
+    )
+
+
 ACTIONS = {
     "init": INIT,
     "check": CHECK + "python3 -B pilot.py verify",
@@ -210,17 +238,17 @@ if (set(services)!={"edge","dashboard","management"}
 print("PASS trusted local OIDC, loopback publication, three restart policies and bootstrap disabled")
 HEALTH
 """,
-    "verify": CHECK
-    + """
-tmp=$(mktemp -d "$PWD/test.XXXXXXXX")
-trap 'rm -f "$tmp/check_peers.py" "$tmp/proxy_check.py" && rmdir "$tmp"' EXIT
-tar --no-same-owner -xf - -C "$tmp"
-export PYTHONPATH="$PWD"
+    "verify": probe_action(
+        "verify",
+        """
 python3 -B pilot.py check-device
 python3 -Bu "$tmp/check_peers.py"
 python3 -Bu "$tmp/check_peers.py" --proxy
-python3 -B pilot.py verify
 """,
+    ),
+    "rehearse-proxy-tls": probe_action(
+        "rehearse-proxy-tls", 'python3 -Bu "$tmp/lab_proxy.py"'
+    ),
     "sleep": CHECK
     + """
 python3 -B -c 'import pilot;pilot.require_empty()'
@@ -472,11 +500,10 @@ def main():
         workspace.local_operator(site, args.machine).ensure_controller()
         print("PASS supervisor verified the local controller SSH identity")
         args.command = "health"
-    if args.command in ("credentials", "renew-token", "rotate-token", "verify"):
-        action = "renew-token" if args.command == "verify" else args.command
-        lab_token(site, cfg, action)
-        if args.command != "verify":
-            return
+    if args.command in ("credentials", "renew-token", "rotate-token"):
+        return lab_token(site, cfg, args.command)
+    if args.command in ("verify", "rehearse-proxy-tls"):
+        lab_token(site, cfg, "renew-token")
     if args.command == "wake" and state(cfg.controller) == "Stopped":
         disk = (instance(cfg.controller) / "disk").resolve(strict=True)
         need(
@@ -514,9 +541,7 @@ done"""
         code = ACTIONS[args.command]
     subprocess.run(
         remote(cfg, code),
-        input=archive(cfg, probes=args.command == "verify")
-        if args.command in ("init", "verify")
-        else b"",
+        input=archive(cfg, args.command) if args.command in PAYLOADS else b"",
         check=True,
     )
 

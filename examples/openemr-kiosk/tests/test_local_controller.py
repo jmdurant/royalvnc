@@ -71,12 +71,35 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(profile.zone, "example.invalid")
             self.assertNotEqual(self.site.fingerprint(), profile.fingerprint())
             self.assertEqual(bundle.getmember("deployment.json").mode, 0o600)
-        probes = LOCAL["archive"](self.lab, probes=True)
+        probes = LOCAL["archive"](self.lab, "verify")
         with tarfile.open(fileobj=io.BytesIO(probes)) as bundle:
             self.assertEqual(
                 set(bundle.getnames()), {"check_peers.py", "proxy_check.py"}
             )
         self.assertTrue(all("@sha256:" in image for image in LOCAL["images"]()))
+
+    def test_proxy_trial_contains_only_lab_code_and_removes_extracted_files(self):
+        command = "rehearse-proxy-tls"
+        script = LOCAL["ACTIONS"][command]
+        with tarfile.open(
+            fileobj=io.BytesIO(LOCAL["archive"](self.lab, command))
+        ) as bundle:
+            self.assertEqual(
+                set(bundle.getnames()),
+                {
+                    "check_peers.py",
+                    "proxy_check.py",
+                    "retained_proxy.py",
+                    "enroll.py",
+                    "lab_tls.py",
+                    "lab_proxy.py",
+                },
+            )
+            for file in bundle.getnames():
+                self.assertIn('"$tmp"/' + file, script)
+        self.assertTrue(script.startswith(LOCAL["CHECK"]))
+        self.assertNotIn("lab_proxy.py", LOCAL["ACTIONS"]["verify"])
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
 
     def test_disk_transfer_refuses_reuse_and_preserves_data_on_failure(self):
         place = LOCAL["place_disk"]

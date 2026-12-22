@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 proxy registration across controller rotation
+
+Ran [the proxy and peer rehearsal](pilot/LOCAL-CONTROLLER.md#check-registered-proxy-and-peer-recovery) on the Mac's isolated Linux controller. The first attempt stopped before changing trust because an empty controller has no assigned desktop group. The harness now creates a temporary, empty group from the lab profile and verifies its removal.
+
+The original, replacement and restored stages each passed two allowed TCP paths, two denied paths and five signed-out S256 redirects. Four isolated NetBird clients kept their identities, IPs and group assignments after both disconnects without new enrollment keys. The proxy launcher ran three times with the same registration. Both service IDs, targets, access groups, read-only trust bundle and TLS policy passed inspection. The bundle kept a separate synthetic broker CA. No authenticated broker request was made through that CA.
+
+In a separate run, raised an exception just after the replacement proxy passed its five probes. The replacement controller still had four connected clients. Cleanup restored the served certificate and mounts, original owner and three containers. There were no test directories, peers, setup keys, unrevoked proxy tokens, clusters, service records or temporary group left. The interruption was an exception inside the process. Power loss requires the documented recovery checks.
+
+These tests used the employee proxy launcher on loopback and a synthetic issuer, without Google sign-in or changes to the employee installation. The [private edge](pilot/SETUP.md#rehearse-the-edge-trust-change) and real Proxmox guest have separate rehearsals. All 519 Python tests passed.
+
 ## December 22 controller trust and guest reconnection
 
 Ran the [certificate rehearsal](pilot/LOCAL-CONTROLLER.md#rehearse-controller-certificate-rotation-with-a-real-guest) in the synthetic controller VM on the Mac. The planning check initially rejected Docker Compose's normalization of `create_host_path: false` to an empty bind options object. After allowing that representation the complete project comparison accepted just the three intended mount replacements. With no peers present, deliberately raised an exception after the temporary controller passed TLS, issuer and owner API checks. The cleanup step recreated the original mounts and restored access. This exercised an exception inside the process. A power loss still requires inspection.

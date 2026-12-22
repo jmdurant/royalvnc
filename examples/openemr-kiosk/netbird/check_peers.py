@@ -50,7 +50,7 @@ def remove_fixtures(label):
         raise RuntimeError("Disposable container still present")
 
 
-def start(name, keypath, label):
+def start(name, keypath, label, *, trust=None):
     # The controller advertises localhost. Forward the unmodified TLS stream
     # from each isolated network namespace to the test ingress.
     return docker(
@@ -73,11 +73,9 @@ def start(name, keypath, label):
         "-v",
         f"{keypath}:/enroll:ro",
         "-v",
-        f"{pilot.PRIVATE}/tls.crt:/trust.crt:ro",
+        f"{trust or pilot.PRIVATE / 'tls.crt'}:/trust.crt:ro",
         "-e",
         "SSL_CERT_FILE=/trust.crt",
-        "-e",
-        "NB_SETUP_KEY_FILE=/enroll",
         "-e",
         "NB_MANAGEMENT_URL=" + pilot.local_origin(),
         "-e",
@@ -92,6 +90,7 @@ def start(name, keypath, label):
         "/bin/sh",
         IMAGE,
         "-ec",
+        "if [ -s /enroll ]; then export NB_SETUP_KEY_FILE=/enroll; fi; "
         f"nc -lk -s 127.0.0.1 -p {pilot.profile().controller_port} -e /usr/bin/nc edge {pilot.profile().controller_port} & exec /usr/local/bin/netbird-entrypoint.sh",
         timeout=90,
     )

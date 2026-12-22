@@ -87,6 +87,28 @@ python3 -B pilot.py verify
 
 Check both running mounts against the original certificate, verify the operator's original fingerprint and run `health`. Follow [guest cleanup](#enroll-a-real-test-guest) for any interrupted enrollment. Confirm the test VM is off and its previous network checks pass. Review and retire only the drill's leftover directory after confirming no mounts refer to it. The next drill refuses an existing directory. Never delete the database volume or replace live trust to resolve a lab warning.
 
+### Check registered proxy and peer recovery
+
+From the kiosk checkout on the Mac, run this separately from the guest test. Only the dedicated controller VM needs to be up. Use the empty, localhost-only lab with its original owner and no external provider or existing desktop group. Confirm the [lab credentials](#maintain-the-lab-token) are available. Allow about a minute per run.
+
+```sh
+set -eu
+python3 -B pilot/local-controller "$CONTROL" health
+python3 -B pilot/local-controller "$CONTROL" rehearse-proxy-tls
+python3 -B pilot/local-controller "$CONTROL" verify
+```
+
+The [proxy rehearsal](../netbird/lab_proxy.py) creates a temporary empty access group using the profile's desktop group name. It enrolls four disposable clients with independent identities and immediately retires their setup keys. The employee proxy launcher runs on a free loopback port with a one-hour lab registration and a separate temporary broker CA. All temporary credentials stay inside the Linux VM.
+
+Require these results on the original certificate, on its replacement and after restoring the original.
+
+- Four original peer IDs, addresses and groups reconnect after a confirmed disconnect. No setup keys remain. The two expected TCP paths work, and the two checks on port 8444 fail.
+- The proxy reads the current controller leaf and unchanged broker CA through a read-only mount. Its registration and both service IDs stay the same. Check the target peers, ports, group restrictions and upstream TLS settings.
+- All five signed-out requests require S256 sign-in, including the wake request with a supplied identity header. The issuer is the lab controller. The probes finish before authentication.
+- At the end only the original three services run. No temporary clients, desktop group, active registration, service routes, cluster or working directories remain. The final verification also uses the original ephemeral enrollment flow.
+
+The [test record](../TESTING.md#december-22-proxy-registration-across-controller-rotation) covers normal rollback and an injected exception. After a hard stop, follow the [controller recovery procedure](#rehearse-controller-certificate-rotation-with-a-real-guest) first. Confirm the operator, profile fingerprint and original served certificate. Inspect the private lab for an interrupted run before retrying. Match any leftover proxy to the random `dod-rotation-` name, profile label and `private/proxy-test-*` mount. Match peer containers by the same run's `dod.netbird.test` label and their enrollment records. Remove only confirmed fixtures, including the two service records, temporary registration and cluster, peer records, remaining one-use keys and empty temporary group. Verify no mounts still reference the temporary files before retiring them. Stop and reconcile any ambiguity. Leave the controller volume and recovery owner intact.
+
 ### Stop or restart the lab
 
 After verifying no test is active, use `limactl stop "$CONTROL"` for a graceful shutdown of just the lab VM. Run `wake` to start it again. To exercise Docker restart policies independently, use `limactl start --tty=false "$CONTROL"` followed by `health` and `check`. To stop only the empty lab containers, use `python3 -B pilot/local-controller "$CONTROL" sleep`. An explicit Compose stop persists until `wake`. Do not run `down -v`, clone a configured identity, or remove the retained disks.

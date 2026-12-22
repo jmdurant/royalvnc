@@ -396,7 +396,8 @@ def trial(enroll, name, group, peer):
     reconnect("restored", original)
 
 
-def rehearse(enroll):
+@contextlib.contextmanager
+def locked_lab():
     os.umask(0o077)
     lab_only()
     with (pilot.PRIVATE / ".lab-maintenance.lock").open("a") as lock:
@@ -405,4 +406,9 @@ def rehearse(enroll):
         require(not os.path.lexists(HERE))
         # Do not leave a switched mount if the terminal is closed mid-test.
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        yield
+
+
+def rehearse(enroll):
+    with locked_lab():
         enroll["serve"](lab=True, rehearsal=lambda *args: trial(enroll, *args))
