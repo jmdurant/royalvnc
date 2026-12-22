@@ -92,24 +92,68 @@ def check_assignment(site, registration, raw):
             "SELECT account_id FROM proxy_access_tokens WHERE id=? AND name=? AND revoked=0 AND expires_at IS NULL",
             (registration, site.peer_prefix + "-proxy"),
         ).fetchall()
-        groups = {}
-        for name, group in (("workspace", "DOD users"), ("desktop", site.tester_group)):
-            ((group_id, auth),) = db.execute(
-                """SELECT g.id,s.auth FROM groups g JOIN services s ON s.account_id=g.account_id
-                WHERE g.account_id=? AND g.name=? AND s.domain=? AND s.proxy_cluster=?
-                  AND s.enabled=1 AND s.terminated=0""",
-                (account, group, site.host(name), site.domain),
-            ).fetchall()
-            require(
-                json.loads(auth)
-                == {"bearer_auth": {"enabled": True, "distribution_groups": [group_id]}}
-            )
-            groups[name] = group_id
-        peer = site.peer_prefix + "-guests"
-        result = proxy_source.ownership(
-            db, account, connector, groups["workspace"], {groups["desktop"]: peer}
+        check_owners(db, site, account, connector)
+
+
+def check_owners(db, site, account, connector):
+    from netbird import proxy_source
+
+    members = site.profiles()
+    require(
+        len(members) == 1
+        or (
+            len(members) == 2
+            and not site.application
+            and members[1].application
+            and not members[1].provider_client
         )
-        require(result["owners"][peer])
+    )
+    require(
+        db.execute("SELECT count(*) FROM services").fetchone() == (len(members) + 1,)
+    )
+
+    def group_for(host, name):
+        ((group_id, auth),) = db.execute(
+            """SELECT g.id,s.auth FROM groups g JOIN services s ON s.account_id=g.account_id
+            WHERE g.account_id=? AND g.name=? AND s.domain=? AND s.proxy_cluster=?
+              AND s.enabled=1 AND s.terminated=0""",
+            (account, name, host, site.domain),
+        ).fetchall()
+        require(
+            json.loads(auth, object_pairs_hook=move.deployment.unique)
+            == {"bearer_auth": {"enabled": True, "distribution_groups": [group_id]}}
+        )
+        return group_id
+
+    common = group_for(site.host("workspace"), "DOD users")
+    desktops = {
+        group_for(m.host("desktop"), m.tester_group): m.peer_prefix + "-guests"
+        for m in members
+    }
+    require(len(desktops) == len(members))
+    report = proxy_source.ownership(db, account, connector, common, desktops)
+    require(all(report["owners"].values()))
+    if len(members) == 2:
+        # The approved application shares the primary tester. Two independent
+        # employees with one grant apiece must never pass this recovery check.
+        (tester,) = [
+            row[0]
+            for row in db.execute(
+                "SELECT id,auto_groups FROM users WHERE account_id=?", (account,)
+            )
+            if set(json.loads(row[1])) == {common, *desktops}
+        ]
+        uid = proxy_source.google_subject(tester, connector)
+        require(
+            uid
+            and all(
+                report["owners"][peer]
+                == hashlib.sha256(
+                    f"{report['nonce']}:{peer}:{uid}".encode()
+                ).hexdigest()
+                for peer in desktops.values()
+            )
+        )
 
 
 def verify(folder, site):
@@ -182,7 +226,7 @@ def capture(site, target):
     manifest = "".join(
         f"{value.hex()}  {name}\n" for name, value in move.copied_inputs(code).items()
     )
-    # The renderer currently derives the four active browser pairs from the
+    # The renderer currently derives the active browser pairs from the
     # original certificate tree. Refuse a snapshot if those copies diverge.
     checks = []
     for i, host in enumerate(site.plan()["dns"]):
@@ -220,7 +264,7 @@ def main():
     with (move.BASE / "migration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.capture:
-            capture(*move.pair())
+            capture(*move.pair(snapshot=True))
         else:
             require(re.fullmatch(NAME, args.verify))
             parent = move.BASE / "snapshots"

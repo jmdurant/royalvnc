@@ -103,6 +103,57 @@ class StagedRestoreTests(unittest.TestCase):
                 db.execute(sql)
                 rotate_store.check_staged(db, self.staged)
 
+    def test_published_application_requires_the_exact_seven_targets_and_same_tester(
+        self,
+    ):
+        db = self.inventory()
+        active = restore.staged_network(self.proposed, None)
+        self.assertEqual(
+            active["application"], self.proposed.profiles()[1].host("desktop")
+        )
+        with self.assertRaises(ValueError):
+            rotate_store.check_staged(db, active)
+        db.executescript("""
+            ALTER TABLE services ADD COLUMN auth;
+            CREATE TABLE users(role,is_service_user,blocked,pending_approval,auto_groups,account_id DEFAULT 1);
+            INSERT INTO users VALUES('user',0,0,0,'[4,5,6]',1);
+            INSERT INTO targets(service_id,path,target_id,port)
+              VALUES(3,'/workspace',2,8445),(3,'/open',4,8444),(3,'/',4,8443);
+        """)
+        db.execute(
+            "INSERT INTO services(id,domain,proxy_cluster) VALUES(3,?,?)",
+            (active["application"], self.site.domain),
+        )
+        for i, group in enumerate(
+            ("DOD users", self.site.tester_group, active["group"]), 1
+        ):
+            db.execute("INSERT INTO groups(id,name) VALUES(?,?)", (i + 3, group))
+            auth = {"bearer_auth": {"enabled": True, "distribution_groups": [i + 3]}}
+            db.execute("UPDATE services SET auth=? WHERE id=?", (json.dumps(auth), i))
+        db.commit()
+        rotate_store.check_staged(db, active)
+        with self.assertRaises(ValueError):
+            rotate_store.check_staged(db, self.staged)
+        for sql in (
+            "UPDATE targets SET target_id=3 WHERE port=8444 AND service_id=3",
+            "UPDATE targets SET skip_tls_verify=1 WHERE service_id=3",
+            "UPDATE services SET auth=(SELECT auth FROM services WHERE id=2) WHERE id=3",
+            "INSERT INTO group_peers VALUES(4,6,1)",
+            "UPDATE users SET blocked=1",
+            "UPDATE users SET auto_groups='[4,5]'",
+            "INSERT INTO users SELECT * FROM users",
+            "UPDATE groups SET name='different' WHERE id=6",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(ValueError), db:
+                db.execute(sql)
+                rotate_store.check_staged(db, active)
+
+    def test_rehearsal_rejects_a_second_addition_or_a_missing_application(self):
+        with self.assertRaises(ValueError):
+            restore.staged_network(self.proposed, self.proposed)
+        with self.assertRaises(ValueError):
+            restore.published_network(self.site)
+
     def test_refuse_route_drift_even_with_the_same_peer_count(self):
         db = self.inventory()
         for sql in (

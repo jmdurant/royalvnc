@@ -24,7 +24,7 @@ def docker(*args):
     return call("docker", *args).strip()
 
 
-def rehearse(cid, root, access):
+def rehearse(cid, root, access, withdraw):
     """The operator and the login file are never mounted in the test container."""
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         folder = Path(tmp)
@@ -38,12 +38,19 @@ def rehearse(cid, root, access):
         try:
             import access_trial
 
-            access_trial.exercise(cid, root, access["proposed"])
+            receipt = root.parent / "operator"
+            if not withdraw:
+                receipt.mkdir(mode=0o700)
+            access_trial.exercise(
+                cid, root, access["proposed"], receipt, withdraw=withdraw
+            )
         finally:
             sys.path.remove(tmp)
+            for name in access["modules"]:
+                sys.modules.pop(name, None)
 
 
-def boot(root, cfg, image, staged, access=None):
+def boot(root, cfg, image, staged, access=None, *, withdraw=False):
     token = secrets.token_hex(12)
     name = "dod-offline-" + token
     path = root.parent / "config.yaml"
@@ -117,7 +124,7 @@ def boot(root, cfg, image, staged, access=None):
             raise ValueError()
         if access is not None:
             print("step=access", file=sys.stderr)
-            rehearse(cid, root, access)
+            rehearse(cid, root, access, withdraw)
         print("step=stop", file=sys.stderr)
         docker("stop", "--time=15", cid)
         require(docker("inspect", "-f", "{{.State.ExitCode}}", cid) in (b"0", b"143"))
@@ -186,7 +193,39 @@ def trial(image, cfg_size, expected):
                 settings, n = rotate(root, cfg, staged=staged)
             else:
                 settings = cfg
-            boot(root, settings, image, staged, access if step == "restore" else None)
+            if access is not None and step == "restore":
+                published = access["published"]
+                boot(root, settings, image, published, access)
+                print("step=access-cold-copy", file=sys.stderr)
+                copy_root = base / "granted"
+                copy_root.mkdir(mode=0o700)
+                for source in root.iterdir():
+                    require(
+                        source.is_file()
+                        and source.resolve() == source
+                        and source.stat().st_nlink == 1
+                    )
+                    target = copy_root / source.name
+                    shutil.copyfile(source, target)
+                    require(target.read_bytes() == source.read_bytes())
+                check(copy_root, staged=published)
+                print("step=access-replacement", file=sys.stderr)
+                candidate, assigned_count = rotate(root, cfg, staged=published)
+                boot(root, candidate, image, published)
+                print("step=access-restart", file=sys.stderr)
+                boot(copy_root, settings, image, staged, access, withdraw=True)
+                shutil.rmtree(copy_root)
+            else:
+                boot(root, settings, image, staged)
             shutil.rmtree(root)
     require(not docker("ps", "-aq") and not docker("volume", "ls", "-q"))
-    print(json.dumps({"boots": 3, "fields": n, "access": access is not None}))
+    print(
+        json.dumps(
+            {
+                "boots": 5 if access else 3,
+                "fields": n,
+                "access": access is not None,
+                "published_fields": assigned_count if access else None,
+            }
+        )
+    )

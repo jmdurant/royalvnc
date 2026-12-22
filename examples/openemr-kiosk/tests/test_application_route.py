@@ -248,7 +248,8 @@ class RouteTests(unittest.TestCase):
             if scenario:
                 scenario(args, folder, owners, calls, groups, services, users)
             else:
-                access_trial.grant_cycle(*args, folder, owners)
+                for withdraw in (False, True):
+                    access_trial.change(*args, folder, owners, withdraw=withdraw)
 
         with redirect_stderr(stream), tempfile.TemporaryDirectory() as tmp:
             if change:

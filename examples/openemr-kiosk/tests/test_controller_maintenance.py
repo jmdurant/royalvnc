@@ -70,6 +70,23 @@ class MaintenanceTests(unittest.TestCase):
             data = base64.b64decode(encoded)
             self.assertEqual(AESGCM(new).decrypt(data[:12], data[12:], None), expected)
 
+    def test_only_published_application_allows_a_third_service(self):
+        db, key = self.database()
+        new = os.urandom(32)
+        with self.assertRaises(ValueError), db:
+            rotate_store.fields(db, key, new, published=True)
+        with db:
+            db.execute(
+                "INSERT INTO services SELECT session_private_key FROM services LIMIT 1"
+            )
+        with self.assertRaises(ValueError), db:
+            rotate_store.fields(db, key, new)
+        with db:
+            self.assertEqual(rotate_store.fields(db, key, new, published=True), 5)
+        for (value,) in db.execute("SELECT session_private_key FROM services"):
+            raw = base64.b64decode(value)
+            self.assertEqual(AESGCM(new).decrypt(raw[:12], raw[12:], None), b"fixture")
+
     def test_invalid_field_aborts_entire_transaction(self):
         db, key = self.database()
         db.execute(

@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 recovery with both applications assigned
+
+The [expanded drill](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) ran on a fresh snapshot of the transferred Mac controller in the separate recovery VM. With the additional service assigned, it checked all seven targets, four permanent peers and three service groups, then started with replacement keys for 11 encrypted fields. A new server restored the saved two-app copy under the original keys. A fresh owner login verified the assignment and withdrew only the added service and group. Both remaining boots checked the original backup with 10 encrypted fields. All five discovery responses matched. The recovery VM removed scratch data.
+
+All 689 tests passed, including refusal of split ownership, a missing group, a wrong guest, changed trust settings and a missing or unexpected service key. A live backup after the two-app release, browser launch of both tiles and a live withdrawal are still outstanding. Live key maintenance remains limited to the original three-peer layout.
+
 ## December 22 interrupted application changes
 
 Ran the [application access rehearsal](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) on another fresh controller snapshot. It reloaded the private receipt after each write and verified the Google desktop owner independently on every entry. All six writes and the three restore boots passed. No live memberships changed.

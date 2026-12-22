@@ -72,14 +72,23 @@ def private(folder):
     )
 
 
-def pair():
+def pair(*, snapshot=False):
     private(BASE)
     site = deployment.load()
     target = deployment.load(BASE / "destination.json")
     require(
         site.assignment == "https"
         and not site.platform_ip
-        and not site.additional_desktops
+        and (
+            not site.additional_desktops
+            or (
+                snapshot
+                and len(site.profiles()) == 2
+                and not site.application
+                and site.profiles()[-1].application
+                and not site.profiles()[-1].provider_client
+            )
+        )
         and site.controller_transport == "tailscale"
         and site.https_port >= 1024
     )

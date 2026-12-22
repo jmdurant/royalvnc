@@ -7,10 +7,8 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from contextlib import closing
 from http.client import HTTPResponse
-from pathlib import Path
 from urllib.parse import urlencode
 
 if __package__:
@@ -135,7 +133,7 @@ def verify_owner(root, site, groups, connector, uid, *, granted):
         require(report["owners"].get(key) == expected)
 
 
-def exercise(cid, root, settings):
+def exercise(cid, root, settings, folder, *, withdraw):
     step("login")
     request = channel(cid)
     site = pilot.profile()
@@ -174,42 +172,35 @@ def exercise(cid, root, settings):
     rows = api(GROUPS)
     groups = {g["name"]: enroll.identifier(g["id"]) for g in rows}
     require(len(rows) == len(groups) == len(set(groups.values())))
-    require(set(groups) == pilot.required_groups() | {"All", site.tester_group})
+    expected = pilot.required_groups() | {"All", site.tester_group}
+    if withdraw:
+        expected.add(after.profiles()[-1].tester_group)
+    require(set(groups) == expected)
     require(not api("/api/networks") and not api("/api/routes"))
-    services = api(SERVICES)
-    users = api(USERS)
-    uid = route.tester(site, groups, users, provider["id"])
-    route.inventory(
-        site, after, groups, api(enroll.PEERS), services, offline_restore=True
-    )
     step("proxy")
     (cluster,) = api(proxy_check.CLUSTERS)
     require(cluster["address"] == site.domain and cluster["online"] is True)
     step("owners")
 
     def owners(expected, subject, granted):
-        require(subject == uid)
-        verify_owner(root, after, expected, provider["id"], uid, granted=granted)
+        verify_owner(root, after, expected, provider["id"], subject, granted=granted)
 
-    with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
-        grant_cycle(api, site, after, provider["id"], Path(tmp), owners)
+    change(api, site, after, provider["id"], folder, owners, withdraw=withdraw)
 
 
-def grant_cycle(api, site, after, connector, folder, owners):
+def change(api, site, after, connector, folder, owners, *, withdraw):
     """Discard the operator's in-memory state between each API write."""
-    review = after.fingerprint()
-    for withdraw in (False, True):
-        for index in range(4):
-            done = access.advance(
-                api,
-                site,
-                after,
-                connector,
-                review,
-                folder,
-                owners,
-                step,
-                withdraw=withdraw,
-                offline_restore=True,
-            )
-            require(done == (index == 3))
+    for index in range(4):
+        done = access.advance(
+            api,
+            site,
+            after,
+            connector,
+            after.fingerprint(),
+            folder,
+            owners,
+            step,
+            withdraw=withdraw,
+            offline_restore=True,
+        )
+        require(done == (index == 3))

@@ -132,6 +132,39 @@ class SnapshotTests(unittest.TestCase):
                 snapshot.verify(saved, self.site)
             contact.assert_not_called()
 
+    def test_same_employee_required_for_a_published_application(self):
+        after = replace(
+            self.site,
+            gateway="10.26.0.1",
+            guest_ip="10.26.0.2",
+            frontend_ip="10.26.0.3",
+            additional_desktops=(
+                deployment.Application("files", 376, "10.26.0.4", "Documents", "Team"),
+            ),
+        )
+        member = after.profiles()[1]
+        auth = {"bearer_auth": {"enabled": True, "distribution_groups": [3]}}
+        with closing(sqlite3.connect(self.root / "store.db")) as db, db:
+            db.execute("INSERT INTO groups VALUES(3,1,?)", (member.tester_group,))
+            db.execute(
+                "INSERT INTO services VALUES(1,?,?,1,0,?)",
+                (member.host("desktop"), after.domain, json.dumps(auth)),
+            )
+            db.execute("UPDATE users SET auto_groups='[3,1,2]'")
+        snapshot.check_assignment(after, "registration", self.export())
+        with self.assertRaises(ValueError):
+            snapshot.check_assignment(self.site, "registration", self.export())
+        second = (
+            base64.urlsafe_b64encode(b"\x0a\x09333222111\x12\x0bgoogle-test")
+            .decode()
+            .rstrip("=")
+        )
+        with closing(sqlite3.connect(self.root / "store.db")) as db, db:
+            db.execute("UPDATE users SET auto_groups='[1,2]'")
+            db.execute("INSERT INTO users VALUES(?,1,'user',0,0,0,'[1,3]')", (second,))
+        with self.assertRaises(ValueError):
+            snapshot.check_assignment(after, "registration", self.export())
+
     def test_denied_assignment_does_not_publish_backups(self):
         with closing(sqlite3.connect(self.root / "store.db")) as db, db:
             db.execute("UPDATE users SET blocked=1")

@@ -44,7 +44,9 @@ def image():
 
 def staged_network(site, proposed):
     if proposed is None:
-        return None
+        if not site.additional_desktops:
+            return None
+        return published_network(site)
     require(
         site.assignment == "https"
         and not site.additional_desktops
@@ -63,6 +65,16 @@ def staged_network(site, proposed):
         "hosts": [site.host("workspace"), site.host("desktop")],
         "domain": site.domain,
         "group": member.tester_group,
+    }
+
+
+def published_network(site):
+    (primary, application) = site.profiles()
+    spec = staged_network(primary, site)
+    return {
+        **spec,
+        "application": application.host("desktop"),
+        "primary_group": primary.tester_group,
     }
 
 
@@ -86,6 +98,7 @@ def access_inputs(site, proposed, archive):
         "modules": {name: path.read_text() for name, path in modules.items()},
         "site": site.settings(),
         "proposed": proposed.settings(),
+        "published": published_network(proposed),
         "owner": json.load(
             archive.extractfile(move.CONTROL + "/private/owner.json"),
             object_pairs_hook=move.deployment.unique,
@@ -104,7 +117,7 @@ def run(site, target, candidate, folder, *, proposed=None, rehearse_access=False
     )
     move.workspace.require_lab_machine(site, candidate.controller)
     staged = staged_network(site, proposed)
-    require(not rehearse_access or staged is not None)
+    require(not rehearse_access or (proposed is not None and staged is not None))
     snapshot.verify(folder, site)
     payload = snapshot.read(folder / "credentials.tar", 4 * 1024**2)
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as tape:
@@ -124,18 +137,23 @@ def run(site, target, candidate, folder, *, proposed=None, rehearse_access=False
     )
     report = json.loads(result)
     require(
-        report["boots"] == 3
+        report["boots"] == (5 if rehearse_access else 3)
         and report["fields"] >= 2
         and report["access"] is rehearse_access
     )
     if rehearse_access:
+        require(report["published_fields"] == report["fields"] + 1)
         print(
-            "PASS isolated NetBird application group, service, tester membership and withdrawal. Original access retained."
+            "PASS isolated application grant, replacement keys for",
+            report["published_fields"],
+            "fields, cold restore and withdrawal. Original access retained.",
         )
     print(
         "PASS isolated restore, three new keys and rollback. Verified",
         report["fields"],
-        "encrypted fields and three signed-out discovery responses. Scratch data removed.",
+        "encrypted fields and",
+        report["boots"],
+        "signed-out discovery responses. Scratch data removed.",
     )
 
 
@@ -157,7 +175,7 @@ def main():
     if args.rehearse_access and not args.staged_application:
         parser.error("--rehearse-access requires --staged-application")
     os.umask(0o077)
-    site, target = move.pair()
+    site, target = move.pair(snapshot=True)
     require(re.fullmatch(snapshot.NAME, args.snapshot))
     parent = move.BASE / "snapshots"
     move.private(parent)

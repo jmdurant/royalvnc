@@ -67,7 +67,7 @@ The two copies share a physical Mac. They establish the pre-login baseline and c
 
 ### Capture the current controller
 
-For the transferred, single-desktop pilot, use the [snapshot tool](controller_snapshot.py) during an idle window. Run from the kiosk checkout as the pilot owner with the same MariaDB client path as above. Leave the dedicated Linux VM, Mac agents and management services up. The assigned employee desktop must be asleep, with no pending sign-in, grant, persistent approval or unrevoked clinic token. Pause other administration until it finishes.
+For the transferred pilot with one clinical desktop and up to one application assigned to that same employee, use the [snapshot tool](controller_snapshot.py) during an idle window. Run from the kiosk checkout as the pilot owner with the same MariaDB client path as above. Leave the dedicated Linux VM, Mac agents and management services up. All assigned desktops must be asleep, with no pending sign-in, grant, persistent approval or unrevoked clinic token. Pause other administration until it finishes.
 
 ```sh
 python3 -B -m pilot.controller_snapshot --capture
@@ -90,7 +90,7 @@ Verification reads the privately stored files, checks the site fingerprint and S
 
 ### Rehearse recovery in a separate Linux VM
 
-Start with a fresh, verified snapshot of the transferred single-desktop site. Set `CANDIDATE` to the absolute path of a [separate controller profile](LOCAL-CONTROLLER.md#prepare-a-separate-controller-operator) in the synthetic `example.invalid` zone. Use a dedicated empty VM with pinned SSH, no host shares, no swap, Docker, the pinned NetBird server image already cached and the Python cryptography package. This VM handles sensitive data. Keep the active controller running. Use the same working directory and client path as above.
+Start with a fresh, verified snapshot of the transferred site. Set `CANDIDATE` to the absolute path of a [separate controller profile](LOCAL-CONTROLLER.md#prepare-a-separate-controller-operator) in the synthetic `example.invalid` zone. Use a dedicated empty VM with pinned SSH, no host shares, no swap, Docker, the pinned NetBird server image already cached and the Python cryptography package. This VM handles sensitive data. Keep the active controller running. Use the same working directory and client path as above.
 
 ```sh
 python3 -B -m pilot.controller_restore --candidate "$CANDIDATE" --snapshot "$SNAPSHOT"
@@ -107,9 +107,9 @@ python3 -B -m pilot.controller_restore --candidate "$LAB" --snapshot "$SNAPSHOT"
   --staged-application "$CANDIDATE"
 ```
 
-The default drill still requires three permanent peers. This option checks exactly four against the two profiles. It verifies distinct NetBird addresses, the expected peer groups, the absence of the proposed access group and the original two HTTPS services with exactly four targets. Unexpected network routes, routers or resources stop the drill. A failure at `step=schema` can indicate a changed assignment. Check the snapshot and profiles before retrying. Never remove a peer to make an old drill pass.
+With only the clinical desktop in the deployed profile the default drill requires three permanent peers. This option checks exactly four against the two profiles. It verifies distinct NetBird addresses, the expected peer groups, the absence of the proposed access group and the original two HTTPS services with exactly four targets. Unexpected network routes, routers or resources stop the drill. A failure at `step=schema` can indicate a changed assignment. Check the snapshot and profiles before retrying. Never remove a peer to make an old drill pass.
 
-Only the isolated VM uses this option. The live key rotation procedure below still requires the original three-peer layout. After publication the new service, membership and rollback need separate validation.
+Only the isolated VM uses this option. The live key rotation procedure below still requires the original three-peer layout. After publication, capture again under the installed profile. Run the regular recovery drill without either application flag. It checks the shared Google assignment, the three service groups, seven exact targets, four permanent peers and three service keys. A pair of separately assigned employees, a second clinical desktop or another application is outside this recovery procedure.
 
 ### Rehearse a grant and withdrawal against the NetBird API
 
@@ -127,7 +127,7 @@ Complete the [application review](EMPLOYEES.md#match-the-current-tester-to-one-p
 
 Only this option transfers the snapshot's recovery login to the dedicated VM over the pinned SSH pipe. The operator uses private RAM storage outside the container and sends requests to the container's own loopback using standard input. The container has no external network, published ports or Docker logs. The operator checks the local owner and the original Google assignment before writing to the copy. A cold start can omit the provider switch link in the local login form. Only the offline login accepts an empty link. The redirect, state, form action and PKCE checks remain in force.
 
-The [drill](../netbird/access_trial.py) adds an empty group, creates the application service, then grants the existing tester membership. It withdraws membership before deleting that service and group. It reads the API after each change and compares desktop ownership using the workspace reader. A failure discards the disposable copy. If the drill stops at `step=access-proxy`, check the live proxy and snapshot age. Use a fresh capture if the saved heartbeat expired. Remember that each capture retains a private backup.
+The [drill](../netbird/access_trial.py) runs five isolated boots. The first adds an empty group, creates the application service, then grants the existing tester membership. It stops the server and saves a cold copy in private RAM. The second boots the two-app configuration with replacement keys. The third starts from that cold copy with the original keys, signs in again as the recovery owner and uses the saved IDs to reverse the change. It withdraws membership before deleting that service and group. The last two boots verify replacement keys and rollback on the original single-desktop backup. It reads the API after each change and compares desktop ownership using the workspace reader. A failure discards the disposable copy. If the drill stops at `step=access-proxy`, check the live proxy and snapshot age. Use a fresh capture if the saved heartbeat expired. Remember that each capture retains a private backup.
 
 The [access operator](../netbird/application_access.py) makes at most one API change per call. It reopens a private receipt between changes and compares the original user permissions, guest identities, peer addresses and service IDs. The receipt holds only digests, newly created IDs and progress. A changed or blocked account stops the operation. Withdrawal can also start before the grant completes. A missing create response leaves the new ID unconfirmed. Stop and inspect the controller before recovery. Never adopt or delete a matching name on its own. The drill keeps this receipt in RAM outside the server container and discards it with the copy.
 
