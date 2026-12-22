@@ -6,3 +6,4 @@ private/
 *.crt
 /Caddyfile
 /.env.next
+/compose.platform.yaml

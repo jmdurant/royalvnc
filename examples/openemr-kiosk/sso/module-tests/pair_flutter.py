@@ -275,16 +275,58 @@ def key(name):
     for down in (1,0):
         assert t.XTestFakeKeyEvent(d,code,down,0)
     x.XSync(d,0)
+# Sample only the synthetic kiosk's navigation chrome. Never export pixels.
+x.XDefaultRootWindow.restype=c.c_ulong
+x.XGetImage.restype=c.c_void_p
+x.XGetPixel.restype=c.c_ulong
+root=c.c_ulong(x.XDefaultRootWindow(d))
+def sample(points):
+    raw=c.c_void_p(x.XGetImage(d,root,0,0,1280,200,c.c_ulong(-1),2))
+    assert raw.value
+    try:
+        return [((v>>16)&255,(v>>8)&255,v&255) for v in
+                (x.XGetPixel(raw,px,py) for px,py in points)]
+    finally:
+        x.XDestroyImage(raw)
+def dashboard():
+    # Check the five card backgrounds away from the icons, text and mouse.
+    row=sample([(px,129) for px in (60,310,565,810,1070)])
+    return all(max(abs(a-b) for a,b in zip(actual,want))<48
+               for actual,want in zip(row,[(100,180,100),(90,100,190),
+                              (255,162,20),(48,155,245),(24,155,140)]))
+def field():
+    # A neutral input spans the card row. Its top and bottom borders darken
+    # across the width. Avoid assuming the staff-storage event means it exists.
+    strip=sample([(px,py) for px in (370,830) for py in range(61,133)])
+    for col in (strip[:72],strip[72:]):
+        if not all(min(c)>221 and max(c)-min(c)<13 for c in col[26:42]):
+            return False
+        if not any(min(c)<195 for c in col[:25]) or not any(min(c)<195 for c in col[43:]):
+            return False
+    return True
+def wait_for(fn):
+    start=time.monotonic()
+    for _ in range(95):
+        if fn():
+            time.sleep(.12)
+            if fn():
+                return round(1000*(time.monotonic()-start))
+        time.sleep(.1)
+    print("missing-"+fn.__name__)
+    sys.exit(0)
+home=0
 if sys.argv[1]=="first":
+    home=wait_for(dashboard)
     click(898,135)
-    time.sleep(1.2)
-    click(370,96)
-    time.sleep(.3)
-else:
+ready=wait_for(field)
+click(370,96)
+time.sleep(.3)
+if sys.argv[1]=="next":
     for _ in range(7):key("BackSpace")
 for ch in "labtest":
     key(ch)
     time.sleep(.035)
+print(home, ready)
 X
 """
 
@@ -293,13 +335,20 @@ def search(e, *, repeat=False):
     before = e.timing()
     assert before["total"] == int(repeat)
     started = time.time_ns()
-    invoke(e, INPUT, args=["next" if repeat else "first"])
+    ready = invoke(e, INPUT, args=["next" if repeat else "first"], timeout=32)
+    if ready in ("missing-dashboard", "missing-field"):
+        raise RuntimeError(f"VM {e.desk.vmid} Flutter {ready} before search")
+    if not re.fullmatch(r"\d+ \d+", ready):
+        raise RuntimeError("Check Flutter readiness probe")
+    print(f"VM {e.desk.vmid} dashboard and search field waits, ms {ready}", flush=True)
     until = time.monotonic() + 10
     while time.monotonic() < until and e.timing() == before:
         time.sleep(0.1)
     result = e.timing()
     if result["total"] != before["total"] + 1 or result["run"] != before["run"]:
-        raise RuntimeError(f"No unique Flutter search receipt on VM {e.desk.vmid}")
+        raise RuntimeError(
+            f"VM {e.desk.vmid} expected one new Flutter search receipt, saw {result['total'] - before['total']}"
+        )
     assert started <= result["completed_ns"] <= time.time_ns()
     import check as lab
 

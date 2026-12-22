@@ -18,6 +18,31 @@ LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 DNS = rf"{LABEL}(?:\.{LABEL})*\.[a-z]{{2,63}}"
 ROLES = ("workspace", "desktop", "clinic", "login")
 MAX_DESKTOPS = 8
+PRIVATE_V4 = tuple(
+    ipaddress.IPv4Network(subnet)
+    for subnet in ("100.64.0.0/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def private_address(value):
+    address = ipaddress.IPv4Address(value)
+    if not any(
+        net.network_address < address < net.broadcast_address for net in PRIVATE_V4
+    ):
+        raise ValueError("Use a private network or VPN address")
+    return address
+
+
+def gateway_address(value, platform=""):
+    address = private_address(value)
+    if (
+        address not in ipaddress.IPv4Network("100.64.0.0/10")
+        or str(address) == platform
+    ):
+        raise ValueError("Choose a separate workspace gateway VPN address")
+    return address
+
+
 CLINIC_READ_PATHS = (
     "/apis/default/fhir/Patient",
     "/apis/default/fhir/LicenseVerification/access",
@@ -81,10 +106,12 @@ class Deployment:
     provider_client: str
     additional_desktops: tuple = ()
     application: str = ""
+    controller_transport: str = "tailscale"
+    platform_ip: str = ""
 
     def __post_init__(self):
         for name, value in vars(self).items():
-            if type(value) is not self.__annotations__[name]:
+            if type(value) is not type(self).__annotations__[name]:
                 raise ValueError("Wrong type for " + name)
         for name in (self.zone, self.domain, self.loopback_domain):
             if not re.fullmatch(DNS, name) or len(name) > 253:
@@ -107,6 +134,15 @@ class Deployment:
         ):
             if not re.fullmatch(LABEL, label):
                 raise ValueError("Expected DNS labels")
+        if self.platform_ip:
+            private_address(self.platform_ip)
+            if self.assignment != "https":
+                raise ValueError("A platform gateway requires an HTTPS assignment")
+        if self.controller_transport not in ("tailscale", "lima") or (
+            self.controller_transport == "lima"
+            and (self.controller == self.manager or len(self.controller) > 58)
+        ):
+            raise ValueError("Select a separate controller and a supported transport")
         if self.application:
             if (
                 self.assignment != "https"
@@ -351,6 +387,11 @@ class Deployment:
             del data["additional_desktops"]
         if not self.application:
             del data["application"]
+        # Preserve installed assignment and route fingerprints on remote sites.
+        if self.controller_transport == "tailscale":
+            del data["controller_transport"]
+        if not self.platform_ip:
+            del data["platform_ip"]
         return data
 
     def fingerprint(self):
@@ -411,6 +452,10 @@ class Deployment:
                 ],
             },
         }
+        if self.controller_transport == "lima":
+            plan["controller_lima"] = self.controller
+        if self.platform_ip:
+            plan["platform_ip"] = self.platform_ip
         if self.application:
             plan["application"] = self.application
             plan["provider_url"] = None
@@ -456,6 +501,8 @@ def parse(data):
     data = data.copy()
     additional = data.pop("additional_desktops", [])
     data.setdefault("application", "")
+    data.setdefault("controller_transport", "tailscale")
+    data.setdefault("platform_ip", "")
     if data.keys() != Deployment.__annotations__.keys() - {"additional_desktops"}:
         raise ValueError("Missing or unknown deployment settings")
     if not isinstance(additional, list) or any(

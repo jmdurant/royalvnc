@@ -28,44 +28,13 @@ def link(cfg):
     # The temporary listener on the operator Mac is a private Unix socket.
     # No host TCP listener, DNS change, Tailscale login or employee controller.
     vm = cfg.controller
-    local["validate_vm"](vm)
-    host = "lima-" + vm
-    known = deployment.BASE / ("known-" + vm)
-    key = workspace.output(
-        [
-            workspace.LIMA,
-            "shell",
-            "--workdir=/tmp",
-            vm,
-            "--",
-            "cat",
-            "/etc/ssh/ssh_host_ed25519_key.pub",
-        ]
-    )
-    alg, material = key.split()[:2]
-    need(alg == "ssh-ed25519" and re.fullmatch(r"[A-Za-z0-9+/=]+", material))
-    expected = f"{host} {alg} {material}\n"
-    if not known.exists():
-        with known.open("x") as f:
-            f.write(expected)
-    need(
-        not known.is_symlink()
-        and known.read_text() == expected
-        and known.stat().st_uid == os.getuid()
-        and not known.stat().st_mode & 0o077
-    )
+    site = deployment.load()
+    local["pin_controller"](vm, site.manager)
+    ssh, host = workspace.local_operator(site, vm).controller_ssh()
     with tempfile.TemporaryDirectory(prefix="dod-nb-", dir="/tmp") as tmp:
         sock = Path(tmp) / "control"
         cmd = [
-            *workspace.SSH[:2],
-            str(Path.home() / ".lima" / vm / "ssh.config"),
-            *workspace.SSH[3:],
-            "-o",
-            f'UserKnownHostsFile="{known}"',
-            "-o",
-            "HostKeyAlias=" + host,
-            "-o",
-            "NoHostAuthenticationForLocalhost=no",
+            *ssh,
             "-NT",
             "-L",
             f"{sock}:127.0.0.1:{cfg.controller_port}",

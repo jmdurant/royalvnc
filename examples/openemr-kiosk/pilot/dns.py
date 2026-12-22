@@ -1,4 +1,3 @@
-import ipaddress
 import json
 import os
 import subprocess
@@ -7,12 +6,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from deployment import load
+from deployment import gateway_address, load
 
 cfg = load(Path(__file__).with_name("deployment.json"))
-ip = subprocess.check_output(["tailscale", "ip", "-4"], text=True).strip()
-if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10"):
-    raise SystemExit("Bad private IP")
+gateway = subprocess.check_output(["tailscale", "ip", "-4"], text=True).strip()
+gateway_address(gateway, cfg.platform_ip)
+ip = cfg.platform_ip or gateway
 key = Path(os.environ["DOD_DNS_FILE"])
 if key.is_symlink() or key.stat().st_mode & 0o077 or key.stat().st_uid != os.getuid():
     raise SystemExit("Expected private DNS credential")

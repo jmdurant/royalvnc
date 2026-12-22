@@ -1,0 +1,55 @@
+#!/bin/bash
+# Use a dedicated build area on external storage. Keep the host's Go tools unchanged.
+set -euo pipefail
+umask 077
+: "${BUILDROOT:?Point BUILDROOT to an unused absolute output directory}"
+[[ $BUILDROOT = /* && ! -e $BUILDROOT && ! -L $BUILDROOT ]]
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]]
+(( $(df -m "$(dirname "$BUILDROOT")" |awk 'END{print $4}') > 16384 ))
+mkdir -m700 "$BUILDROOT"
+cd "$BUILDROOT"
+version=go1.27.5
+archive="$version.darwin-arm64.tar.gz"
+curl --proto '=https' --proto-redir '=https' --max-time 240 --retry 2 -fsSL "https://go.dev/dl/$archive" -o "$archive"
+echo "fc3e42ad253316ca380b8c79650e5949a2070035240bcba14020400eef19d2b0  $archive" | shasum -a 256 -c -
+tar -xzf "$archive"
+mkdir -m700 tmp source
+export PATH="$BUILDROOT/go/bin:$PATH" GOPATH="$BUILDROOT/dep" GOCACHE="$BUILDROOT/cache" GOTMPDIR="$BUILDROOT/tmp"
+export GOENV=off GOWORK=off GOTOOLCHAIN=local GOMAXPROCS=3 CGO_ENABLED=0 GOOS=linux GOARCH=arm64
+export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPRIVATE='' GONOSUMDB='' GONOPROXY='' GOFLAGS=''
+cd source
+go version
+cat >main.go <<'GO'
+package main
+import (
+    _ "time/tzdata"
+    "github.com/caddyserver/caddy/v2/cmd"
+    _ "github.com/caddyserver/caddy/v2/modules/standard"
+    _ "github.com/caddy-dns/cloudflare"
+)
+func main() { caddycmd.Main() }
+GO
+cat >go.mod <<'MOD'
+module local.invalid/dod-edge
+
+go 1.27.5
+
+require (
+    github.com/caddyserver/caddy/v2 v2.11.9
+    github.com/caddy-dns/cloudflare v0.2.4
+)
+MOD
+go build -mod=mod -trimpath -buildvcs=false -ldflags='-s -w' -o ../caddy .
+go mod verify
+shasum -a 256 -c - <<'SUMS'
+956bbd09eb4c7090fc8fa9288e4e271ca52c0d6d894de77f3ffcbfd541a8a970  go.mod
+5ee4ac1642d5613ed736553b148299de5492bd9c546e152f1dbf09d7f476179a  go.sum
+SUMS
+go version -m ../caddy > ../modules
+grep -Eq 'github.com/caddyserver/caddy/v2[[:space:]]+v2\.11\.9[[:space:]]' ../modules
+grep -Eq 'github.com/caddy-dns/cloudflare[[:space:]]+v0\.2\.4[[:space:]]' ../modules
+grep -q 'GOARCH=arm64' ../modules
+grep -q 'GOOS=linux' ../modules
+cd ..
+echo "aa44db79a9c59b99415ae01d9efb690a05d4ccb02f14ee1858ebef1f0e470bf3  caddy" >caddy.sha256
+shasum -a 256 -c caddy.sha256

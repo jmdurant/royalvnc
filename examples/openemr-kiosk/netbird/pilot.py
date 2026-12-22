@@ -53,14 +53,83 @@ def demo_callback():
     return profile().plan()["google"]["netbird"]
 
 
+def platform_override(cfg, gateway):
+    # The management process shares the edge container's network namespace
+    # and hosts file. Its token requests must bypass the browser-only gateway.
+    if not cfg.platform_ip:
+        raise ValueError("Expected a platform listener")
+    address = deployment.gateway_address(gateway, cfg.platform_ip)
+    return (
+        json.dumps(
+            {"services": {"edge": {"extra_hosts": {cfg.host("login"): str(address)}}}},
+            sort_keys=True,
+        )
+        + "\n"
+    )
+
+
+def check_login_mapping(cfg, gateway, edge, management):
+    """Verify Docker's running hosts file without reading credentials or environment."""
+    if (
+        not cfg.platform_ip
+        or edge == management
+        or not all(re.fullmatch("[0-9a-f]{64}", cid) for cid in (edge, management))
+    ):
+        raise ValueError("Expected a platform site and two running containers")
+    deployment.gateway_address(gateway, cfg.platform_ip)
+
+    def read(*args):
+        return subprocess.check_output(["docker", *args], timeout=10, text=True).strip()
+
+    entries = read(
+        "inspect", "--format", "{{.State.Running}} {{.HostsPath}}", edge, management
+    ).splitlines()
+    if (
+        len(entries) != 2
+        or entries[0] != entries[1]
+        or not entries[0].startswith("true /")
+    ):
+        raise ValueError("Controller must share the edge hosts file")
+    records = [
+        line.partition("#")[0].lower().split()
+        for line in read("exec", edge, "cat", "/etc/hosts").splitlines()
+    ]
+    if [row[0] for row in records if cfg.host("login") in row[1:]] != [gateway]:
+        raise ValueError("Unexpected running controller login address")
+
+
+def check_platform():
+    cfg = profile()
+    if not cfg.platform_ip:
+        raise ValueError("Expected a platform deployment")
+    args = ["docker", "compose", "ps", "-q"]
+    edge, management = [
+        subprocess.check_output([*args, name], timeout=10, text=True).strip()
+        for name in ("edge", "management")
+    ]
+    gateway = subprocess.check_output(
+        ["tailscale", "ip", "-4"], text=True, timeout=10
+    ).strip()
+    check_login_mapping(cfg, gateway, edge, management)
+    print("PASS controller login reaches the workspace gateway directly")
+
+
 def configure(*, retain=False):
     """Generate Compose inputs only for an empty or matching installation."""
-    port = profile().controller_port
+    cfg = profile()
+    port = cfg.controller_port
     path = ROOT / ".env"
     old = "DOD_RESTART=unless-stopped\n"
     port_setting = f"DOD_CONTROLLER_PORT={port}\n"
-    if path.is_symlink():
+    override = ROOT / "compose.platform.yaml"
+    if (
+        path.is_symlink()
+        or override.is_symlink()
+        or (not cfg.platform_ip and override.exists())
+    ):
         raise ValueError("Unexpected Compose environment")
+    if cfg.platform_ip:
+        port_setting += "COMPOSE_FILE=compose.yaml:compose.platform.yaml\n"
     current = path.read_text() if path.exists() else ""
     if current not in ("", old, port_setting, port_setting + old):
         raise ValueError("Unexpected Compose environment or different controller port")
@@ -70,6 +139,17 @@ def configure(*, retain=False):
     )
     if site.is_symlink() or site.exists() and site.read_text() != contents:
         raise ValueError("Refusing to replace an existing controller site")
+    if cfg.platform_ip:
+        gateway = subprocess.check_output(
+            ["tailscale", "ip", "-4"], text=True, timeout=10
+        ).strip()
+        document = platform_override(cfg, gateway)
+        if override.exists():
+            if override.read_text() != document:
+                raise ValueError("Unexpected platform login resolution")
+        else:
+            with override.open("x") as file:
+                file.write(document)
     if not site.exists():
         with site.open("x") as f:
             f.write(contents)
@@ -164,12 +244,24 @@ def initialize():
 
 
 def compose(*args, bootstrap=False):
+    cfg = profile()
+    extra = []
+    if cfg.platform_ip:
+        override = ROOT / "compose.platform.yaml"
+        gateway = subprocess.check_output(
+            ["tailscale", "ip", "-4"], text=True, timeout=10
+        ).strip()
+        if override.is_symlink() or override.read_text() != platform_override(
+            cfg, gateway
+        ):
+            raise ValueError("Check the controller login mapping")
+        extra = ["-f", "compose.platform.yaml"]
     subprocess.run(
-        ["docker", "compose", "-f", "compose.yaml", *args],
+        ["docker", "compose", "-f", "compose.yaml", *extra, *args],
         check=True,
         env=dict(
             os.environ,
-            DOD_CONTROLLER_PORT=str(profile().controller_port),
+            DOD_CONTROLLER_PORT=str(cfg.controller_port),
             DOD_BOOTSTRAP="true" if bootstrap else "false",
         ),
     )
@@ -700,6 +792,7 @@ if __name__ == "__main__":
         "bootstrap": bootstrap,
         "baseline": baseline,
         "verify": verify,
+        "check-platform": check_platform,
         "check-device": check_device,
         "check-google": check_google,
         "check-assignment": check_assignment,

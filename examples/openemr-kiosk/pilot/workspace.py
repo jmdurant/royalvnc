@@ -338,6 +338,112 @@ def clean_links(ssh, host, root, mode, files):
 MANAGER_LINKS = Path("/run/dod-clinic-guests")
 
 
+def lima_controller(machine, manager):
+    """Verify the local instance and template before starting or contacting it."""
+    if not re.fullmatch(deployment.LABEL, machine) or machine == manager:
+        raise ValueError("Expected a dedicated controller VM")
+    folder = HOME / ".lima" / machine
+    config = folder / "lima.yaml"
+    if (
+        folder.is_symlink()
+        or config.is_symlink()
+        or config.stat().st_uid != os.getuid()
+        or config.stat().st_mode & 0o022
+        or config.read_bytes()
+        != Path(__file__).with_name("controller.yaml").read_bytes()
+    ):
+        raise ValueError("Check the controller VM template")
+    row = json.loads(output([LIMA, "list", "--json", machine]))
+    spec = row["config"]
+    if (
+        row["name"] != machine
+        or row["hostname"] != "lima-" + machine
+        or row["status"] not in ("Stopped", "Running")
+        or spec.get("plain") is not True
+        or spec["arch"] != "aarch64"
+        or spec["vmType"] != "vz"
+        or spec.get("mounts")
+        or spec.get("networks")
+        or spec["ssh"].get("forwardAgent")
+        or spec["ssh"].get("loadDotSSHPubKeys")
+    ):
+        raise ValueError("Unexpected controller VM configuration")
+    return row
+
+
+def controller_key(machine):
+    alias = "lima-" + machine
+    key = BASE / ("known-" + machine)
+    if (
+        not key.is_file()
+        or key.is_symlink()
+        or key.stat().st_uid != os.getuid()
+        or key.stat().st_mode & 0o077
+        or key.stat().st_nlink != 1
+        or not re.fullmatch(
+            re.escape(alias) + r" ssh-ed25519 [A-Za-z0-9+/]{68}\n", key.read_text()
+        )
+    ):
+        raise ValueError("Check the controller SSH host key")
+    return key
+
+
+def local_ssh(machine, manager, user):
+    row = lima_controller(machine, manager)
+    port = row["sshLocalPort"]
+    if (
+        row["status"] != "Running"
+        or row["sshAddress"] != "127.0.0.1"
+        or type(port) is not int
+        or not 1024 <= port <= 65535
+        or user != row["config"]["user"]["name"]
+    ):
+        raise ValueError("Check the local controller endpoint")
+    key = controller_key(machine)
+    # Avoid Lima's existing multiplexed connection and generated SSH defaults.
+    # Use only its local private key and this guest's pinned Ed25519 host key.
+    alias = row["hostname"]
+    return [
+        *SSH,
+        "-i",
+        str(HOME / ".lima/_config/user"),
+        "-p",
+        str(port),
+        "-o",
+        "IdentitiesOnly=yes",
+        "-o",
+        "IdentityAgent=none",
+        "-o",
+        "HostKeyAlias=" + alias,
+        "-o",
+        "HostName=127.0.0.1",
+        "-o",
+        "NoHostAuthenticationForLocalhost=no",
+        "-o",
+        'UserKnownHostsFile="' + str(key) + '"',
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+        "-o",
+        "UpdateHostKeys=no",
+    ], user + "@" + alias
+
+
+def local_operator(site, machine):
+    if machine in (site.controller, site.manager):
+        raise ValueError("Choose a separate controller lab")
+    row = lima_controller(machine, site.manager)
+    from dataclasses import replace
+
+    return Workspace(
+        replace(
+            site,
+            controller_transport="lima",
+            controller=machine,
+            ssh_user=row["config"]["user"]["name"],
+        )
+    )
+
+
 class Workspace:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -426,7 +532,32 @@ class Workspace:
             report, pin.removesuffix("  /root/nb/ca.crt"), time.time()
         )
 
+    def ensure_controller(self):
+        if self.cfg.controller_transport != "lima":
+            return
+        machine = self.cfg.controller
+        row = lima_controller(machine, self.cfg.manager)
+        controller_key(machine)
+        if self.cfg.ssh_user != row["config"]["user"]["name"]:
+            raise ValueError("Check the configured controller operator")
+        if row["status"] == "Stopped":
+            disk = (HOME / ".lima" / machine / "disk").resolve(strict=True)
+            if (
+                not disk.is_file()
+                or disk.stat().st_uid != os.getuid()
+                or disk.stat().st_mode & 0o077
+                or not disk.stat().st_size
+                or not os.access(disk, os.R_OK | os.W_OK)
+            ):
+                raise ValueError("Existing controller disk unavailable")
+            output([LIMA, "start", "--tty=false", "--timeout=180s", machine], 210)
+        ssh, host = self.controller_ssh()
+        if output([*ssh, host, "hostname"]) != row["hostname"]:
+            raise ValueError("Different controller host")
+
     def controller_ssh(self):
+        if self.cfg.controller_transport == "lima":
+            return local_ssh(self.cfg.controller, self.cfg.manager, self.cfg.ssh_user)
         peers = json.loads(output(["/usr/local/bin/tailscale", "status", "--json"]))[
             "Peer"
         ]
@@ -679,10 +810,19 @@ class Workspace:
                 )
         host = self.cfg.host(label)
         origin = self.cfg.origin(label)
-        ip = output(["/usr/local/bin/tailscale", "ip", "-4", self.cfg.controller])
-        if ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10") or set(
-            socket.gethostbyname_ex(host)[2]
-        ) != {ip}:
+        if self.cfg.platform_ip:
+            ip = self.cfg.platform_ip
+        elif self.cfg.controller_transport == "lima":
+            # The browser must reach the gateway on its own VPN interface.
+            # Never publish the employee site on a loopback or shared LAN IP.
+            ssh, dest = self.controller_ssh()
+            ip = output([*ssh, dest, "tailscale ip -4"])
+        else:
+            ip = output(["/usr/local/bin/tailscale", "ip", "-4", self.cfg.controller])
+        if (
+            not self.cfg.platform_ip
+            and ipaddress.ip_address(ip) not in ipaddress.ip_network("100.64.0.0/10")
+        ) or set(socket.gethostbyname_ex(host)[2]) != {ip}:
             return False
         # Check DNS first. Pin this request to the same endpoint even across DNS changes.
         reply = output(
@@ -825,6 +965,7 @@ class Workspace:
                     [sys.executable, "-B", str(BASE / "clinic.py"), "serve"],
                 ]
             else:
+                self.ensure_controller()
                 self.ensure()
                 links = self.supervisor_links()
             for link in links:
@@ -931,7 +1072,12 @@ class Workspace:
             raise RuntimeError("The retained manager has not been provisioned")
         self.manager_ssh()
         python = agent_python()
-        for name in ("deployment.py", "status.html", "status_view.py"):
+        for name in (
+            "deployment.py",
+            "status.html",
+            "status_view.py",
+            "controller.yaml",
+        ):
             copy = BASE / (name + ".next")
             copy.write_bytes(Path(__file__).with_name(name).read_bytes())
             copy.chmod(0o600)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# On Alienware. Mount exactly the DNS token. No shared Caddy data, TLS keys or configs.
+# On the workspace gateway. Mount exactly the DNS token. No shared Caddy data, TLS keys or configs.
 set -euo pipefail
 cd "$(dirname "$0")"
 umask 077
@@ -10,10 +10,14 @@ controller_port=$(python3 -B deployment.py controller deployment.json)
 unset DOD_CONTROLLER_PORT DOD_SITES DOD_LOGIN_HOST DOD_CONTROLLER_NET DOD_PRIVATE_IP
 unset DOD_CLINIC_HOST DOD_CLINIC_AUTHORITY
 ip=$(tailscale ip -4)
-python3 - "$ip" <<'PY'
-import ipaddress,sys
-if ipaddress.ip_address(sys.argv[1]) not in ipaddress.ip_network('100.64.0.0/10'):
-    sys.exit("The edge requires the VPN address")
+python3 -B - "$ip" <<'PY'
+import os, sys
+from pathlib import Path
+from deployment import gateway_address, load
+cfg = load(Path("deployment.json"))
+gateway_address(sys.argv[1], cfg.platform_ip)
+if cfg.platform_ip and not os.environ.get("DOD_CADDY_IMAGE"):
+    sys.exit("Select the reviewed workspace Caddy image for this platform site")
 PY
 image=$(docker image inspect "${DOD_CADDY_IMAGE:-practice-local-caddy}" --format '{{.Id}}')
 [[ $image =~ ^sha256:[a-f0-9]{64}$ ]]

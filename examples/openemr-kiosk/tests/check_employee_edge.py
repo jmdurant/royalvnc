@@ -119,17 +119,18 @@ def validate(args):
         raise
 
 
-def check():
-    (edge,) = output(
-        "docker",
-        "ps",
-        "-q",
-        "--filter",
-        "label=com.docker.compose.project=dod-private-edge",
-        "--filter",
-        "label=com.docker.compose.service=tls",
-    ).split()
-    image = output("docker", "inspect", "-f", "{{.Image}}", edge)
+def check(image=None):
+    if image is None:
+        (edge,) = output(
+            "docker",
+            "ps",
+            "-q",
+            "--filter",
+            "label=com.docker.compose.project=dod-private-edge",
+            "--filter",
+            "label=com.docker.compose.service=tls",
+        ).split()
+        image = output("docker", "inspect", "-f", "{{.Image}}", edge)
     if not re.fullmatch("sha256:[a-f0-9]{64}", image):
         raise ValueError("Missing pinned edge image")
     cleanup_previous(image)

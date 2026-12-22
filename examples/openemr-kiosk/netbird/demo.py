@@ -42,6 +42,8 @@ def external(path, *, public, redirect=False):
 
 
 def check():
+    if pilot.profile().platform_ip:
+        pilot.check_platform()
     (provider,) = pilot.verify()
     if not re.fullmatch("google-[a-z0-9]+", provider["id"]):
         raise ValueError("Unexpected Google connector")

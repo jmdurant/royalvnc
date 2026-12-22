@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from pilot import clinic_routes, deployment, workspace
 
@@ -22,12 +23,20 @@ from pathlib import Path
 os.umask(0o077)
 def read(*args):
     return subprocess.check_output(args, text=True, timeout=15).strip()
-(edge,) = read("docker","ps","-q","--filter","label=com.docker.compose.project=dod-private-edge",
-               "--filter","label=com.docker.compose.service=tls").split()
-image=read("docker","inspect","-f","{{.Image}}",edge)
+request=json.loads(sys.stdin.readline())
+engine=["docker"]
+if "lab_image" in request:
+    ref=request["lab_image"]
+    if not re.fullmatch("caddy@sha256:[a-f0-9]{64}",ref):
+        raise ValueError("Expected a pinned lab image")
+    engine=["sudo","-n","docker"]
+    image=read(*engine,"image","inspect","-f","{{.Id}}",ref)
+else:
+    (edge,) = read("docker","ps","-q","--filter","label=com.docker.compose.project=dod-private-edge",
+                   "--filter","label=com.docker.compose.service=tls").split()
+    image=read("docker","inspect","-f","{{.Image}}",edge)
 if not re.fullmatch("sha256:[a-f0-9]{64}",image):
     raise ValueError("Missing local Caddy image")
-request=json.loads(sys.stdin.readline())
 with tempfile.TemporaryDirectory(prefix="dod-pair-", dir="/tmp") as tmp:
     folder=Path(tmp)
     for name in ("ingress","links","config"):
@@ -39,7 +48,7 @@ with tempfile.TemporaryDirectory(prefix="dod-pair-", dir="/tmp") as tmp:
         "-keyout",root/"test.key","-out",root/"test.crt"],check=True,timeout=10,
         stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     (root/"Caddyfile").write_text(request["config"])
-    cmd=["docker","run","--rm","--network=none","--pull=never","--read-only",
+    cmd=[*engine,"run","--rm","--network=none","--pull=never","--read-only",
          "--user",f"{os.getuid()}:{os.getgid()}","--cap-drop=ALL","--cap-add=NET_BIND_SERVICE",
          "--security-opt=no-new-privileges","--pids-limit=64","--memory=128m",
          "--tmpfs","/tmp:mode=1777,nosuid,nodev,noexec","-e","XDG_CONFIG_HOME=/tmp/config",
@@ -104,7 +113,13 @@ def isolated_edge(root, links):
     if not (root / "pair-lab").is_file() or (root / "retained-clinic").exists():
         raise ValueError("Use the disposable clinic only")
     edge = Edge(links)
-    ssh, host = workspace.Workspace(deployment.load()).controller_ssh()
+    site = deployment.load()
+    machine = os.environ.get("DOD_PAIR_CONTROLLER")
+    operator = workspace.Workspace(site)
+    if machine is not None:
+        operator = workspace.local_operator(site, machine)
+        operator.ensure_controller()
+    ssh, host = operator.controller_ssh()
     config = clinic_routes.render("clinic.invalid", links.plan)
     if os.environ.get("DOD_PAIR_FLUTTER") == "1":
         # The disposable stock site includes /openemr. Strip only this
@@ -120,6 +135,13 @@ def isolated_edge(root, links):
         "config": CONFIG + config,
         "sockets": [r.listener + ".sock" for r in links.plan],
     }
+    if machine is not None:
+        compose = Path(__file__).resolve().parents[2] / "netbird/compose.yaml"
+        (request["lab_image"],) = re.findall(
+            r"^    image: (caddy@sha256:[a-f0-9]{64})$",
+            compose.read_text(),
+            re.MULTILINE,
+        )
     with subprocess.Popen(
         [*ssh, "-T", host, "python3 -Bu -c " + shlex.quote(REMOTE)],
         stdin=subprocess.PIPE,
