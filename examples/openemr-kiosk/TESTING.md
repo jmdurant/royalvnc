@@ -37,6 +37,8 @@ After the stale sign-in test, installed a new recovery screen on the retained Ma
 
 The supervisor recorded missing proxy decisions at 01:20:14, 01:32:42 and 01:33:15 UTC. The controller was reachable on a later check. A separate Directory refresh failed at 01:35:49. The gap between successful refreshes was 36.5 seconds. The maintenance preflight stopped while eligibility was unavailable. Both checks recovered without an operator override before installation. These observations do not establish the cause of either failure. Check both sources during further live tests.
 
+Installed [fixed failure categories](pilot/SETUP.md#install-the-directory-reader) on the retained manager after verifying the existing reader code. Preserved the old file privately. Only `access/refresh.py` changed. The Directory check, timer, clinic binding, five signed-out routes and health checks passed with the VM off. All 283 tests passed, including cache withdrawal, error redaction and distinct checks for a stale or unwritable decision. No live fault was induced. The prior failure's cause remains unknown.
+
 ## December 21 Chrome on the search-only release
 
 Chrome Guest opened the trusted employee bookmark against a running VM. Google accepted the assigned tester's password and second factor. The workspace opened without a certificate warning or a second password. Stock OpenEMR with the workspace SSO module accepted MFA. One permission page listed Patient Read and Search and the three API flags. Remember Me remained off. The Developmental On Demand provider dashboard appeared, Patient List accepted keyboard input and the screen showed **No patients found for "labtest"**. End session displayed **Your desktop is closed**. The temporary Chrome Guest window was closed.

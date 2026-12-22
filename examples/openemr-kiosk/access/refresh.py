@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import tempfile
@@ -131,17 +132,47 @@ def refresh():
     return decisions(desks, users["bindings"], google), len(desks)
 
 
+def failure_category(error):
+    """Only fixed labels can enter the journal. Never log the response or URL."""
+    if isinstance(error, DirectoryError):
+        if error.status in (401, 403):
+            return "http-denied"
+        if error.status == 429:
+            return "http-rate-limit"
+        if type(error.status) is int and 500 <= error.status < 600:
+            return "http-server"
+        return "unexpected-response"
+    if isinstance(error, TimeoutError):
+        return "timeout"
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, socket.gaierror):
+        return "dns"
+    if isinstance(error, (ConnectionError, http.client.HTTPException)):
+        return "connection"
+    if isinstance(error, OSError):
+        return "io"
+    if isinstance(error, (ValueError, KeyError, TypeError)):
+        return "invalid-data"
+    return "unknown"
+
+
 def run(check, snapshot):
+    stage = "check"
     try:
         checked = policy.now()
         approved, total = check()
+        stage = "freshness"
         if policy.now() - checked >= policy.LIFETIME:
             raise ValueError("Stale directory check")
+        stage = "publish"
         publish(snapshot, checked, approved)
         print(f"Policy check passed for {len(approved)} of {total} assignments")
-    except Exception:  # noqa: BLE001 - never expose credential or API exceptions
+    except Exception as error:  # noqa: BLE001 - never expose credential or API exceptions
         snapshot.unlink(missing_ok=True)
-        sys.exit("Policy unavailable. Dependent desktops denied.")
+        sys.exit(
+            f"Policy unavailable. Dependent desktops denied. stage={stage} reason={failure_category(error)}"
+        )
 
 
 def main():

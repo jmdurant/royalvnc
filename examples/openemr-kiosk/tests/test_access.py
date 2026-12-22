@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import ssl
 import tempfile
 import unittest
@@ -431,8 +432,47 @@ class AccessTests(unittest.TestCase):
         ):
             refresh.main()
         self.assertNotIn("sensitive", str(exited.exception))
+        self.assertIn("stage=check reason=unknown", str(exited.exception))
         self.assertFalse(policy.SNAPSHOT.exists())
         self.assertEqual(self.guest(), 403)
+
+    def test_refresh_failure_reasons_are_fixed_labels_and_clear_approval(self):
+        for failure, label in (
+            (TimeoutError("private"), "timeout"),
+            (socket.gaierror("private"), "dns"),
+            (ssl.SSLError("private"), "tls"),
+            (ConnectionResetError("private"), "connection"),
+            (PermissionError("private"), "io"),
+            (ValueError("private"), "invalid-data"),
+            (refresh.DirectoryError(403), "http-denied"),
+            (refresh.DirectoryError(429), "http-rate-limit"),
+            (refresh.DirectoryError(503), "http-server"),
+            (refresh.DirectoryError(200), "unexpected-response"),
+        ):
+            with self.subTest(label=label):
+                refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+                with self.assertRaises(SystemExit) as exited:
+                    refresh.run(Mock(side_effect=failure), policy.SNAPSHOT)
+                self.assertEqual(
+                    str(exited.exception),
+                    "Policy unavailable. Dependent desktops denied. stage=check reason="
+                    + label,
+                )
+                self.assertFalse(policy.SNAPSHOT.exists())
+
+    def test_stale_and_unwritable_decisions_are_distinct_from_lookup_errors(self):
+        for stage, elapsed in (("freshness", policy.LIFETIME), ("publish", 0)):
+            with self.subTest(stage=stage):
+                refresh.publish(policy.SNAPSHOT, 100, self.evaluate())
+                with (
+                    patch.object(policy, "now", side_effect=[100, 100 + elapsed]),
+                    patch.object(refresh, "publish", side_effect=OSError("private")),
+                    self.assertRaises(SystemExit) as exited,
+                ):
+                    refresh.run(lambda: ({}, 1), policy.SNAPSHOT)
+                self.assertIn("stage=" + stage, str(exited.exception))
+                self.assertNotIn("private", str(exited.exception))
+                self.assertFalse(policy.SNAPSHOT.exists())
 
     def test_refresh_withdraws_access_when_google_account_is_suspended(self):
         credentials = self.root / "credentials"
