@@ -41,6 +41,11 @@ def guest(member, identity, script, *args, data=b"", reconnect=False):
 ! systemctl is-active --quiet dod-launch || exit 1
 """
 
+    return execute(member, identity, guard + script, *args, data=data)
+
+
+def execute(member, identity, script, *args, data=b""):
+    """Run a guarded QGA operation without exposing private input in arguments."""
     check(len(data) <= 1024**2, "Guest payload too large")
     result = subprocess.run(
         [
@@ -55,7 +60,7 @@ def guest(member, identity, script, *args, data=b"", reconnect=False):
             "--",
             "/bin/bash",
             "-ec",
-            guard + script,
+            script,
             "enroll",
             member.guest,
             identity,
@@ -67,16 +72,17 @@ def guest(member, identity, script, *args, data=b"", reconnect=False):
         check=True,
     )
     message = json.loads(result.stdout)
+    diagnostic = re.search(
+        r"(?:Install failed at |Check failed at |FAIL step )(\d+)",
+        message.get("err-data", ""),
+    )
     check(
         message.get("exited") == 1
         and message.get("exitcode") == 0
         and not message.get("out-truncated")
         and not message.get("err-truncated"),
         "Guest enrollment step failed at line "
-        + (
-            re.search(r"FAIL step (\d+)", message.get("err-data", ""))
-            or ("", "unknown")
-        )[1]
+        + (diagnostic[1] if diagnostic else "unknown")
         + " (exit "
         + str(message.get("exitcode"))
         + ")",

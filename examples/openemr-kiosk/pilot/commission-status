@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Install the local status application on one inactive secondary desktop."""
+
+import argparse
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pilot import application_bundle as bundle
+from pilot import deployment, peer_setup, workspace
+from pilot.peer_setup import require
+
+
+def loader():
+    sources = bytearray()
+    code = "import sys,types,pilot\n"
+    for source in (
+        "enroll_guest",
+        "enrollment",
+        "application_bundle",
+        "application_vm",
+    ):
+        data = (ROOT / "pilot" / (source + ".py")).read_bytes()
+        sources.extend(data)
+        code += f"""mod=types.ModuleType('pilot.{source}')
+mod.__file__='{source}.py'
+sys.modules[mod.__name__]=mod
+pilot.{source}=mod
+exec(compile(sys.stdin.buffer.read({len(data)}),mod.__file__,'exec'),mod.__dict__)
+"""
+    return code + "mod.run()", bytes(sources)
+
+
+def target(current, candidate, label):
+    earlier = current.profiles()
+    require(candidate.profiles()[: len(earlier)] == earlier)
+    (member,) = candidate.profiles()[len(earlier) :]
+    require(
+        member.desktop == label and member.application and not member.provider_client
+    )
+    return member
+
+
+def run(args):
+    site = deployment.load()
+    path = args.candidate
+    candidate = deployment.load(path)
+    member = target(site, candidate, args.desktop)
+    require(re.fullmatch(r"setup-[a-f0-9]{32}\.json", args.inventory))
+    require(re.fullmatch("[a-f0-9]{24}", args.revision))
+    require(args.begin is None or re.fullmatch("[a-f0-9]{64}", args.begin))
+    app = workspace.Workspace(site)
+    space = app.storage()
+    reserve = space["reserve_mib"]
+    require(min(space["manager_mib"], space["mac_mib"]) > reserve > 0)
+    subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            ROOT / "pilot/activate-roster",
+            "plan",
+            args.revision,
+            "--candidate",
+            path,
+        ],
+        check=True,
+        timeout=280,
+    )
+    require(site == deployment.load() and deployment.load(path) == candidate)
+    files = bundle.sources(ROOT)
+    bundle.checked(files)
+    code, source = loader()
+    remote = "cd /opt/dod-workspace && " + shlex.join(
+        ["sudo", "-n", "/usr/bin/python3", "-Bu", "-c", code]
+    )
+    with (
+        peer_setup.controller(
+            app,
+            site,
+            candidate,
+            review_only=not args.begin,
+            owner_login=args.controller_login,
+            reconnect=True,
+        ) as (controller, trust),
+        peer_setup.channel([*app.manager_ssh(), site.node, remote]) as proc,
+    ):
+        proc.stdin.write(source)
+        peer_setup.send(
+            proc,
+            dict(
+                action=args.action,
+                candidate=candidate.settings(),
+                current=site.fingerprint(),
+                desktop=member.desktop,
+                inventory=args.inventory,
+                revision=args.revision,
+                owner_login=args.controller_login,
+                begin=args.begin,
+                reserve=reserve,
+                tools=hashlib.sha256(source).hexdigest(),
+                files=files,
+                **trust,
+            ),
+        )
+        if args.begin is None:
+            result = peer_setup.receive(proc)
+            require(
+                result["sources"] == bundle.digest(files)
+                and result["vmid"] == member.vmid
+                and result["action"] == args.action
+                and re.fullmatch(r"[a-f0-9]{64}", result["review"])
+            )
+        else:
+            peer_setup.relay(proc, controller, [member], trust["pin"], reconnect=True)
+            result = peer_setup.receive(proc)
+            require(
+                result["stopped"] is True
+                and result["action"] == args.action
+                and re.fullmatch(r"[a-f0-9]{64}", result["leaf"])
+            )
+    require(site == deployment.load() and candidate == deployment.load(path))
+    print("Application", member.application, "VM", member.vmid, "action", args.action)
+    print("Source digest", bundle.digest(files))
+    if args.begin is None:
+        print("Review digest", result["review"])
+    else:
+        print("Guest certificate SHA-256", result["leaf"])
+        print("PASS stopped with no roster change")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("rehearse", "install", "verify"))
+    parser.add_argument("--candidate", required=True, type=Path)
+    parser.add_argument("--desktop", required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--inventory", required=True)
+    parser.add_argument("--controller-login", action="store_true")
+    parser.add_argument("--begin")
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        run(args)
+    except (Exception, KeyboardInterrupt) as exc:  # noqa: BLE001 - redact operator and SSH input
+        sys.exit(
+            f"Application operation unconfirmed ({type(exc).__name__}). Inspect the stopped VM and its private receipt."
+        )
+
+
+if __name__ == "__main__":
+    main()

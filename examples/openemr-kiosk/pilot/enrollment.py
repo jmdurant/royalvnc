@@ -468,7 +468,7 @@ def verify_application(member, identity, address):
     check(result == "isolated", "Check online application isolation")
 
 
-def probe(member, identity, *, certificate=None):
+def wait_ready(member):
     vm = str(member.vmid)
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
@@ -495,6 +495,11 @@ def probe(member, identity, *, certificate=None):
         time.sleep(3)
     else:
         raise RuntimeError("Guest did not finish initialization")
+
+
+def probe(member, identity, *, certificate=None):
+    wait_ready(member)
+    vm = str(member.vmid)
     result = json.loads(
         output(
             "qm",

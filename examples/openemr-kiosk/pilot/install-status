@@ -1,0 +1,92 @@
+#!/bin/bash
+# Runs from private tmpfs on a freshly enrolled full clone.
+set -Eeuo pipefail
+trap 'echo "Install failed at $LINENO" >&2' ERR
+umask 077
+stage=$PWD
+[[ $stage == /run/dod-status-stage && $(findmnt -no FSTYPE -T "$stage") == tmpfs ]]
+[[ $(stat -c %u:%a "$stage") == 0:700 && $EUID == 0 ]]
+action=$1
+shift
+[[ $action == rehearse || $action == install ]]
+[[ $(hostname) == "$1" && $(cat /sys/class/dmi/id/product_uuid) == "$2" ]]
+[[ ! -e /etc/dod-revoked && ! -e /etc/dod-maintenance ]]
+[[ ! -e /etc/dod-kiosk/asset && ! -e /etc/dod-kiosk/launcher ]]
+[[ $(systemctl show dod-kiosk -p ActiveState --value) == inactive ]]
+[[ $(systemctl is-enabled dod-kiosk || :) == disabled ]]
+[[ $(find /srv/dod-web -name .dod-handoff -o -type l | wc -l) == 0 ]]
+[[ ! -e /usr/local/lib/dod-kiosk/deployment.json ]]
+[[ -s /srv/dod-web/index.html && -s /root/nb/guests.json ]]
+[[ $(stat -c %u:%a /etc/dod-kiosk) == 0:700 ]]
+base=/etc/dod-kiosk
+lib=/usr/local/lib/dod-kiosk
+web=/srv/dod-web
+units=/etc/systemd/system
+polkit=/etc/polkit-1/rules.d/50-dod-launch.rules
+saved=/root/dod-status-before
+for dir in "$base" "$lib" "$web"; do
+    [[ $(realpath "$dir") == "$dir" && $(stat -c %u "$dir") == 0 ]]
+    [[ $(stat -c %d "$dir") == $(stat -c %d /root) ]]
+done
+created=("$units"/dod-{kiosk.service.d,launch.service,launch.service.d,idle.service,idle.timer,guest-control.service,peer@.service,peer@guests.service.d} "$polkit")
+for path in "$saved" "$units/dod-guest-clinic.service" "$units/dod-peer@guests.service" "$units/dod-guest-control.service.d" "$units/dod-peer@.service.d" "$base/manager" "$base/manager-ca.pem" "$base/keep-running" "$base/idle" "${created[@]}"; do
+    [[ ! -e "$path" && ! -L "$path" ]]
+done
+! id dod-launch &>/dev/null || exit 1
+! getent group dod-launch >/dev/null || exit 1
+for unit in dod-launch dod-guest-control dod-peer@guests dod-idle.service dod-idle.timer; do
+    [[ $(systemctl show "$unit" -p LoadState --value) == not-found ]]
+done
+openssl verify -CAfile manager-ca.pem -verify_ip "$5" server.crt >/dev/null
+openssl x509 -in server.crt -pubkey -noout | cmp - <(openssl pkey -in server.key -pubout)
+mkdir -m700 "$saved"
+cp -a "$base" "$saved/config"
+cp -a "$lib" "$saved/lib"
+cp -a pilot/install-status "$saved/"
+sha256sum "$base"/{config,server.crt,server.key} "$web/index.html" > "$saved/before.sha256"
+restore() {
+    systemctl disable --now dod-launch.service dod-idle.timer dod-guest-control.service dod-peer@guests.service >/dev/null 2>&1 || :
+    for unit in dod-launch dod-kiosk dod-guest-control dod-peer@guests; do
+        ! systemctl is-active --quiet "$unit" || return 1
+    done
+    mkdir -m700 "$stage/restored"
+    mv "$base" "$stage/restored/config"
+    mv "$lib" "$stage/restored/lib"
+    mv "$saved/config" "$base"
+    mv "$saved/lib" "$lib"
+    if [[ -d $saved/web ]]; then
+        if [[ -d $web ]]; then mv "$web" "$stage/restored/web"; fi
+        mv "$saved/web" "$web"
+    fi
+    for path in "${created[@]}"; do
+        if [[ -e $path || -L $path ]]; then mv "$path" "$stage/restored/$(basename "$path")"; fi
+    done
+    systemctl daemon-reload
+    if id dod-launch &>/dev/null; then userdel dod-launch; fi
+    if getent group dod-launch >/dev/null; then groupdel dod-launch; fi
+    sha256sum -c --status "$saved/before.sha256"
+    mv "$saved" "$stage/restored/backup"
+}
+recover() {
+    code=$?
+    trap - EXIT
+    restore
+    exit "$code"
+}
+trap recover EXIT
+mv "$web" "$saved/web"
+install -d -m755 "$web"
+install -m644 index.html "$web/index.html"
+install -m600 config manager manager-ca.pem server.crt server.key "$base/"
+./pilot/install-profile
+python3 -B -m broker.assign install-guest assignment.json >/dev/null
+./pilot/install-network
+bash pilot/check-status-guest "$@" >/dev/null
+trap - EXIT
+if [[ $action == rehearse ]]; then
+    restore
+    echo restored
+else
+    sync
+    echo installed
+fi

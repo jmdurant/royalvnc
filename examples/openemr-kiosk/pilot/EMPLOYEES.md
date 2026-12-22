@@ -388,6 +388,36 @@ An employee uses the same bookmark and Google account for all assigned VMs. With
 
 The broker and reader support several grants. The live deployment still serves one OpenEMR VM. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. The [concurrent session exercise](../TESTING.md#december-22-secondary-application-vm) keeps Flutter open while testing a separate read-only application. Commission another application on a separate network before offering it to employees.
 
+### Install the Workspace status application
+
+Use [commission-status](commission-status) for a **single, newly appended** application on the dedicated full clone. This installs a small diagnostic web app with a live check of its own local server and screen size. It has no provider configuration or operator data. Use the separate [application instructions](#configure-a-second-application) for other software.
+
+Complete [enrollment](#sign-in-locally-and-reconnect-a-staged-guest), the operator review and the browser certificate preview. Leave the proposed assignment inactive, keep both VMs stopped and run the following from the kiosk checkout. Supply the candidate profile, exact application host label, private inventory basename and staged revision. For this transferred pilot, add `--controller-login` on each invocation. Omit that option when using a working operator token.
+
+```sh
+umask 077
+status_step() {
+    python3 -B pilot/commission-status "$@" --candidate "$CANDIDATE" \
+        --desktop "$LABEL" --inventory "$INVENTORY" --revision "$REVISION" --controller-login
+}
+status_step rehearse
+# Compare the action, VM and source digest. Use the review digest from this command.
+status_step rehearse --begin "$REHEARSAL_REVIEW"
+status_step install
+# Check the source digest still matches the rehearsal.
+status_step install --begin "$INSTALL_REVIEW"
+status_step verify
+status_step verify --begin "$VERIFY_REVIEW"
+```
+
+The commands run the roster plan, compare employee eligibility and the full clone record, check the manager issuer and match the stopped NetBird peer. Each action has its own review digest. Rehearsal installs and restores the preexisting guest files before shutdown. Installation retains a private backup in the guest at `/root/dod-status-before` and a public certificate and private assignment receipt on the manager at `/root/dod-full-clones/<vmid>/status.json`. The private key stays in the guest. The application leaf lasts 90 days. The current primary renewal tool does not renew this additional leaf.
+
+Verify performs a fresh boot with the permanent guest services and a temporary controller-only bridge. Compare the two certificate fingerprints. The assigned employee must still be denied while the roster is inactive. After installation use `verify` for further pre-release checks on the same source tree. The unassigned guest guards in `setup-desktops` intentionally reject a commissioned VM.
+
+If a command stops midway, check the VM and private receipt first. Do not repeat enrollment, replace keys, delete the rollback folder or load the roster to clear an error. The rehearsal tests an orderly restore. A loss of power during installation requires inspecting the original guest files and any partial service configuration before recovery. Keep the installed site active on the primary profile until the [coordinated change](#load-verify-and-release-an-application-assignment).
+
+The [recorded trial](../TESTING.md#december-22-retained-application-installation-and-rollback) includes the installed VM and a separate Chrome page test. Repeat the page test with `CHROME_BIN` and `puppeteer-core` available to `node tests/application-status.cjs`.
+
 ### Configure a second application
 
 1. Keep the primary OpenEMR desktop. Add an entry to the site profile's `additional_desktops` array. For a named application use `application` in place of `provider_client`. Supply a distinct VM, address, host label and NetBird group. Use a short unique display name. These sample values are illustrative.

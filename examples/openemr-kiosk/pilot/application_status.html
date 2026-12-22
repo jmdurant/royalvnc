@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>@APPLICATION@</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef4f5;color:#153642;font:18px/1.5 system-ui,sans-serif}
+main{max-width:880px;padding:7vh 5vw;margin:auto}
+header,li{display:flex;align-items:center;justify-content:space-between;gap:18px}
+header{font-size:15px;color:#49646d}h1{font-size:clamp(30px,4vw,44px);margin:14px 0 4px;letter-spacing:-1px}
+section{background:white;padding:12px 28px 20px;border:1px solid #cddcde;border-radius:16px;margin:24px 0}
+ul{padding:0;margin:0}li{border-bottom:1px solid #e1e9ea;padding:15px 0}
+strong{color:#086757}p{margin:8px 0}small{display:block;margin-top:18px;color:#48636d}
+button{font:inherit;border:0;border-radius:9px;padding:9px 18px;background:#09675d;color:white;cursor:pointer}
+button:focus-visible{outline:3px solid #064e89;outline-offset:4px}button:disabled{opacity:.6}
+</style>
+<main>
+<header><b>DesktopOnDemand</b><span>Application desktop</span></header>
+<h1>@APPLICATION@</h1>
+<p>Check the browser and web service running on this desktop.</p>
+<section>
+<ul>
+<li>Desktop browser <strong>Running</strong></li>
+<li>Local web service <strong id="result" role="status">Checking…</strong></li>
+<li>Display size <strong id="size"></strong></li>
+</ul>
+<small id="when"></small>
+</section>
+<button type="button" id="refresh">Check again</button>
+<small>This check covers this desktop only. To return to your other applications, end this session and reopen your workspace bookmark.</small>
+</main>
+<script>
+const showSize = () => document.getElementById('size').textContent = innerWidth + ' × ' + innerHeight;
+addEventListener('resize', showSize);
+showSize();
+const refresh = document.getElementById('refresh');
+async function check() {
+    refresh.disabled = true;
+    const result = document.getElementById('result');
+    result.textContent = 'Checking…';
+    let ok = false;
+    try {
+        const response = await fetch('./index.html', {
+            method:'HEAD',cache:'no-store',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(4000)
+        });
+        ok = response.ok && response.headers.get('content-type')?.startsWith('text/html');
+    } catch {}
+    result.textContent = ok ? 'Responding' : 'Unavailable';
+    result.style.color = ok ? '#086757' : '#a62d1f';
+    document.getElementById('when').textContent = 'Last checked ' + new Date().toLocaleString();
+    refresh.disabled = false;
+}
+refresh.addEventListener('click', check);
+check();
+</script>
+</html>

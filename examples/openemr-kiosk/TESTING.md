@@ -1,5 +1,15 @@
 # OpenEMR workspace test record
 
+## December 22 retained application installation and rollback
+
+The staged application [reconnected on its original full clone](#december-22-application-isolation-during-reconnect). Its base image already contained a Flutter web tree including an OAuth callback. The [status installer](pilot/EMPLOYEES.md#install-the-workspace-status-application) moves that tree into a root-only backup and serves only the dedicated status page. This application shows the current viewport and checks its own loopback web service. Employee sessions never receive the operator report.
+
+On VM 124 the installer generated the guest key locally, obtained a single-address server certificate from the manager and installed the checked application assignment, Directory enforcement, launcher, idle timer, NetBird services and per-guest profile. The rehearsal checked HTTPS on the launcher and verified the broker refused both guest renewal and clinical handoff. It restored the original configuration, certificate, key, web tree and launcher files, removed the added services and repeated the online isolation check.
+
+The retained installation passed with the same source digest. After shutdown, a new boot started the installed services without the enrollment helper or a new setup key. The controller confirmed the same peer, the launcher presented the same CA-verified certificate and refused an unsigned request, and the broker again returned HTTP 403 for both requests. The guest stayed idle with the kiosk stopped. The manager kept the installation receipt. Both VMs were stopped after the test and the temporary relay namespace, bridge and permanent network pin were absent. Live checks passed for the one active assignment and all five signed-out routes.
+
+Chrome on the Mac loaded the rendered status page on loopback. The initial keyboard test assumed the button kept focus while disabled. Explicitly focusing it before Enter exercised keyboard retry after HTTP 503. Recovery, resize, the narrow viewport and the absence of cookies on the service checks passed. This is a separate page test. No employee launched the installed application in this trial. The permanent manager network, multi-desktop routes, chooser, independent withdrawal and physical devices still need verification.
+
 ## December 22 application isolation during reconnect
 
 Reconnected the staged [full clone](#december-22-persistent-enrollment-and-roster-plan) for a third time using its own stored NetBird identity. Verified the controller’s client flags offline and online. The controller reported that its firewall was enabled and client and server routes, DNS configuration, built-in SSH and VNC servers and remote jobs were disabled.

@@ -19,39 +19,10 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
+from pilot.application_bundle import GUEST_FILES as COMMON_FILES
 from pilot.guest_network import check, output
 
-GUEST_FILES = [
-    "start",
-    "endpoint.py",
-    "browser-access",
-    "tests/secondary_guest",
-    "pilot/deployment.py",
-    "pilot/install-profile",
-    "broker/assign.py",
-    "broker/assignment.py",
-    "proxmox/desktop.py",
-    "proxmox/provision.py",
-    "maintenance/identity.py",
-    "maintenance/guest.py",
-    "ec2/desktop.py",
-    "access/guest.conf",
-    "access/mode",
-    "access/install",
-    "launcher/install",
-    "launcher/launcher.py",
-    "launcher/launch.html",
-    "launcher/capture.py",
-    "launcher/desktop_request.py",
-    "launcher/idle.py",
-    "launcher/access_check.py",
-    "launcher/dod-launch.service",
-    "launcher/dod-launch.rules",
-    "launcher/managed.conf",
-    "launcher/dod-idle.service",
-    "launcher/dod-idle.timer",
-    "launcher/serve-launcher",
-]
+GUEST_FILES = [*COMMON_FILES, "tests/secondary_guest"]
 # These host routes exist only inside the test namespace and disposable guest.
 MANAGER, PROXY, GUEST = ("100.64.0." + str(i) for i in (21, 22, 23))
 UID = "123456"

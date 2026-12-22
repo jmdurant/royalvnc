@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
+from pilot import application_vm
 from pilot import peer_tls as tls
 
 
@@ -59,6 +60,33 @@ class PeerTLSTests(unittest.TestCase):
                 x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False
             )
         return builder.sign(self.key, hashes.SHA256())
+
+    def test_issue_application_leaf(self):
+        root = tls.issue(self.ca, self.key, self.now, 365)
+        public = self.leaf_key.public_key().public_bytes(
+            tls.PEM, tls.serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        pem = application_vm.issue(root, self.key, public, self.ip, self.now)
+        leaf = tls.cert(pem)
+        tls.validate(root, leaf, self.ip, self.now)
+        self.assertEqual(leaf.public_key(), self.leaf_key.public_key())
+        self.assertNotIn(b"PRIVATE KEY", pem)
+        for ca, signer, body, address in [
+            (self.ca, self.key, public, self.ip),
+            (root, self.leaf_key, public, self.ip),
+            (root, self.key, public + b"extra", self.ip),
+            (root, self.key, public, "192.0.2.1"),
+            (
+                root,
+                self.key,
+                self.key.public_key().public_bytes(
+                    tls.PEM, tls.serialization.PublicFormat.SubjectPublicKeyInfo
+                ),
+                self.ip,
+            ),
+        ]:
+            with self.assertRaises(ValueError):
+                application_vm.issue(ca, signer, body, address, self.now)
 
     def test_overlap_and_identity(self):
         new = tls.issue(self.ca, self.key, self.now, 730)
