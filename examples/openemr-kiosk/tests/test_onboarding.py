@@ -22,6 +22,8 @@ from pilot import (
     admin_inventory,
     deployment,
     employees,
+    enrollment,
+    guest_network,
     registration,
     roster,
 )
@@ -246,6 +248,112 @@ class OnboardingTests(unittest.TestCase):
         )
         self.assertEqual(data.get("can_stage", False), limit == 2)
         return {"revision": data["revision"]}
+
+    def test_from_stopped_vms_to_private_inventory_and_inactive_roster(self):
+        frontend = self.hardware[340]["proxy"]
+        members = self.candidate.profiles()[1:]
+        networks = [
+            guest_network.GuestNetwork(self.candidate, m.desktop) for m in members
+        ]
+        api = employees.provider().api
+        machine = api.request.side_effect
+        rights = {"VM.Audit": 1, "VM.PowerMgmt": 1, "VM.GuestAgent.Audit": 1}
+
+        def read(method, path):
+            if path.startswith("/access/permissions?path="):
+                return {path.split("=")[1]: rights}
+            if path.endswith("/status/current"):
+                return {"status": "stopped", "maxmem": 1024**3, "mem": 0, "cpus": 1}
+            return machine(method, path)
+
+        def inspect(m):
+            return {
+                "vmid": m.vmid,
+                "uuid": self.hardware[m.vmid]["uuid"],
+                "config": "checked",
+            }
+
+        api.request.side_effect = read
+        self.enterContext(
+            patch.multiple(
+                enrollment,
+                INPUTS=self.inputs,
+                inspect_clone=inspect,
+                proxy_address=lambda: frontend,
+                power=lambda _: "status: running",
+                controller_only=Mock(),
+            )
+        )
+        self.enterContext(patch.object(prewarm, "resources", return_value=(4500, 4)))
+        self.enterContext(
+            patch.object(
+                prewarm,
+                "limits",
+                return_value={
+                    "max_running": 3,
+                    "reserve_mib": 1024,
+                    "overhead_mib": 128,
+                },
+            )
+        )
+        approved = enrollment.review(self.site, self.candidate)
+        for change in ({"VM.Config.Network": 1}, {"VM.PowerMgmt": 0}):
+            with patch.dict(rights, change), self.assertRaises(ValueError):
+                enrollment.review(self.site, self.candidate)
+        with (
+            patch.object(prewarm, "resources", return_value=(1900, 4)),
+            self.assertRaises(ValueError),
+        ):
+            enrollment.review(self.site, self.candidate)
+
+        def capture():
+            return enrollment.capture(self.site, self.candidate, approved, networks)
+
+        for peer in (
+            frontend,
+            self.hardware[341]["peer"],
+            self.hardware[340]["peer"],
+            "10.1.2.3",
+        ):
+            with (
+                patch.dict(self.hardware[342], {"peer": peer}),
+                self.assertRaises(ValueError),
+            ):
+                capture()
+        with patch.dict(approved, {"assignments": []}), self.assertRaises(ValueError):
+            capture()
+        data = capture()
+        self.assertEqual(
+            data["desktops"],
+            {
+                "next": {**self.hardware[341], "registration": "prepare"},
+                "records": self.hardware[342],
+            },
+        )
+        name = enrollment.publish(data)
+        self.assertEqual(enrollment.publish(data), name)
+        self.assertEqual(roster.private(self.inputs / name), data)
+        self.review.enrollment = name
+        with patch.object(
+            registration, "prepare", return_value={"next": self.registrations[1]}
+        ) as prepare:
+            with (
+                patch.dict(self.users["211"], {"isEnrolledIn2Sv": False}),
+                self.assertRaises(admin.TwoStepRequired),
+            ):
+                self.save()
+            prepare.assert_not_called()
+            self.assertFalse(self.output.exists())
+            staged = self.review.stage(self.save())
+            prepare.assert_called_once()
+        self.assertEqual(staged["count"], 2)
+        self.assertEqual(
+            assignment.directory(self.first / "assignments", self.entry), self.base
+        )
+        (self.inputs / name).write_text("{}")
+        with self.assertRaises(ValueError):
+            enrollment.publish(data)
+        self.assertEqual((self.inputs / name).read_text(), "{}")
 
     def test_private_additions_for_clinic_and_application(self):
         request = self.save()

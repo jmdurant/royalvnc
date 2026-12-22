@@ -244,6 +244,7 @@ class SecondaryTests(unittest.TestCase):
         clone = {
             "name": self.member.guest,
             "digest": "revision",
+            "smbios1": "uuid=" + str(uuid4()),
             "net0": "virtio=BC:24:11:12:34:02,bridge=vmbr1",
         }
         api = Mock()
@@ -272,6 +273,12 @@ class SecondaryTests(unittest.TestCase):
     def test_staged_clone_requires_matching_readback(self):
         api = self.api(ipconfig0="ip=dhcp")
         with self.assertRaises(ValueError):
+            provision.provision(api, self.args)
+        api.task.assert_called_once()
+
+    def test_refuse_replaced_clone_when_recording_identity(self):
+        api = self.api(smbios1="uuid=" + str(uuid4()))
+        with self.assertRaisesRegex(RuntimeError, "UUID"):
             provision.provision(api, self.args)
         api.task.assert_called_once()
 

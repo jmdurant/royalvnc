@@ -13,6 +13,7 @@ import stat
 import sys
 import time
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
 
 class APIError(RuntimeError):
@@ -202,7 +203,10 @@ def provision(api, args):
         if (saved.get("name") != name or saved.get("net0") != values["net0"]
                 or api.request("GET", vm + "/status/current")["status"] != "stopped"):
             raise RuntimeError("Check secondary VM identity, MAC and power state")
-        print(f"VM {new} staged and stopped. Verify the private bridge before starting.")
+        identity, = [field[5:] for field in saved["smbios1"].split(",") if field.startswith("uuid=")]
+        if not UUID(identity).int or clone["smbios1"] != saved["smbios1"]:
+            raise RuntimeError("Check clone UUID before enrollment")
+        print(f"VM {new} staged and stopped. UUID {UUID(identity)}. Compare with setup-desktops before starting.")
         return
     api.task(node, vm + "/status/start")
     print(f"VM {new} running. Waiting for the guest agent.", flush=True)

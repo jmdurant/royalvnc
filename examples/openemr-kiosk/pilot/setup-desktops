@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Set up unassigned desktops using the operator's pinned manager connection."""
+
+import argparse
+import io
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from threading import Thread
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from pilot import admin, deployment, workspace
+
+
+def lab(app, label, reserve):
+    bundle = io.BytesIO()
+    with tarfile.open(fileobj=bundle, mode="w") as archive:
+        for name in (
+            "tests/check_enrollment.py",
+            "tests/clinic_guests.py",
+            "tests/secondary_vm.py",
+            "pilot/enrollment.py",
+        ):
+            archive.add(ROOT / name, arcname=name, recursive=False)
+    command = r"""
+set -euo pipefail
+cd /opt/dod-workspace
+umask 077
+test "$(/usr/bin/python3 -B -c 'from pilot import deployment as d; print(d.load(d.MANAGER,owner=0).fingerprint())')" = "$3"
+stage=$(mktemp -d /root/dod-setup-test.XXXXXXXX)
+tar -xf - --no-same-owner -C "$stage"
+name=$(basename "$stage")
+echo "Private test log $stage/check.log"
+systemd-run --unit="$name" --working-directory="$stage" --property=UMask=0077 \
+  --property=StandardOutput=append:"$stage/check.log" --property=StandardError=inherit \
+  --setenv=PYTHONPATH="$stage:$stage/tests:/opt/dod-workspace" \
+  /usr/bin/python3 -Bu tests/check_enrollment.py "$1" "$2"
+"""
+    subprocess.run(
+        [
+            *app.manager_ssh(),
+            app.cfg.node,
+            shlex.join(
+                [
+                    "sudo",
+                    "-n",
+                    "bash",
+                    "-ec",
+                    command,
+                    "--",
+                    label,
+                    str(reserve),
+                    app.cfg.fingerprint(),
+                ]
+            ),
+        ],
+        input=bundle.getvalue(),
+        check=True,
+        timeout=35,
+    )
+
+
+def receive(proc):
+    line = proc.stdout.readline(2048)
+    if not line.endswith(b"\n"):
+        raise RuntimeError("Check the manager log and VM state")
+    result = json.loads(line, object_pairs_hook=deployment.unique)
+    if not isinstance(result, dict):
+        raise TypeError("Invalid enrollment response")
+    return result
+
+
+def send(proc, text):
+    proc.stdin.write((text + "\n").encode())
+    proc.stdin.flush()
+
+
+def stage(path, inventory):
+    review = admin.Review(candidate=path, enrollment=inventory)
+    with admin.Console(review) as server:
+        if not admin.webbrowser.open(
+            "http://" + server.authority + "/#" + server.key, new=1
+        ):
+            raise RuntimeError("Cannot open the local review screen")
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            input(
+                "Finish staging on the admin screen, then press Return to stop setup. "
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def exchange(proc, app, path, candidate, review, reserve):
+    cfg = app.cfg
+    members = candidate.profiles()[len(cfg.profiles()) :]
+    ids = [m.vmid for m in members]
+    send(
+        proc,
+        json.dumps(
+            {
+                "candidate": candidate.settings(),
+                "current": cfg.fingerprint(),
+                "review": review,
+                "reserve": reserve,
+            }
+        ),
+    )
+    if review is None:
+        reply = receive(proc)
+        guests = reply.get("guests", [])
+        if (
+            [row["vmid"] for row in guests] != ids
+            or any(str(UUID(row["uuid"])) != row["uuid"] for row in guests)
+            or not re.fullmatch("[0-9a-f]{64}", reply.get("review", ""))
+        ):
+            raise ValueError("Check manager VM review")
+        print(
+            "Compare the stopped clones against the provisioning records before starting."
+        )
+        for row in guests:
+            print("VM", row["vmid"], "UUID", row["uuid"])
+        print("Review digest", reply["review"])
+        return
+    for m in members:
+        if receive(proc) != {"ready": m.vmid}:
+            raise RuntimeError("Check temporary setup network")
+        print(
+            "VM",
+            m.vmid,
+            "verified controller",
+            m.controller_origin,
+            "for",
+            m.peer_prefix + "-guests",
+        )
+    if receive(proc) != {"action": "enroll"}:
+        raise RuntimeError("Check setup state")
+    print(
+        "Enroll the guest peers using the trusted guest console. Keep setup keys out of this window."
+    )
+    if (
+        input(
+            "Enter read after all peers are connected, or press Return to shut them down. "
+        )
+        == "read"
+    ):
+        if deployment.load() != cfg or deployment.load(path) != candidate:
+            raise ValueError("Profile changed")
+        send(proc, "read")
+        result = receive(proc)
+        name = result.get("inventory", "")
+        if result.get("count") != len(ids) or not re.fullmatch(
+            r"setup-[a-f0-9]{32}\.json", name
+        ):
+            raise ValueError("Unexpected manager inventory")
+        print("Private inventory", name)
+        if deployment.load() != cfg or deployment.load(path) != candidate:
+            raise ValueError("Profile changed")
+        stage(path, name)
+    send(proc, "stop")
+    if receive(proc) != {"stopped": True}:
+        raise RuntimeError("Confirm setup VMs have stopped")
+    print("Setup VMs stopped and temporary networks removed. No roster activated.")
+
+
+def run(app, path, review, reserve):
+    cfg = app.cfg
+    candidate = deployment.load(path)
+    if candidate.profiles()[: len(cfg.profiles())] != cfg.profiles() or len(
+        candidate.profiles()
+    ) <= len(cfg.profiles()):
+        sys.exit("Append at least one new desktop to the current profile.")
+    source = (ROOT / "pilot/enrollment.py").read_bytes()
+    loader = f"import sys; exec(compile(sys.stdin.buffer.read({len(source)}), 'enrollment.py', 'exec'))"
+    remote = "cd /opt/dod-workspace && " + shlex.join(
+        ["sudo", "-n", "/usr/bin/python3", "-Bu", "-c", loader]
+    )
+    with subprocess.Popen(
+        [*app.manager_ssh(), cfg.node, remote],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    ) as proc:
+        try:
+            proc.stdin.write(source)
+            exchange(proc, app, path, candidate, review, reserve)
+        finally:
+            # EOF requests orderly shutdown, including on Ctrl-C. Drain the
+            # confirmation before closing the SSH output and never force-stop.
+            proc.stdin.close()
+            proc.stdout.read()
+        if proc.wait():
+            raise RuntimeError("Review manager output and guest state before retrying")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--lab", metavar="LABEL")
+    mode.add_argument("--candidate", type=Path)
+    parser.add_argument("--begin", metavar="REVIEW")
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.begin is not None and (
+        not args.candidate or not re.fullmatch("[0-9a-f]{64}", args.begin)
+    ):
+        parser.error("Use --begin with a candidate and its full review digest")
+    cfg = deployment.load()
+    app = workspace.Workspace(cfg)
+    capacity = app.storage()
+    reserve = capacity["reserve_mib"]
+    if min(capacity["manager_mib"], capacity["mac_mib"]) <= reserve:
+        sys.exit("Check the disk space reserve before enrollment.")
+    if args.lab is not None:
+        if not re.fullmatch(deployment.LABEL, args.lab) or args.lab == cfg.desktop:
+            parser.error("Choose the retained lab application")
+        lab(app, args.lab, reserve)
+    else:
+        run(app, args.candidate, args.begin, reserve)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (EOFError, KeyboardInterrupt):
+        sys.exit(
+            "Setup interrupted. Verify VM shutdown and relay removal on the manager."
+        )
+    except (
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+        subprocess.SubprocessError,
+    ) as exc:
+        sys.exit(
+            f"Setup failed ({type(exc).__name__}). Check manager output and guest state before retrying."
+        )
