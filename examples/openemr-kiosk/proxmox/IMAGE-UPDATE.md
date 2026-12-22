@@ -320,3 +320,20 @@ python3 -B tests/debian_review.py "$DEBIAN_REPORT" "$CANDIDATE_PIN" "$PROOF_PIN"
 The report checks all three boots against the pinned before and after inventories, the selected EFI payload, the original plan and the same provider build. It lists every known-exploited source match and non-kernel source match with a listed fix. Review each version with its exact binary owners. `source` identifies the source package, while `built-using` identifies an input named by a binary. A listed fix for a compiler can require a new binary build. `newer_available` compares the binary to the two checked Debian indexes, without checking whether a newer build contains the fix. Review kernel counts separately for the running and fallback versions.
 
 An empty owner list, an absent index record or a source missing from the tracker leaves an evidence gap. Check separate vendors such as Selkies, consult the Debian tracker and preserve the raw records. Never remove a finding or disable a fleet check to accept an image. The report describes a point in time. Require fresh [live checks](../maintenance/README.md#replace-one-workspace) before any replacement.
+
+### Retain a verified copy of the test records
+
+For an uninterrupted build, keep the manager runner and also save a copy of its 16 review files on the pilot Mac. Use the previously reviewed candidate and proof pins. Set `RUNNER` to the private manager directory printed during transfer. After reading the final PASS and checking all guests have stopped, run this from the Mac kiosk checkout.
+
+```sh
+python3 -B -m pilot.image_evidence "$CANDIDATE_PIN" "$PROOF_PIN" --collect "$RUNNER"
+```
+
+Keep the printed directory name and manifest hash separately. The [collector](../pilot/image_evidence.py) uses the deployed manager SSH pin and accepts only the four step logs, three installation receipts, the review, the boot inputs, the clone record and the three pairs of boot and scan records. It saves those files under `image-reviews/` in the private Application Support directory. There are no guest disks, credentials or clinic exports in this file list. Treat inventories and logs as private. A build that needed a separate recovery command requires manual review and cannot be recorded as uninterrupted.
+
+Use the following to verify the saved records later with the manager offline. It compares the hashes and the review against the archived scan, then reports each boot's browser timings. It cannot rerun an appointment, verify an employee sign-in or check for newly published advisories.
+
+```sh
+python3 -B -m pilot.image_evidence "$CANDIDATE_PIN" "$PROOF_PIN" \
+  --verify "$EVIDENCE_NAME" "$MANIFEST_PIN"
+```
