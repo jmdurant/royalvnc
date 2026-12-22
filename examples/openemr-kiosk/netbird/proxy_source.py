@@ -4,6 +4,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -259,6 +260,164 @@ def source_args(cfg, token):
     return args
 
 
+READER = "reader.json"
+VOLUME = "dod-netbird-pilot_data"
+UID = "65534:65534"
+LIMITS = [
+    "--pull=never",
+    "--network=none",
+    "--read-only",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--memory=96m",
+    "--pids-limit=20",
+    "--user=" + UID,
+    "--mount",
+    f"type=volume,src={VOLUME},dst=/data,readonly,volume-nocopy",
+]
+IDLE = ["/usr/bin/sleep", "infinity"]
+
+
+def verify_helper(info, identity, image, profile, *, running=True):
+    """Pin the idle container by ID, not by its recyclable name."""
+    host, cfg = info["HostConfig"], info["Config"]
+    (mount,) = info["Mounts"]
+    if not (
+        re.fullmatch("[0-9a-f]{64}", identity)
+        and info["Id"] == identity
+        and info["Image"] == image.split("@")[1]
+        and cfg["Image"] == image
+        and cfg["Labels"]["dod.reader.profile"] == profile
+        and cfg["User"] == UID
+        and cfg["Cmd"] == IDLE
+        and not cfg.get("Entrypoint")
+        and host["NetworkMode"] == "none"
+        and not host["Privileged"]
+        and host["ReadonlyRootfs"]
+        and host["CapDrop"] == ["ALL"]
+        and not host.get("CapAdd")
+        and host["SecurityOpt"] == ["no-new-privileges"]
+        and host["RestartPolicy"]["Name"] == "unless-stopped"
+        and host["Memory"] == 96 * 1024**2
+        and host["PidsLimit"] == 20
+        and mount["Type"] == "volume"
+        and mount["Name"] == VOLUME
+        and mount["Destination"] == "/data"
+        and mount["RW"] is False
+        and (not running or info["State"]["Status"] == "running")
+    ):
+        raise ValueError("Unexpected reader configuration")
+
+
+def helper(identity, image, profile, *, running=True):
+    if not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity):
+        raise ValueError("Invalid reader ID")
+    (info,) = json.loads(
+        subprocess.check_output(["docker", "container", "inspect", identity], timeout=3)
+    )
+    verify_helper(info, identity, image, profile, running=running)
+    return identity
+
+
+def query(image, args, timing, identity=None):
+    # Execute the checked-out reader afresh. No host source directory, tokens,
+    # identity records or database connections persist in the idle process.
+    prefix = (
+        ["docker", "exec", "-i", identity]
+        if identity
+        else ["docker", "run", "-i", "--rm", *LIMITS, image]
+    )
+    return subprocess.check_output(
+        [
+            *prefix,
+            "/usr/local/bin/python",
+            "-IB",
+            "-",
+            "times" if timing else "routes",
+            *args,
+        ],
+        input=Path(__file__).read_bytes(),
+        timeout=7 if identity else 10,
+    )
+
+
+def configure_reader(remove=False):
+    import demo
+    import retained_proxy
+
+    import pilot
+
+    os.umask(0o077)
+    cfg = pilot.profile()
+    profile = cfg.fingerprint()
+    path = pilot.PRIVATE / READER
+    if remove:
+        identity = helper(
+            pilot.check_private(path)["id"], demo.PYTHON, profile, running=False
+        )
+        subprocess.run(
+            ["docker", "rm", "-f", identity],
+            check=True,
+            timeout=30,
+            stdout=subprocess.DEVNULL,
+        )
+        path.unlink()
+        return
+    if path.exists() or path.is_symlink():
+        raise ValueError("Reader already configured")
+    args = source_args(cfg, pilot.check_private(retained_proxy.TOKEN))
+    identity = subprocess.check_output(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            "dod-route-reader-" + profile[:16],
+            "--label",
+            "dod.reader.profile=" + profile,
+            "--restart=unless-stopped",
+            *LIMITS,
+            demo.PYTHON,
+            *IDLE,
+        ],
+        text=True,
+        timeout=45,
+    ).strip()
+    if not re.fullmatch("[0-9a-f]{64}", identity):
+        raise ValueError("Missing new reader identity")
+    try:
+        helper(identity, demo.PYTHON, profile)
+        report = json.loads(query(demo.PYTHON, args, False, identity))
+        validate_report(cfg, report)
+        if not all(report["owners"].values()):
+            raise ValueError("Missing membership")
+        tmp = path.with_suffix(".next")
+        with tmp.open("x") as stream:
+            json.dump({"id": identity}, stream)
+        try:
+            os.link(tmp, path)
+        finally:
+            tmp.unlink()
+    except BaseException:
+        subprocess.run(
+            ["docker", "rm", "-f", identity],
+            check=False,
+            timeout=30,
+            stdout=subprocess.DEVNULL,
+        )
+        raise
+
+
+def validate_report(cfg, report):
+    peers = {m.peer_prefix + "-guests" for m in cfg.profiles()}
+    if (
+        report.keys() != {"ip", "peers", "owners", "nonce"}
+        or report["peers"].keys() != peers
+        or report["owners"].keys() != peers
+    ):
+        raise ValueError("Incomplete controller report")
+
+
 def lookup(timing=False):
     import demo
     import retained_proxy
@@ -267,48 +426,25 @@ def lookup(timing=False):
 
     cfg = pilot.profile()
     args = source_args(cfg, pilot.check_private(retained_proxy.TOKEN))
-    source = subprocess.check_output(
-        [
-            "docker",
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "--read-only",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--memory=96m",
-            "--pids-limit=20",
-            "-v",
-            "dod-netbird-pilot_data:/data:ro",
-            "-v",
-            str(Path(__file__).resolve()) + ":/reader.py:ro",
-            demo.PYTHON,
-            "python",
-            "-B",
-            "/reader.py",
-            "times" if timing else "routes",
-            *args,
-        ],
-        timeout=10,
-        text=True,
-    ).strip()
+    path = pilot.PRIVATE / READER
+    identity = None
+    if path.exists() or path.is_symlink():
+        identity = helper(
+            pilot.check_private(path)["id"], demo.PYTHON, cfg.fingerprint()
+        )
+    source = query(demo.PYTHON, args, timing, identity)
     if timing:
         print(json.dumps(json.loads(source)))
         return
     report = json.loads(source)
-    peers = {m.peer_prefix + "-guests" for m in cfg.profiles()}
-    if (
-        report.keys() != {"ip", "peers", "owners", "nonce"}
-        or report["peers"].keys() != peers
-        or report["owners"].keys() != peers
-    ):
-        raise ValueError("Incomplete controller report")
+    validate_report(cfg, report)
     print(json.dumps({"profile": cfg.fingerprint(), **report}))
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["source"]:
+    if sys.argv[1:] in (["install-reader"], ["remove-reader"]):
+        configure_reader(sys.argv[1] == "remove-reader")
+    elif sys.argv[1:] == ["source"]:
         lookup()
     elif sys.argv[1:] == ["logins"]:
         lookup(timing=True)

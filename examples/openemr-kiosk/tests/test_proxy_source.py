@@ -6,8 +6,106 @@ import json
 import sqlite3
 import unittest
 from contextlib import closing
+from copy import deepcopy
+from unittest.mock import patch
 
 from netbird import proxy_source
+
+
+class ReaderTests(unittest.TestCase):
+    def test_reader_requires_exact_isolation_and_identity(self):
+        identity, profile, digest = "a" * 64, "b" * 64, "sha256:" + "c" * 64
+        image = "python@" + digest
+        info = {
+            "Id": identity,
+            "Image": digest,
+            "State": {"Status": "running"},
+            "Config": {
+                "Image": image,
+                "Labels": {"dod.reader.profile": profile},
+                "User": "65534:65534",
+                "Cmd": ["/usr/bin/sleep", "infinity"],
+            },
+            "HostConfig": {
+                "NetworkMode": "none",
+                "ReadonlyRootfs": True,
+                "CapDrop": ["ALL"],
+                "Privileged": False,
+                "SecurityOpt": ["no-new-privileges"],
+                "PidsLimit": 20,
+                "Memory": 96 * 1024**2,
+                "RestartPolicy": {"Name": "unless-stopped"},
+            },
+            "Mounts": [
+                {
+                    "Type": "volume",
+                    "Name": proxy_source.VOLUME,
+                    "RW": False,
+                    "Destination": "/data",
+                }
+            ],
+        }
+        proxy_source.verify_helper(info, identity, image, profile)
+        for path, value in (
+            (("Id",), "d" * 64),
+            (("Image",), "other"),
+            (("State", "Status"), "exited"),
+            (("Config", "Labels", "dod.reader.profile"), "other"),
+            (("Config", "User"), "0"),
+            (("Config", "Entrypoint"), ["sh"]),
+            (("HostConfig", "NetworkMode"), "bridge"),
+            (("HostConfig", "CapAdd"), ["SYS_ADMIN"]),
+            (("HostConfig", "Privileged"), True),
+            (("HostConfig", "ReadonlyRootfs"), False),
+            (("HostConfig", "SecurityOpt"), []),
+            (("Mounts", 0, "Name"), "other"),
+            (("Mounts", 0, "RW"), True),
+            (("Mounts",), info["Mounts"] * 2),
+        ):
+            with self.subTest(path=path):
+                changed = deepcopy(info)
+                item = changed
+                for key in path[:-1]:
+                    item = item[key]
+                item[path[-1]] = value
+                with self.assertRaises(ValueError):
+                    proxy_source.verify_helper(changed, identity, image, profile)
+
+    def test_fresh_interpreter_each_time_and_no_fallback_on_failure(self):
+        identity = "d" * 64
+        with patch.object(
+            proxy_source.subprocess,
+            "check_output",
+            side_effect=[b"1", b"2", OSError, b"3"],
+        ) as call:
+            for expected in (b"1", b"2"):
+                self.assertEqual(
+                    proxy_source.query("image", ["test"], False, identity), expected
+                )
+                self.assertEqual(
+                    call.call_args.args[0],
+                    [
+                        "docker",
+                        "exec",
+                        "-i",
+                        identity,
+                        "/usr/local/bin/python",
+                        "-IB",
+                        "-",
+                        "routes",
+                        "test",
+                    ],
+                )
+                self.assertIn(b"mode=ro", call.call_args.kwargs["input"])
+            with self.assertRaises(OSError):
+                proxy_source.query("image", ["test"], False, identity)
+            self.assertEqual(call.call_count, 3)
+            self.assertEqual(proxy_source.query("image", ["test"], True), b"3")
+            cmd = call.call_args.args[0]
+            self.assertIn("--network=none", cmd)
+            self.assertIn("--user=65534:65534", cmd)
+            self.assertIn("times", cmd)
+            self.assertNotIn("-v", cmd)
 
 
 class ProxySourceTests(unittest.TestCase):

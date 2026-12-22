@@ -26,9 +26,8 @@ stage=$(mktemp -d "$HOME/.dod-route-check.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 tar --no-same-owner -xf - -C "$stage"
 cd "$stage"
-# The unprivileged container binds just this source file. The temporary
-# directory remains 0700, and the configuration and credentials remain private.
-chmod 0644 controller/proxy_source.py
+# The unprivileged helper gets the reader code over stdin. It has no bind
+# mount of the controller directory or its credentials.
 cp "$source_dir/deployment.json" deployment.json
 ln -s "$source_dir/private" controller/private
 cp deployment.json deployment.py controller/
@@ -83,7 +82,7 @@ if changed:
     print("Reader backup:",backup.name,file=sys.stderr)
 try:
     for name in changed:
-        Path(name).chmod(0o644 if name=="proxy_source.py" else 0o600)
+        Path(name).chmod(0o600)
         os.replace(name,root/name)
         installed.append(name)
     result=subprocess.check_output([sys.executable,"-B","proxy_source.py","source"],cwd=root,timeout=18)

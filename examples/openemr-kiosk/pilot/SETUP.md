@@ -401,7 +401,7 @@ Use pinned SSH to stage the new Mac `$BASE/deployment.json` privately on the con
 
 ## Install the private NetBird reverse proxy
 
-Use the dedicated NetBird 0.85.2 controller and its existing volume. Copy `netbird/{pilot.py,demo.py,connector_redirect.py,proxy_check.py,retained_proxy.py,proxy_source.py}` and `pilot/deployment.py` to `~/dod-netbird-pilot`. The sandboxed reader needs read access to `proxy_source.py` (0644). Copy only the manager's **public** `/root/tls/lab-ca.crt` via pinned SSH to `private/broker-ca.crt`. Check the fingerprints. Keep the CA key on the manager. The installer also uses the controller leaf at `private/tls.crt`.
+Use the dedicated NetBird 0.85.2 controller and its existing volume. Copy `netbird/{pilot.py,demo.py,connector_redirect.py,proxy_check.py,retained_proxy.py,proxy_source.py}` and `pilot/deployment.py` to `~/dod-netbird-pilot`. The controller sends the reader source to an isolated Python process over standard input. Keep source files private (0600). Copy only the manager's **public** `/root/tls/lab-ca.crt` via pinned SSH to `private/broker-ca.crt`. Check the fingerprints. Keep the CA key on the manager. The installer also uses the controller leaf at `private/tls.crt`.
 
 Set `DOD_PILOT_PROVIDER`, `DOD_PILOT_PENDING` and `DOD_PILOT_TESTER` privately to the approved test identities. Choose an unused loopback `PROXY_PORT` (28443 here). In `~/dod-netbird-pilot` run the following.
 
@@ -420,6 +420,23 @@ The [installer](../netbird/retained_proxy.py) retains a dedicated [registration 
 NetBird can replace the [embedded peer](https://github.com/netbirdio/netbird/blob/v0.85.2/proxy/internal/roundtrip/netbird.go) on restart. The [reader](../netbird/proxy_source.py) uses the pinned helper, no network, a read-only volume and a query-only SQLite transaction. It requires a single connected peer, matching registration, recent heartbeats and exactly the approved services, groups and TLS targets. Revalidate the schema before upgrading NetBird. The Mac rechecks over pinned SSH about every 20 seconds. The manager verifies the profile and firewall rule and publishes the current source under `/run/dod-proxy/` for up to 45 seconds. A failed observation invalidates approval. Keep this temporary IP out of the permanent assignment.
 
 The reader checks the local and Google connector inventory. It reads the canonical [NetBird subject](https://github.com/netbirdio/netbird/blob/v0.85.2/idp/dex/provider.go#L554) and [Google ID](https://github.com/netbirdio/dex/blob/0319b501f1a6/connector/google/google.go#L260) from the pinned provider format. It checks for a single active ordinary member in each desktop group with the common workspace group. The manager compares a fresh per-peer digest with the account in both its Directory configuration and the broker's loaded clinic binding. Pinned SSH authenticates the report. The digest keeps raw account IDs out of this relay and provides no independent proof of origin. Keep reports private.
+
+### Reuse a private reader between checks
+
+For a retained controller, install this after the first successful route check. From the private controller directory run the following once. The existing pinned Python image and controller data volume must be present. It needs no additional API credential.
+
+```sh
+umask 077
+python3 -B proxy_source.py install-reader
+python3 -B proxy_source.py source >/dev/null
+python3 -B proxy_source.py logins >/dev/null
+```
+
+Only the idle process persists. Each read starts a fresh interpreter with isolated Python imports, reads the current databases in query-only mode and exits. The helper runs as UID and GID 65534 with a read-only filesystem, one read-only data volume, no Docker socket, no host source mount, no Linux capabilities and no network. The controller records the container ID in owner-only `private/reader.json` and checks the image digest, deployment fingerprint, command, mounts and isolation on each read. The helper uses `unless-stopped`. A configured reader that is missing, stopped or has a different configuration fails the check. Existing expiry and revocation behavior still applies.
+
+Run `python3 -B pilot/check-employee-routes --installed` on the Mac. Check consecutive updates in the supervisor dashboard. Before changing the profile, image or retiring the lab, run `python3 -B proxy_source.py remove-reader` from the controller directory while the old profile is still installed. This removes the verified helper and marker, retaining the NetBird volume. With no marker the same checks run in a temporary container. Repeat the route and health checks. If the helper was deleted separately, confirm its absence using the recorded full container ID and move the marker into a private backup before reinstalling.
+
+### Enable source verification
 
 For a commissioned pilot, use the [coordinated reader and manager update](EMPLOYEES.md#install-or-update). For first commissioning use the following steps. On the Mac update the reader and broker without enrolling a second grant. With the assigned guest running and idle enable source checks on both nodes.
 

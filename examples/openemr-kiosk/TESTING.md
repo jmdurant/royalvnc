@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 retained reader under load
+
+After another missed observation while a database dump was running, enabled [the reusable NetBird reader](pilot/SETUP.md#reuse-a-private-reader-between-checks) on the controller. Both login timing and route checks worked as UID 65534. The single idle process used 788 KiB in one Docker sample. The retained reader avoids a new container and filesystem mount on each supervisor tick. It still checks the pinned container configuration, launches a new Python interpreter and reads current group and route records each time.
+
+Compared four interleaved rounds of retained, temporary, retained queries on the controller while the dump was running. All 12 returned a distinct nonce and populated memberships. Median elapsed time was **0.234 s** for eight retained reads including Docker inspection and **1.376 s** for four temporary reads. These timings exclude SSH, the manager, login and desktop startup. The short sample does not establish a long-term failure rate.
+
+Removed ten never-started temporary readers left by earlier Docker timeouts, matching the exact image, arguments and read-only mounts. No volumes were removed. At least five consecutive supervisor samples verified the route after activation. The installed reader and membership check, live employee rehearsal, all 19 health checks and five signed-out routes passed. The local suite passed 337 tests including refusal of a mismatched container and failed queries. Host reboot and a full employee session remain separate checks.
+
 ## December 22 NetBird desktop membership
 
 Verified the pinned NetBird controller's Google connector and user mapping through its existing read-only SQLite helper. The bootstrap API credential returned HTTP 401. No credential renewal, new enrollment or change to group membership was needed. The staged reader and manager matched one assigned desktop against its peer, Google Directory account, clinic registration and loaded broker credentials. Clearing its membership in a private copy of the report denied the route. The live records stayed unchanged.
