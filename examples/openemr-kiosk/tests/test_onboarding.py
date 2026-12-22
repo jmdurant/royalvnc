@@ -353,6 +353,67 @@ class OnboardingTests(unittest.TestCase):
                 self.review.stage(self.save())
             self.assertFalse(list(self.output.glob("*")))
 
+    def test_mixed_provider_enrollment_never_creates_partial_access(self):
+        prepare = self.automatic()
+        sample = dict(self.people[1], uuid=str(uuid4()), email="sample@example.invalid")
+        self.people.append(sample)
+        address = sample["email"]
+        account = dict(self.users["211"], id="212", primaryEmail=address)
+        self.users["212"] = self.users[quote(address, safe="")] = account
+
+        def mixed():
+            model = self.review.show()
+            people = {p["email"]: p["key"] for p in model["people"]}
+            # Choose the application first. Directory order follows email,
+            # independent of the order of the selected machines.
+            return {
+                "version": model["version"],
+                "changes": [
+                    {
+                        "machine": model["machines"][index]["key"],
+                        "person": people[email],
+                        "group": "Clinicians",
+                        "warm": False,
+                    }
+                    for index, email in ((2, address), (1, self.people[1]["email"]))
+                ],
+            }
+
+        for field, reason in (
+            ("isEnrolledIn2Sv", "enrollment"),
+            ("isEnforcedIn2Sv", "enforcement"),
+        ):
+            with patch.dict(account, {field: False}):
+                request = mixed()
+                with self.assertRaises(admin.TwoStepRequired) as caught:
+                    self.review.save(request)
+                self.assertEqual(caught.exception.email, address)
+                self.assertEqual(caught.exception.reason, reason)
+                self.assertEqual(
+                    json.loads(self.sent[-1]), {"position": 1, "two_step": reason}
+                )
+                self.assertFalse(list(self.review.folder.glob("proposal-*.json")))
+                self.assertIsNone(self.review.pending)
+                with self.assertRaises(ValueError):
+                    self.review.save(request)
+
+        saved = self.review.save(mixed())
+        stage = {"revision": saved["revision"]}
+        with patch.dict(account, isEnrolledIn2Sv=False):
+            with self.assertRaises(admin.TwoStepRequired):
+                self.review.stage(stage)
+            with self.assertRaises(ValueError):
+                self.review.stage(stage)
+            prepare.assert_not_called()
+            self.assertFalse(self.output.exists())
+            # An unrelated sample provider cannot block a fresh eligible review.
+            self.review.stage(self.save())
+        prepare.assert_called_once()
+        self.assertEqual(
+            assignment.directory(self.first / "assignments", self.entry), self.base
+        )
+        self.assertNotIn(address, (self.review.folder / "audit.jsonl").read_text())
+
     def test_lost_approval_cancels_entire_operation(self):
         for user, field in (
             ("211", "isEnrolledIn2Sv"),

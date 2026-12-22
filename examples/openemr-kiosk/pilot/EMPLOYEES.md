@@ -20,6 +20,14 @@ Open the command beside **OpenEMR Pilot.command** under `~/Library/Application S
 2. Save the proposal and keep its revision. The manager looks up only selected addresses in Google Directory. An exact primary address, consistent account ID, active account, two-step enrollment **and** enforcement are required. Local holds and invalid staff links also block selection. A sample provider can exercise the disposable tests without a Google account. Do not weaken the live checks to accommodate sample users.
 3. Protect the `administration` directory inside the pilot folder. Its private `proposal-*.json` files contain employee details. The local `audit.jsonl` records operations without email addresses. Recheck a lab revision with `python3 -B -m pilot.admin --lab "$LABEL" --verify "$REVISION"`. Lab proposals cannot be compared to a deployable roster.
 
+### Test staff without Google two-step verification
+
+Use [the disposable clinic](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) for sample providers. Its OpenEMR accounts and access groups are real records in a temporary database. The Google Directory decisions are test inputs. This covers group filtering, shared applications, separate desktops, synthetic searches and withdrawal. A sample record does not need a Google account to participate in this exercise.
+
+On the operator Mac, a staff listing confirms the clinic link only. Saving checks the selected addresses. When one chosen employee lacks two-step enrollment or enforcement, the whole proposal is refused. If eligibility changes after saving, staging checks again before preparing a new clinical client. Refresh the list and submit a new selection after the employee enrolls and Workspace enforces two-step verification. To proceed with other staff, use a profile covering their desktops and select only eligible people. An unselected sample user does not block onboarding. Keep existing assigned employees eligible as well.
+
+Run `python3 -B -m unittest discover -s tests -p test_onboarding.py` in the kiosk test environment to repeat the mixed-account checks without a live sign-in. Two simultaneous employee logins still require two separate Google identities that pass the live checks and have matching OpenEMR records and commissioned routes.
+
 ### Stage additions from the operator screen
 
 Use this after commissioning the new VMs. Keep the existing profile installed. Set `CANDIDATE` on the Mac to a private [site profile](#plan-additional-desktops) that appends new desktops in priority order. The [manager tools](#install-or-update) must match this checkout. The operator's Mac needs a working clinic directory, the existing manager SSH connection and the candidate profile. The manager needs read access to the new VMs' configuration and guest agents. Start the new VMs and verify their NetBird enrollment. Existing VMs may stay asleep.

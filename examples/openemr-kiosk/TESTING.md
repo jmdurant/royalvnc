@@ -14,6 +14,12 @@ All three boots used the same 531 installed packages and the same Customizer arc
 
 The frame and staff times start at navigation. The service measurement starts at the kiosk invocation. These single starts exclude VM boot and real authentication. They establish that the synthetic Flutter flow works on both kernels. This test does not qualify the previous kernel for online use, test a broken bootloader or replace a running employee image.
 
+## December 22 mixed provider eligibility
+
+The [onboarding test](tests/test_onboarding.py) used three synthetic clinicians. One already had a desktop. Two more were selected for a clinical VM and an application VM, in reverse Directory order. Missing enrollment or enforcement on the second lookup identified the right person. Neither attempt saved a partial proposal. Removing enrollment after a valid save prevented staging, preparing an OpenEMR client and replaying the confirmation. A fresh selection excluding the sample user staged both new desktops for the eligible clinician. The installed assignment stayed unchanged and the local audit omitted the address.
+
+This uses local fixtures for Google Directory, Proxmox, clinic records and client registration. See [testing without Google accounts](pilot/EMPLOYEES.md#test-staff-without-google-two-step-verification) and the [disposable clinic test](#december-22-staff-assignment-review) for the separate OpenEMR checks. Two simultaneous live Google sessions remain open.
+
 ## December 22 coordinated employee removal
 
 [Operator procedure](pilot/EMPLOYEES.md#apply-a-secondary-employee-removal) · [Mac rehearsal](sso/module-tests/README.md#rehearse-the-retained-clinic-with-two-registrations)
