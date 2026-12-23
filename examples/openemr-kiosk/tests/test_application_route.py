@@ -182,12 +182,51 @@ class RouteTests(unittest.TestCase):
                     request(path)
             self.assertEqual(run.call_count, 4)
 
-    def cycle(self, change=None, *, scenario=None):
+    def prepare_review(self):
+        self.group[self.app.tester_group] = "two"
+        self.user["auto_groups"].append("two")
+        ids = {"broker": "peer2", **{p["name"]: p["id"] for p in self.peers[2:]}}
+        spec = proxy_check.service_specs(ids, self.group, deployment=self.after)[-1]
+        service = {**self.services[-1], **spec, "id": "retained"}
+        for target in service["targets"]:
+            target["options"] = {}
+        self.services.append(service)
+        self.before = self.after
+        review = deployment.Credentialing(
+            "review",
+            377,
+            "10.26.0.5",
+            "review-client",
+            "Reviewers",
+            deployment.CREDENTIALING,
+        )
+        self.after = replace(
+            self.before, additional_desktops=(*self.before.additional_desktops, review)
+        )
+        self.app = self.after.profiles()[-1]
+        self.peers.append(
+            dict(
+                self.peers[3],
+                name=self.app.peer_prefix + "-guests",
+                id="peer5",
+                ip="100.70.20.5",
+            )
+        )
+        identifier = (
+            base64.urlsafe_b64encode(b"\x0a\x03999\x12\x0bgoogle-test")
+            .decode()
+            .rstrip("=")
+        )
+        self.users.append(dict(self.user, id=identifier, auto_groups=[]))
+        return hashlib.sha256(b"999").hexdigest()
+
+    def cycle(self, change=None, *, scenario=None, reviewer=False):
         import copy
         from contextlib import redirect_stderr
         from io import StringIO
 
         groups, services, users = copy.deepcopy((self.group, self.services, self.users))
+        selected = users[-1] if reviewer else users[0]
         calls = []
         states = []
 
@@ -215,7 +254,7 @@ class RouteTests(unittest.TestCase):
                 services.append(new)
                 return new
             if method == "PUT":
-                self.assertEqual(path, access_trial.USERS + "/" + self.user["id"])
+                self.assertEqual(path, access_trial.USERS + "/" + selected["id"])
                 self.assertEqual(
                     body,
                     {
@@ -224,7 +263,7 @@ class RouteTests(unittest.TestCase):
                         "auto_groups": body["auto_groups"],
                     },
                 )
-                users[0].update(body)
+                selected.update(body)
                 if change == "blocked":
                     users[0]["is_blocked"] = True
                 if change == "withdrawal":
@@ -239,7 +278,7 @@ class RouteTests(unittest.TestCase):
         stream = StringIO()
 
         def owners(groups, subject, granted):
-            self.assertEqual(subject, self.uid)
+            self.assertEqual(subject, "999" if reviewer else self.uid)
             states.append(granted)
 
         def check():
@@ -260,6 +299,77 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn(self.user["id"], stream.getvalue())
         self.assertNotIn(self.app.tester_group, stream.getvalue())
         return calls, states
+
+    def test_separate_reviewer_grant_and_withdrawal_only_change_that_user(self):
+        subject = self.prepare_review()
+
+        def run(args, folder, owners, calls, groups, services, users):
+            for withdraw in (False, True):
+                access_trial.change(
+                    *args, folder, owners, withdraw=withdraw, subject=subject
+                )
+                self.assertEqual(users[0], self.user)
+                self.assertEqual(
+                    users[1]["auto_groups"], [] if withdraw else ["extra", "general"]
+                )
+                receipt = (folder / "access.json").read_text()
+                for value in (self.uid, subject, users[1]["id"]):
+                    self.assertNotIn(value, receipt)
+                if not withdraw:
+                    for row, values in (
+                        (users[0], ["general", "one", "two", "extra"]),
+                        (users[0], ["general", "one"]),
+                        (users[1], ["extra"]),
+                        (users[1], ["general", "extra", "one"]),
+                    ):
+                        with (
+                            patch.dict(row, auto_groups=values),
+                            self.assertRaises(ValueError),
+                        ):
+                            access_trial.change(
+                                *args, folder, owners, withdraw=True, subject=subject
+                            )
+                    self.assertEqual(len(calls), 3)
+            self.assertEqual(groups, self.group)
+            self.assertEqual(services, self.services)
+
+        calls, _ = self.cycle(scenario=run, reviewer=True)
+        self.assertEqual(
+            [m for m, p in calls], ["POST", "POST", "PUT", "PUT", "DELETE", "DELETE"]
+        )
+
+    def test_refuse_unverified_reviewer_before_creating_a_group(self):
+        subject = self.prepare_review()
+
+        def run(args, folder, owners, calls, groups, services, users):
+            def refuse(value):
+                with self.assertRaises(ValueError):
+                    access_trial.change(
+                        *args, folder, owners, withdraw=False, subject=value
+                    )
+
+            for value in (
+                None,
+                "0" * 64,
+                hashlib.sha256(self.uid.encode()).hexdigest(),
+            ):
+                refuse(value)
+            for attrs in (
+                {"role": "admin"},
+                {"pending_approval": True},
+                {"is_blocked": True},
+                {"is_service_user": True},
+                {"idp_id": "other"},
+                {"auto_groups": ["one"]},
+            ):
+                with patch.dict(users[1], attrs):
+                    refuse(subject)
+            users.append(dict(users[1]))
+            refuse(subject)
+            self.assertFalse(calls)
+            self.assertFalse((folder / "access.json").exists())
+
+        self.cycle(scenario=run, reviewer=True)
 
     def test_withdraw_before_delete_and_only_touch_the_added_records(self):
         calls, states = self.cycle()

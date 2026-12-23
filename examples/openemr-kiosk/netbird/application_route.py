@@ -32,9 +32,7 @@ def require(condition):
         raise ValueError("Unexpected application route")
 
 
-def tester(site, groups, users, connector):
-    group = groups[site.tester_group]
-    (user,) = [u for u in users if group in (u["auto_groups"] or [])]
+def active_user(user, connector, expected):
     uid = proxy_source.google_subject(user["id"], connector)
     require(
         uid
@@ -44,31 +42,47 @@ def tester(site, groups, users, connector):
         and user["is_blocked"] is False
         and user["pending_approval"] is False
         and user["is_service_user"] is False
-        and sorted(user["auto_groups"]) == sorted((groups["DOD users"], group))
+        and sorted(user["auto_groups"]) == sorted(expected)
     )
     return uid
 
 
-def inventory(before, after, groups, peers, services, *, offline_restore=False):
-    """Keep the existing services exact and the intended guest unassigned."""
+def tester(site, groups, users, connector):
+    """The current clinician must be the sole owner of each original tile."""
+    grants = [groups[m.tester_group] for m in site.profiles()]
+    (user,) = [u for u in users if set(grants).intersection(u["auto_groups"] or [])]
+    return active_user(user, connector, [groups["DOD users"], *grants])
+
+
+def addition(before, after):
     require(
         before.assignment == "https"
-        and not before.additional_desktops
+        and not before.application
+        and not before.clinic_access
         and after.profiles()[:-1] == before.profiles()
     )
     member = after.profiles()[-1]
-    require(
-        member.application
-        and not member.provider_client
-        and member.tester_group.casefold() not in {g.casefold() for g in groups}
-    )
+    if before.additional_desktops:
+        require(
+            len(before.additional_desktops) == 1
+            and before.profiles()[1].application
+            and member.clinic_access == pilot.deployment.CREDENTIALING
+        )
+    else:
+        require(member.application and not member.provider_client)
+    return member
+
+
+def inventory(before, after, groups, peers, services, *, offline_restore=False):
+    """Keep the existing services exact and the intended guest unassigned."""
+    member = addition(before, after)
+    require(member.tester_group.casefold() not in {g.casefold() for g in groups})
     ids = {}
     addresses = {}
     roles = [
         (before, "frontend"),
         (before, "broker"),
-        (before, "guests"),
-        (member, "guests"),
+        *((m, "guests") for m in after.profiles()),
     ]
     require(len(peers) == len(roles))
     for profile, role in roles:
@@ -113,6 +127,7 @@ def check_services(site, ids, groups, services):
 
 
 def plan(site, candidate, groups, users, connector, peers, services, source, nonce):
+    require(not site.additional_desktops)
     ids, addresses = inventory(site, candidate, groups, peers, services)
     uid = tester(site, groups, users, connector)
     new = candidate.profiles()[-1]

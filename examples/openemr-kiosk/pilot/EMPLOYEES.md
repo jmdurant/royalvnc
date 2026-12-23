@@ -61,6 +61,7 @@ For a retained Mac with an existing application, use this order.
 3. Use [inventory-only enrollment](#sign-in-locally-and-reconnect-a-staged-guest) once. Save the inventory basename and a fresh controller snapshot. Confirm that the key was removed and the guest stopped. Use the reconnect command with the saved inventory for subsequent boots.
 4. During reconnect open the [operator review](#stage-additions-from-the-operator-screen). Select the approved non-provider administrator and the newly enrolled VM. Save the proposal and stage it once. Keep the revision in the private operator folder. Wait for the VM shutdown acknowledgment.
 5. Run `python3 -B pilot/activate-roster check` and `python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE"`. The live roster and proposed roster should differ by one VM. Keep the client disabled while preparing the clinical guest, independent employee routing and the rollback rehearsal. The single-employee application switch assumes a shared owner and cannot activate this second employee.
+6. After verifying the installed guest and its persistent network, [rehearse recovery, grant and withdrawal](CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) with the same proposed profile and an independent controller lab. Check that the synthetic reviewer received only Credentialing and lost it after a cold start. This can run before the administrator's first Google sign-in.
 
 ### Install and cold-boot the credentialing VM
 

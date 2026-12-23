@@ -1,5 +1,6 @@
 """A recovery drill can include one enrolled application before publication."""
 
+import hashlib
 import json
 import sqlite3
 import unittest
@@ -103,9 +104,7 @@ class StagedRestoreTests(unittest.TestCase):
                 db.execute(sql)
                 rotate_store.check_staged(db, self.staged)
 
-    def test_published_application_requires_the_exact_seven_targets_and_same_tester(
-        self,
-    ):
+    def published(self):
         db = self.inventory()
         active = restore.staged_network(self.proposed, None)
         self.assertEqual(
@@ -115,8 +114,8 @@ class StagedRestoreTests(unittest.TestCase):
             rotate_store.check_staged(db, active)
         db.executescript("""
             ALTER TABLE services ADD COLUMN auth;
-            CREATE TABLE users(role,is_service_user,blocked,pending_approval,auto_groups,account_id DEFAULT 1);
-            INSERT INTO users VALUES('user',0,0,0,'[4,5,6]',1);
+            CREATE TABLE users(id,role,is_service_user,blocked,pending_approval,auto_groups,account_id DEFAULT 1);
+            INSERT INTO users VALUES('primary','user',0,0,0,'[4,5,6]',1);
             INSERT INTO targets(service_id,path,target_id,port)
               VALUES(3,'/workspace',2,8445),(3,'/open',4,8444),(3,'/',4,8443);
         """)
@@ -132,6 +131,12 @@ class StagedRestoreTests(unittest.TestCase):
             db.execute("UPDATE services SET auth=? WHERE id=?", (json.dumps(auth), i))
         db.commit()
         rotate_store.check_staged(db, active)
+        return db, active
+
+    def test_published_application_requires_the_exact_seven_targets_and_same_tester(
+        self,
+    ):
+        db, active = self.published()
         with self.assertRaises(ValueError):
             rotate_store.check_staged(db, self.staged)
         for sql in (
@@ -147,6 +152,73 @@ class StagedRestoreTests(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises(ValueError), db:
                 db.execute(sql)
                 rotate_store.check_staged(db, active)
+
+    def test_verify_separate_owner_and_exact_routes_at_every_boot(self):
+        db, _ = self.published()
+        extra = deployment.Credentialing(
+            "review",
+            377,
+            "10.26.0.5",
+            "review-client",
+            "Reviewers",
+            deployment.CREDENTIALING,
+        )
+        after = replace(
+            self.proposed,
+            additional_desktops=(*self.proposed.additional_desktops, extra),
+        )
+        staged = restore.staged_network(self.proposed, after)
+        published = restore.published_network(after)
+        pins = {"clinician": hashlib.sha256(b"primary").hexdigest()}
+        staged["owner_pins"] = pins
+        published["owner_pins"] = dict(
+            pins, reviewer=hashlib.sha256(b"reviewer").hexdigest()
+        )
+        with self.assertRaises(ValueError):
+            rotate_store.check_staged(db, staged)
+        db.execute(
+            "INSERT INTO peers(id,name,ip) VALUES(5,?,?)",
+            (staged["peers"][-1], json.dumps("100.100.0.5")),
+        )
+        db.executescript("""
+            INSERT INTO group_peers(peer_id,group_id) VALUES(5,0),(5,3);
+            INSERT INTO users VALUES('reviewer','user',0,1,1,'[]',1);
+        """)
+        rotate_store.check_staged(db, staged)
+        with self.assertRaises(ValueError):
+            rotate_store.check_staged(db, published)
+        db.execute("INSERT INTO groups(id,name) VALUES(7,?)", (extra.tester_group,))
+        db.execute(
+            "INSERT INTO services(id,domain,proxy_cluster,auth) VALUES(4,?,?,?)",
+            (
+                published["review_host"],
+                self.site.domain,
+                json.dumps(
+                    {"bearer_auth": {"enabled": True, "distribution_groups": [7]}}
+                ),
+            ),
+        )
+        db.executescript("""
+            INSERT INTO targets(service_id,path,target_id,port)
+                 VALUES(4,'/workspace',2,8445),(4,'/open',5,8444),(4,'/',5,8443);
+            UPDATE users SET auto_groups='[4,7]',blocked=0,pending_approval=0 WHERE id='reviewer';
+        """)
+        rotate_store.check_staged(db, published)
+        with self.assertRaises(ValueError):
+            rotate_store.check_staged(db, staged)
+        for sql in (
+            "UPDATE users SET id=CASE id WHEN 'primary' THEN 'reviewer' ELSE 'primary' END",
+            "UPDATE users SET auto_groups='[4,5,6,7]' WHERE id='primary'",
+            "UPDATE users SET auto_groups='[4,5,7]' WHERE id='reviewer'",
+            "UPDATE users SET pending_approval=1 WHERE id='reviewer'",
+            "UPDATE users SET auto_groups='[4,4,7]' WHERE id='reviewer'",
+            "UPDATE targets SET target_id=4 WHERE service_id=4 AND port=8443",
+            "UPDATE services SET auth=(SELECT auth FROM services WHERE id=2) WHERE id=4",
+            "INSERT INTO group_peers VALUES(5,7,1)",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(ValueError), db:
+                db.execute(sql)
+                rotate_store.check_staged(db, published)
 
     def test_rehearsal_rejects_a_second_addition_or_a_missing_application(self):
         with self.assertRaises(ValueError):

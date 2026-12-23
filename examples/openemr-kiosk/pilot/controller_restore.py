@@ -49,11 +49,22 @@ def staged_network(site, proposed):
         return published_network(site)
     require(
         site.assignment == "https"
-        and not site.additional_desktops
         and not site.application
+        and not site.clinic_access
         and proposed.profiles()[:-1] == site.profiles()
     )
     member = proposed.profiles()[-1]
+    if site.additional_desktops:
+        spec = published_network(site)
+        require(
+            "review_group" not in spec
+            and member.clinic_access == move.deployment.CREDENTIALING
+        )
+        return dict(
+            spec,
+            peers=[*spec["peers"], member.peer_prefix + "-guests"],
+            review_group=member.tester_group,
+        )
     require(member.application and not member.provider_client)
     return {
         "peers": [
@@ -69,6 +80,10 @@ def staged_network(site, proposed):
 
 
 def published_network(site):
+    if len(site.profiles()) == 3:
+        member = site.profiles()[-1]
+        spec = staged_network(site.without([member.vmid]), site)
+        return dict(spec, review_host=member.host("desktop"))
     (primary, application) = site.profiles()
     spec = staged_network(primary, site)
     return {
@@ -142,11 +157,15 @@ def run(site, target, candidate, folder, *, proposed=None, rehearse_access=False
         and report["access"] is rehearse_access
     )
     if rehearse_access:
-        require(report["published_fields"] == report["fields"] + 1)
+        # The offline reviewer adds an encrypted name and address as well as a service.
+        review = "review_group" in staged
+        require(report["published_fields"] == report["fields"] + (3 if review else 1))
         print(
-            "PASS isolated application grant, replacement keys for",
+            "PASS isolated reviewer approval, grant, withdrawal and block. Replacement keys for"
+            if review
+            else "PASS isolated application grant, replacement keys for",
             report["published_fields"],
-            "fields, cold restore and withdrawal. Original access retained.",
+            "fields. Cold restore and original access verified.",
         )
     print(
         "PASS isolated restore, three new keys and rollback. Verified",
@@ -164,7 +183,7 @@ def main():
     parser.add_argument(
         "--staged-application",
         type=Path,
-        help="Exact proposed site for a fourth enrolled peer with no assigned service",
+        help="Proposed site with one more enrolled application or credentialing peer and no assigned service",
     )
     parser.add_argument(
         "--rehearse-access",

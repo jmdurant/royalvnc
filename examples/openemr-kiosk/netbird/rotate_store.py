@@ -30,11 +30,14 @@ def db_path(root, name):
 
 
 def check_staged(db, staged):
-    """Validate the fourth peer before publication or with its exact route."""
+    """Require every permanent peer and its exact targets, including an inactive guest."""
     import ipaddress
 
     names = staged["peers"]
-    require(len(names) == 4 and len(set(names)) == 4)
+    count = 5 if "review_group" in staged else 4
+    require(len(names) == len(set(names)) == count)
+    require("review_host" not in staged or count == 5)
+    require(count == 4 or "application" in staged)
     (account,) = db.execute("SELECT id FROM accounts").fetchone()
     peers = db.execute(
         """SELECT id, name, ip FROM peers
@@ -42,7 +45,7 @@ def check_staged(db, staged):
         AND peer_status_login_expired=0 AND peer_status_requires_approval=0 AND ssh_enabled=0""",
         (account,),
     ).fetchall()
-    require(len(peers) == 4 and {row[1] for row in peers} == set(names))
+    require(len(peers) == count and {row[1] for row in peers} == set(names))
     addresses = set()
     for key, name, raw in peers:
         address = ipaddress.IPv4Address(json.loads(raw))
@@ -57,21 +60,24 @@ def check_staged(db, staged):
                  WHERE p.account_id=? AND p.peer_id=? ORDER BY g.name""",
             (account, key),
         ).fetchall()
-        role = ("frontend", "broker", "guests", "guests")[names.index(name)]
+        role = {names[0]: "frontend", names[1]: "broker"}.get(name, "guests")
         require(groups == [("All",), ("DOD " + role,)])
-    matches = db.execute(
-        "SELECT id,name FROM groups WHERE lower(name)=lower(?) AND account_id=?",
-        (staged["group"], account),
-    ).fetchall()
-    if "application" in staged:
-        require(len(matches) == 1 and matches[0][1] == staged["group"])
-        require(
-            not db.execute(
-                "SELECT 1 FROM group_peers WHERE group_id=?", (matches[0][0],)
-            ).fetchone()
-        )
-    else:
-        require(not matches)
+    for group, host in (("group", "application"), ("review_group", "review_host")):
+        if group not in staged:
+            continue
+        matches = db.execute(
+            "SELECT id,name FROM groups WHERE lower(name)=lower(?) AND account_id=?",
+            (staged[group], account),
+        ).fetchall()
+        if host in staged:
+            require(len(matches) == 1 and matches[0][1] == staged[group])
+            require(
+                not db.execute(
+                    "SELECT 1 FROM group_peers WHERE group_id=?", (matches[0][0],)
+                ).fetchone()
+            )
+        else:
+            require(not matches)
     for table in ("routes", "network_routers", "network_resources", "networks"):
         require(not db.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone())
     workspace, desktop = staged["hosts"]
@@ -81,25 +87,24 @@ def check_staged(db, staged):
         (desktop, "/open", names[2], 8444),
         (desktop, "/", names[2], 8443),
     }
+    routes = [(workspace, "DOD users"), (desktop, staged.get("primary_group"))]
+    for index, host, group in (
+        (3, "application", "group"),
+        (4, "review_host", "review_group"),
+    ):
+        if host in staged:
+            app = staged[host]
+            require(app not in {value for value, _ in routes})
+            routes.append((app, staged[group]))
+            expected.update(
+                {
+                    (app, "/workspace", names[1], 8445),
+                    (app, "/open", names[index], 8444),
+                    (app, "/", names[index], 8443),
+                }
+            )
     if "application" in staged:
-        app = staged["application"]
-        require(app not in staged["hosts"])
-        expected.update(
-            {
-                (app, "/workspace", names[1], 8445),
-                (app, "/open", names[3], 8444),
-                (app, "/", names[3], 8443),
-            }
-        )
-        verify_published(
-            db,
-            account,
-            (
-                (workspace, "DOD users"),
-                (desktop, staged["primary_group"]),
-                (app, staged["group"]),
-            ),
-        )
+        verify_published(db, account, routes, staged.get("owner_pins"))
     rows = db.execute(
         """SELECT s.domain,t.path,p.name,t.port FROM targets t
           JOIN peers p ON t.target_id=p.id AND p.account_id=t.account_id
@@ -118,13 +123,12 @@ def check_staged(db, staged):
         len(rows) == len(expected)
         and set(rows) == expected
         and db.execute("SELECT count(*) FROM targets").fetchone() == (len(expected),)
-        and db.execute("SELECT count(*) FROM services").fetchone()
-        == (3 if "application" in staged else 2,)
+        and db.execute("SELECT count(*) FROM services").fetchone() == (len(routes),)
     )
 
 
-def verify_published(db, account, routes):
-    """One active employee must hold both grants before and after each boot."""
+def verify_published(db, account, routes, owner_pins=None):
+    """The clinician owns both original desktops. A reviewer may hold only the third."""
     groups = []
     for host, name in routes:
         ((gid, auth),) = db.execute(
@@ -137,10 +141,17 @@ def verify_published(db, account, routes):
             == {"bearer_auth": {"enabled": True, "distribution_groups": [gid]}}
         )
         groups.append(gid)
-    require(len(set(groups)) == 3)
-    seen = 0
-    for role, service, blocked, pending, raw in db.execute(
-        "SELECT role,is_service_user,blocked,pending_approval,auto_groups FROM users WHERE account_id=?",
+    require(len(groups) in (3, 4) and len(set(groups)) == len(groups))
+    remaining = {frozenset(groups[:3]): "clinician"}
+    if len(groups) == 4:
+        remaining[frozenset((groups[0], groups[3]))] = "reviewer"
+    if owner_pins is not None:
+        require(
+            set(owner_pins) == set(remaining.values())
+            and len(set(owner_pins.values())) == len(remaining)
+        )
+    for identifier, role, service, blocked, pending, raw in db.execute(
+        "SELECT id,role,is_service_user,blocked,pending_approval,auto_groups FROM users WHERE account_id=?",
         (account,),
     ):
         values = json.loads(raw)
@@ -148,11 +159,16 @@ def verify_published(db, account, routes):
         if set(groups[1:]).intersection(values):
             require(
                 (role, service, blocked, pending) == ("user", 0, 0, 0)
-                and len(values) == 3
-                and set(values) == set(groups)
+                and len(values) == len(set(values))
+                and frozenset(values) in remaining
             )
-            seen += 1
-    require(seen == 1)
+            expected = remaining.pop(frozenset(values))
+            if owner_pins is not None:
+                require(
+                    hashlib.sha256(identifier.encode()).hexdigest()
+                    == owner_pins[expected]
+                )
+    require(not remaining)
 
 
 def check(root, *, staged=None):
@@ -179,7 +195,7 @@ def check(root, *, staged=None):
                     db.execute(
                         "SELECT count(*) FROM peers WHERE ephemeral=0"
                     ).fetchone()
-                    == (3 if staged is None else 4,)
+                    == (3 if staged is None else len(staged["peers"]),)
                 )
                 if staged is not None:
                     check_staged(db, staged)
@@ -207,7 +223,7 @@ def check(root, *, staged=None):
                     )
 
 
-def fields(db, old, new, *, published=False):
+def fields(db, old, new, *, published=False, credentialing=False):
     # Pinned upstream util/crypt and types.User, service.Service. All
     # plaintext stays in memory. Verify each write before committing.
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -223,7 +239,8 @@ def fields(db, old, new, *, published=False):
         query = f"SELECT rowid,{column} FROM {table} WHERE {column}<>''"
         rows = db.execute(query).fetchall()
         if table == "services":
-            require(len(rows) == (3 if published else 2))
+            require(not credentialing or published)
+            require(len(rows) == 2 + int(published) + int(credentialing))
         for row, encoded in rows:
             raw = base64.b64decode(encoded, validate=True)
             require(len(raw) > 28)
@@ -270,7 +287,11 @@ def rotate(root, config, *, staged=None):
         with db:
             db.execute("BEGIN IMMEDIATE")
             count = fields(
-                db, old, new, published=staged is not None and "application" in staged
+                db,
+                old,
+                new,
+                published=staged is not None and "application" in staged,
+                credentialing=staged is not None and "review_host" in staged,
             )
     check(root, staged=staged)
     return result, count

@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 credentialing recovery and withdrawal
+
+Ran the [controller recovery drill](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) with the existing two-desktop Mac and a third enrolled, inactive guest. Verified all five databases. The three-boot baseline passed with 11 encrypted fields, three new keys and rollback. A separate five-boot exercise used the pinned NetBird 0.85.2 server with networking disabled. Only its temporary RAM copy received a synthetic pending reviewer. No production identity or login was used for the reviewer.
+
+The server approved the reviewer, then assigned workspace entry and Credentialing only. The clinician retained OpenEMR and Workspace status. The cold copy had four services and ten targets. The replacement boot verified 14 encrypted fields. After restarting from the original keys the operator withdrew both new memberships, removed the new service and group, blocked the reviewer and rechecked the clinician. The final two boots used the unchanged original snapshot. A second run pinned both owners independently and passed all five discovery checks. Repeated the three-boot baseline. Verified that the recovery VM had no containers, volumes or shared memory files, then stopped it.
+
+**Limits and checks.** 765 Python tests passed, including swapped owners, missing or extra memberships, privileged, blocked or ambiguous reviewers and a changed destination. All 19 live service checks and nine signed-out route checks passed. The two existing desktops remained assigned and stopped. The live administrator has no NetBird identity yet. The offline API rehearsal cannot establish real Google enrollment, proxy forwarding, a live three-desktop restore or concurrent access by two real employees.
+
 ## December 22 native credentialing and third desktop staging
 
 **Flutter.** The regular provider home checks the session and adds Admin Tools for a confirmed administrator. The read-only desktop uses the same administrator gate and approval queue. App commit `c91d97beed8c8c21a83004eaae60b048e6bba4c9` on `codex/kiosk-wasm` selects this mode only when the generated provider contract contains exactly the two credentialing reads. The credentialing web build requires the local desktop handoff. The first tab uses the OpenEMR review list instead of the spreadsheet approval workflow. The full provider app keeps its existing menu. Seventy-seven Flutter tests passed, including a denied session, a role change with pending reads, mismatched queue results, synthetic rows, hidden contact information, absent write controls and tab refreshes.

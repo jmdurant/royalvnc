@@ -1,16 +1,19 @@
 """In-memory restore in the dedicated rehearsal VM only."""
 
+import base64
 import hashlib
 import io
 import json
 import os
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from rotate_store import check, require, rotate
@@ -22,6 +25,80 @@ def call(*args, timeout=30):
 
 def docker(*args):
     return call("docker", *args).strip()
+
+
+def seed_pending(root, cfg):
+    """Insert a synthetic pending user only into the offline temporary restore."""
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    require(
+        root.resolve() == root
+        and root.parent.parent == Path("/dev/shm")
+        and root.name == "restore"
+        and not docker("ps", "-aq")
+    )
+    with closing(
+        sqlite3.connect((root / "idp.db").as_uri() + "?mode=ro", uri=True)
+    ) as idp:
+        ((connector,),) = idp.execute(
+            "SELECT id FROM connector WHERE type='google'"
+        ).fetchall()
+    require(connector.startswith("google-") and len(connector) < 128)
+    # Reserved fixture address and a fresh numeric test subject. No real employee
+    # record or OAuth session is reused. The offline server stays networkless.
+    uid = str(10**34 + secrets.randbelow(10**34)).encode()
+    raw = bytes([10, len(uid)]) + uid + bytes([18, len(connector)]) + connector.encode()
+    identifier = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+    key = base64.b64decode(cfg["server"]["store"]["encryptionKey"], validate=True)
+
+    def field(value):
+        iv = secrets.token_bytes(12)
+        return base64.b64encode(iv + AESGCM(key).encrypt(iv, value, None)).decode()
+
+    with (
+        closing(
+            sqlite3.connect((root / "store.db").as_uri() + "?mode=rw", uri=True)
+        ) as db,
+        db,
+    ):
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN IMMEDIATE")
+        ((account, approval),) = db.execute(
+            "SELECT id,settings_extra_user_approval_required FROM accounts"
+        ).fetchall()
+        require(account and approval == 1)
+        db.execute(
+            """INSERT INTO users
+            (id,account_id,role,is_service_user,non_deletable,service_user_name,auto_groups,
+             blocked,pending_approval,created_at,issued,name,email)
+            VALUES(?,?,'user',0,0,'','[]',1,1,CURRENT_TIMESTAMP,'api',?,?)""",
+            (
+                identifier,
+                account,
+                field(b"Offline Reviewer"),
+                field(b"reviewer@example.invalid"),
+            ),
+        )
+    return hashlib.sha256(uid).hexdigest(), hashlib.sha256(
+        identifier.encode()
+    ).hexdigest()
+
+
+def clinician_pin(root, staged):
+    """Pin the existing holder before the first boot, independently of the new grant."""
+    with closing(
+        sqlite3.connect((root / "store.db").as_uri() + "?mode=ro", uri=True)
+    ) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        ((group,),) = db.execute(
+            "SELECT id FROM groups WHERE name=?", (staged["primary_group"],)
+        ).fetchall()
+        (identifier,) = [
+            identifier
+            for identifier, raw in db.execute("SELECT id,auto_groups FROM users")
+            if group in json.loads(raw)
+        ]
+        return hashlib.sha256(identifier.encode()).hexdigest()
 
 
 def rehearse(cid, root, access, withdraw):
@@ -42,7 +119,12 @@ def rehearse(cid, root, access, withdraw):
             if not withdraw:
                 receipt.mkdir(mode=0o700)
             access_trial.exercise(
-                cid, root, access["proposed"], receipt, withdraw=withdraw
+                cid,
+                root,
+                access["proposed"],
+                receipt,
+                withdraw=withdraw,
+                subject=access.get("subject"),
             )
         finally:
             sys.path.remove(tmp)
@@ -189,12 +271,21 @@ def trial(image, cfg_size, expected):
             print("step=schema", file=sys.stderr)
             check(root, staged=staged)
             print("step=" + step + "-ready", file=sys.stderr)
+            if step == "restore" and staged and "review_group" in staged:
+                staged["owner_pins"] = {"clinician": clinician_pin(root, staged)}
             if step == "replacement":
                 settings, n = rotate(root, cfg, staged=staged)
             else:
                 settings = cfg
             if access is not None and step == "restore":
                 published = access["published"]
+                if "review_host" in published:
+                    print("step=seed-pending", file=sys.stderr)
+                    access["subject"], reviewer = seed_pending(root, cfg)
+                    published["owner_pins"] = dict(
+                        staged["owner_pins"], reviewer=reviewer
+                    )
+                    check(root, staged=staged)
                 boot(root, settings, image, published, access)
                 print("step=access-cold-copy", file=sys.stderr)
                 copy_root = base / "granted"

@@ -1,4 +1,4 @@
-"""Rehearse the second tile only inside an isolated NetBird recovery container."""
+"""Rehearse a new desktop only inside an isolated NetBird recovery container."""
 
 import hashlib
 import io
@@ -105,7 +105,7 @@ def channel(cid):
     return request
 
 
-def verify_owner(root, site, groups, connector, uid, *, granted):
+def verify_owner(root, site, groups, connector, uid, *, granted, clinician=None):
     """Read membership from the running copy, independent of the HTTP responses."""
     path = root / "store.db"
     require(path.resolve() == path and path.is_file())
@@ -126,22 +126,21 @@ def verify_owner(root, site, groups, connector, uid, *, granted):
     for member in site.profiles():
         expected = None
         key = member.peer_prefix + "-guests"
-        if not member.application or granted:
+        if member != site.profiles()[-1] or granted:
+            owner = clinician if clinician and not member.clinic_access else uid
             expected = hashlib.sha256(
-                f"{report['nonce']}:{key}:{uid}".encode()
+                f"{report['nonce']}:{key}:{owner}".encode()
             ).hexdigest()
         require(report["owners"].get(key) == expected)
 
 
-def exercise(cid, root, settings, folder, *, withdraw):
+def exercise(cid, root, settings, folder, *, withdraw, subject=None):
     step("login")
     request = channel(cid)
     site = pilot.profile()
     after = pilot.deployment.parse(settings)
-    require(not site.additional_desktops and after.profiles()[:-1] == site.profiles())
-    require(
-        after.profiles()[-1].application and not after.profiles()[-1].provider_client
-    )
+    member = route.addition(site, after)
+    require(bool(member.clinic_access) == (subject is not None))
     token = login.authorize(
         request,
         site.controller_origin,
@@ -172,7 +171,10 @@ def exercise(cid, root, settings, folder, *, withdraw):
     rows = api(GROUPS)
     groups = {g["name"]: enroll.identifier(g["id"]) for g in rows}
     require(len(rows) == len(groups) == len(set(groups.values())))
-    expected = pilot.required_groups() | {"All", site.tester_group}
+    expected = pilot.required_groups() | {
+        "All",
+        *(m.tester_group for m in site.profiles()),
+    }
     if withdraw:
         expected.add(after.profiles()[-1].tester_group)
     require(set(groups) == expected)
@@ -182,13 +184,62 @@ def exercise(cid, root, settings, folder, *, withdraw):
     require(cluster["address"] == site.domain and cluster["online"] is True)
     step("owners")
 
-    def owners(expected, subject, granted):
-        verify_owner(root, after, expected, provider["id"], subject, granted=granted)
+    connector = provider["id"]
+    users = api(USERS)
+    clinician = route.tester(site, groups, users, connector)
+    if subject is not None:
+        selected = access.reviewer(users, connector, subject)
+        require(
+            selected["role"] == "user"
+            and selected["is_service_user"] is False
+            and selected["idp_id"] == connector
+            and selected["email"] == "reviewer@example.invalid"
+        )
+        path = USERS + "/" + selected["id"]
+        if not withdraw:
+            require(
+                selected["is_blocked"] is True
+                and selected["pending_approval"] is True
+                and selected["auto_groups"] == []
+                and selected["status"] == "blocked"
+            )
+            step("approve")
+            api(path + "/approve", "POST")
+            route.active_user(
+                access.reviewer(api(USERS), connector, subject), connector, []
+            )
+        else:
+            route.active_user(
+                selected, connector, [groups["DOD users"], groups[member.tester_group]]
+            )
 
-    change(api, site, after, provider["id"], folder, owners, withdraw=withdraw)
+    def owners(expected, uid, granted):
+        if subject is not None:
+            require(
+                uid != clinician and hashlib.sha256(uid.encode()).hexdigest() == subject
+            )
+        verify_owner(
+            root, after, expected, connector, uid, granted=granted, clinician=clinician
+        )
+
+    change(
+        api, site, after, connector, folder, owners, withdraw=withdraw, subject=subject
+    )
+    if subject is not None and withdraw:
+        step("block")
+        api(path, "PUT", {"auto_groups": [], "role": "user", "is_blocked": True})
+        current = api(USERS)
+        blocked = access.reviewer(current, connector, subject)
+        require(
+            blocked["is_blocked"] is True
+            and blocked["pending_approval"] is False
+            and blocked["role"] == "user"
+            and blocked["auto_groups"] == []
+            and route.tester(site, groups, current, connector) == clinician
+        )
 
 
-def change(api, site, after, connector, folder, owners, *, withdraw):
+def change(api, site, after, connector, folder, owners, *, withdraw, subject=None):
     """Discard the operator's in-memory state between each API write."""
     for index in range(4):
         done = access.advance(
@@ -202,5 +253,6 @@ def change(api, site, after, connector, folder, owners, *, withdraw):
             step,
             withdraw=withdraw,
             offline_restore=True,
+            subject=subject,
         )
         require(done == (index == 3))

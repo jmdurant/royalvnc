@@ -85,7 +85,20 @@ def journal(folder):
         os.close(fd)
 
 
-def inspect(api, before, after, connector, receipt, *, offline_restore, plan):
+def reviewer(users, connector, subject):
+    """Select an approved regular user by the exact reviewed Google ID digest."""
+    matches = []
+    for user in users:
+        uid = route.proxy_source.google_subject(user["id"], connector)
+        if uid and hashlib.sha256(uid.encode()).hexdigest() == subject:
+            matches.append(user)
+    (person,) = matches
+    return person
+
+
+def inspect(
+    api, before, after, connector, receipt, *, offline_restore, plan, subject=None
+):
     """Reconstruct and recheck the original inventory, even partway through rollback."""
     new = after.profiles()[-1]
     name = new.tester_group
@@ -127,9 +140,13 @@ def inspect(api, before, after, connector, receipt, *, offline_restore, plan):
         route.check_services(after, ids, groups, services)
 
     users = [dict(u) for u in api(USERS)]
-    (person,) = [
-        u for u in users if base[before.tester_group] in (u["auto_groups"] or [])
-    ]
+    require(bool(new.clinic_access) == (subject is not None))
+    if subject is not None:
+        person = reviewer(users, connector, subject)
+    else:
+        (person,) = [
+            u for u in users if base[before.tester_group] in (u["auto_groups"] or [])
+        ]
     granted = group is not None and group in person["auto_groups"]
     if group is not None:
         require(
@@ -137,8 +154,18 @@ def inspect(api, before, after, connector, receipt, *, offline_restore, plan):
         )
     if granted:
         require(service and person["auto_groups"].count(group) == 1)
-        person["auto_groups"] = [g for g in person["auto_groups"] if g != group]
+        if subject is not None:
+            require(
+                sorted(person["auto_groups"]) == sorted([groups["DOD users"], group])
+            )
+            person["auto_groups"] = []
+        else:
+            person["auto_groups"] = [g for g in person["auto_groups"] if g != group]
     uid = route.tester(before, base, users, connector)
+    if subject is not None:
+        employee = route.active_user(person, connector, [])
+        require(uid != employee)
+        uid = employee
     baseline = digest(
         [
             ids,
@@ -164,6 +191,7 @@ def advance(
     withdraw=False,
     offline_restore=False,
     plan=None,
+    subject=None,
 ):
     """Read back the entire inventory on every entry. Make at most one API write."""
     with journal(folder) as (record, save):
@@ -174,6 +202,7 @@ def advance(
                 review,
                 connector,
                 offline_restore,
+                *([subject] if subject is not None else []),
             ]
         )
         if record is not None:
@@ -204,6 +233,7 @@ def advance(
             record,
             offline_restore=offline_restore,
             plan=plan,
+            subject=subject,
         )
         if record is None:
             require(not withdraw)
@@ -264,7 +294,8 @@ def advance(
             record["service"] = enroll.identifier(row["id"])
             save(record)
         elif granted == withdraw:
-            values = sorted(person["auto_groups"] + ([] if withdraw else [group]))
+            extra = [groups["DOD users"], group] if subject is not None else [group]
+            values = sorted(person["auto_groups"] + ([] if withdraw else extra))
             intent("withdraw" if withdraw else "grant")
             api(
                 USERS + "/" + person["id"],
