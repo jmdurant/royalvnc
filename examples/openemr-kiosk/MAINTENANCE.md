@@ -46,7 +46,7 @@ Download packages on a trusted Debian manager with the same architecture. Keep t
 2. Rehearse on a new clone of the unassigned template. Allocate a free ID with `pvesh get /cluster/nextid`, then `qm clone "$TEMPLATE" "$ID" --full 0 --name "dod-offline-$ID"`. Confirm the template, single interface and ID first. Remove networking **before first boot** with `qm set "$ID" --delete net0,ipconfig0 --onboot 0`. Confirm no network devices remain. Use the QEMU guest agent to confirm only loopback, completed cloud-init, no assignment and a disabled kiosk. An offline guest can spend two minutes waiting for its network. Mask the network wait unit only on this isolated test clone if needed. Keep it offline permanently.
 3. Put only the three reviewed candidate packages and a checksum manifest on a read-only ISO. Attach it to a free drive on the stopped test clone. Create a disk-only snapshot with `qm snapshot "$ID" prebrowser --vmstate 0`. Boot it, verify hashes again, simulate the local upgrade and check that only the three expected packages change. Apply it using absolute archive paths. Check `dpkg --audit`, all three versions and a local scripted render as the unprivileged kiosk account. Shut down the clone, then `qm rollback "$ID" prebrowser --start 0`. Boot, verify the original versions and render again. Reapply, test, shut down, detach the update ISO and retain the clone. Never roll back an enrolled machine's disk or attach the test clone to the employee network.
 4. From the manager review directory run `LC_ALL=C sha256sum before/*.deb after/*.deb > SHA256SUMS` and record `sha256sum SHA256SUMS` independently on the Mac after comparing the manifest with the reviewed package hashes. The digest detects changes after review. It cannot establish the publisher of the archives.
-5. Install the current [advisory tools](pilot/SETUP.md#schedule-advisory-checks) on the manager. Verify the manager's pinned SSH alias for the target guest. On the Mac, from the kiosk checkout with MariaDB on PATH, set `REVIEW` to the manager directory and `DIGEST` to that reviewed manifest hash. Use a quiet window with no outstanding sign-in or grants. The following sequence is for a single clinical desktop.
+5. Install the current [advisory tools](pilot/SETUP.md#schedule-advisory-checks) on the manager. For a clinical desktop verify the manager's pinned SSH alias for the target guest. On the Mac, from the kiosk checkout with MariaDB on PATH, set `REVIEW` to the manager directory and `DIGEST` to that reviewed manifest hash. Use a quiet window with no outstanding sign-in or grants. The following sequence is for a single clinical desktop.
 
 ```sh
 python3 -B pilot/workspace.py start
@@ -58,6 +58,22 @@ python3 -B pilot/workspace.py check
 ```
 
 On a site with several desktops, append `--desktop "$LABEL"` to each browser command, including any restore. Choose the exact label from the site deployment. Use the guest's existing start procedure first. The workspace start button controls the primary only. The updater refuses an unknown, unassigned or sleeping desktop. The manager rechecks the site, selected guest, assignment, UUID, access and route after acquiring that guest's hold. The guest independently verifies its own profile and checks for an idle session. For a named application verify its actual launcher, viewer, sign-out and cleanup instead of using the single-clinic timing command. Refresh the scan while the guest is awake and check `python3 -B pilot/workspace.py advisories --desktop "$LABEL"`. Verify that other sessions and versions have stayed unchanged.
+
+For a **secondary application**, use the private operator key matching the public key installed during commissioning. Set `OPERATOR_KEY` to its absolute path on the Mac, owned by the operator with mode 0600. Set `GUEST_USER` to the image's SSH login. From the trusted console of the assigned guest, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` and compare with the commissioning record. Set `GUEST_FP` to the reviewed `SHA256:…` fingerprint. Resolve discrepancies before continuing. The Mac pins this guest via the manager's isolated network namespace. The operator key stays on the Mac and no extra listening port is needed.
+
+```sh
+review_application_browser() {
+    python3 -B pilot/browser_update.py "$1" "$REVIEW" "$DIGEST" \
+        --desktop "$LABEL" --operator-key "$OPERATOR_KEY" \
+        --guest-user "$GUEST_USER" --guest-fingerprint "$GUEST_FP"
+}
+review_application_browser check
+# After reviewing the plan and confirming the target guest is idle
+review_application_browser apply
+review_application_browser check-restore
+```
+
+The manager rejects pending roster changes and checks for recent sign-ins before streaming both package sets. Wait until sign-in activity has settled, including the five-minute broker receipt window. The guest verifies the hashes and package versions again. If a connection drops, check the guest and both holds before retrying. [Repeat the chooser and search test](pilot/EMPLOYEES.md#verify-the-deployed-chooser) after maintenance.
 
 The [updater](pilot/browser_update.py) takes the existing manager and guest maintenance locks, verifies the guest identity and both package sets, then limits APT to local files. The checks simulate the forward or reverse transaction. Only `apply` and `restore` install packages. A failed installation can leave `/etc/dod-maintenance` marked `inspect-browser-…`. Keep access closed, inspect the package state and logs and verify all versions before releasing that hold. Use `restore` with the same arguments only for a reviewed rollback from a complete new set. It can reintroduce known risks. Mixed versions need manual repair. This updates the assigned browser only. Qualify a fresh template before provisioning additional desktops.
 

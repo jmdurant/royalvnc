@@ -1,8 +1,14 @@
 """Exercise the package review boundary without changing an installed package."""
 
+import base64
 import hashlib
+import io
+import json
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, patch
 
 from pilot import browser_update as update
 
@@ -72,3 +78,124 @@ class BrowserReviewTests(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 update.confirm(version)
+
+
+class ApplicationReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.key = self.root / "separate operator key"
+        self.key.touch(mode=0o600)
+        self.app = Mock()
+        self.app.cfg.node = "manager"
+        self.app.manager_ssh.return_value = ["ssh", "-F", "trusted config"]
+        self.member = SimpleNamespace(
+            application="Reports", desktop="reports", guest_ip="10.26.0.4", vmid=3417
+        )
+        self.app.cfg.profiles.return_value = (Mock(), self.member)
+        raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes(range(32))
+        self.public = "ssh-ed25519 " + base64.b64encode(raw).decode()
+        self.pin = "SHA256:" + base64.b64encode(
+            hashlib.sha256(raw).digest()
+        ).decode().rstrip("=")
+
+    def test_only_pinned_single_ed25519_key(self):
+        self.assertEqual(
+            update.checked_key(self.public + " guest", self.pin), self.public
+        )
+        for public, pin in [
+            (self.public, "SHA256:" + "a" * 43),
+            (self.public.replace("ed25519", "rsa"), self.pin),
+            (self.public + "\n" + self.public, self.pin),
+            ("ssh-ed25519 AA==", self.pin),
+        ]:
+            with self.assertRaises(ValueError):
+                update.checked_key(public, pin)
+
+    def test_private_key_stays_on_operator_machine(self):
+        def command(user="operator"):
+            return update.application_command(
+                self.app, self.member, self.key, user, self.root / "known", "guest code"
+            )
+
+        cmd = command()
+        (proxy,) = [arg for arg in cmd if arg.startswith("ProxyCommand=")]
+        self.assertIn("dodvm3417", proxy)
+        self.assertIn("TCP4:10.26.0.4:22,", proxy)
+        self.assertNotIn(str(self.key), proxy)
+        self.assertIn("IdentityAgent=none", cmd)
+        self.assertIn("StrictHostKeyChecking=yes", cmd)
+        self.assertIn("HostKeyAlias=reports", cmd)
+        self.assertEqual(cmd[-2], "operator@10.26.0.4")
+        with self.assertRaises(ValueError):
+            command("-F")
+        self.key.chmod(0o644)
+        with self.assertRaises(ValueError):
+            command()
+        self.key.chmod(0o600)
+        self.app.cfg.profiles.return_value = (self.member,)
+        with self.assertRaises(ValueError):
+            command()
+
+    def test_manager_rejects_unpinned_application_and_misdirected_pin(self):
+        for app, pin in (("Reports", None), ("", self.pin)):
+            with (
+                patch.object(
+                    update,
+                    "assigned_guest",
+                    return_value=(SimpleNamespace(application=app), None, None),
+                ),
+                self.assertRaisesRegex(ValueError, "verification method"),
+            ):
+                update.manager_run({"guest_fingerprint": pin}, "")
+
+    def test_transfer_acknowledged_only_after_guest_completes(self):
+        files = [
+            stage + "/" + pkg + ".deb"
+            for stage in update.STAGES
+            for pkg in update.PACKAGES
+        ]
+        manifest = "".join(digest(b"a") + "  " + name + "\n" for name in files)
+        request = dict(
+            guest_fingerprint=self.pin,
+            site="right",
+            fingerprint=digest(manifest.encode()),
+        )
+        data = dict(request, manifest=manifest, sizes=dict.fromkeys(files, 1))
+        for case in ("site", "pin", "truncated", "guest", "success"):
+            manager, guest = MagicMock(), MagicMock()
+            parent = manager.__enter__.return_value
+            child = guest.__enter__.return_value
+            parent.wait.return_value = 0
+            child.wait.return_value = int(case == "guest")
+            changed = {**data, "site": "wrong"} if case == "site" else data
+            public = self.public if case != "pin" else "ssh-ed25519 AA=="
+            header = json.dumps([public, "guest code", changed]).encode() + b"\n"
+            parent.stdout = io.BytesIO(
+                header + b"a" * (5 if case == "truncated" else 6)
+            )
+            with (
+                self.subTest(case=case),
+                patch.object(
+                    update.subprocess, "Popen", side_effect=[manager, guest]
+                ) as popen,
+            ):
+                args = (
+                    self.app,
+                    self.member,
+                    self.key,
+                    "operator",
+                    ["manager"],
+                    request,
+                    "common",
+                )
+                if case == "success":
+                    update.relay(*args)
+                    parent.stdin.write.assert_called_with(b"done\n")
+                else:
+                    with self.assertRaises(ValueError):
+                        update.relay(*args)
+                    self.assertEqual(parent.stdin.write.call_count, 1)
+                self.assertEqual(popen.call_count, 1 if case in ("site", "pin") else 2)
+                self.assertNotIn(
+                    str(self.key).encode(), parent.stdin.write.call_args_list[0].args[0]
+                )

@@ -202,8 +202,52 @@ class PackageCheckTests(unittest.TestCase):
                 )
             )
 
-    def test_one_hold_and_transfer_only_to_the_selected_guest(self):
+    def test_only_secondary_stream_can_confirm_its_own_hold(self):
         member, app = self.pair()
+        folder = self.directory
+        (folder / "maintenance").mkdir()
+        runtime = folder / "broker"
+        runtime.mkdir()
+        os.utime(runtime, (1, 1))
+        hold = folder / "maintenance" / asset(app)
+        data = {"ticket": "test", "guest_fingerprint": "expected"}
+        (folder / "archive").write_bytes(b"package")
+        stream = Mock()
+        stream.buffer = io.BytesIO()
+
+        def confirm(*args):
+            self.assertEqual(hold.read_text(), "test")
+            self.assertEqual(stream.buffer.getvalue(), b"package")
+            return ([True], [], [])
+
+        with (
+            patch.object(manager, "CONFIG", folder),
+            patch.object(manager, "RUNTIME", runtime),
+            patch.object(
+                browser_update, "assigned_guest", return_value=(member, app, asset(app))
+            ),
+            patch.object(
+                browser_update, "secondary_pin", return_value="checked"
+            ) as pin,
+            patch.object(browser_update.sys, "stdout", stream),
+            patch.object(browser_update.sys, "stdin") as reply,
+            patch.object(browser_update.select, "select", side_effect=confirm),
+            patch.object(subprocess, "Popen") as start,
+        ):
+            args = data, member, app, asset(app), "guest", folder, {"archive": "digest"}
+            reply.buffer.readline.return_value = b"done\n"
+            browser_update.transfer(*args)
+            self.assertFalse(hold.exists())
+            pin.assert_called_once_with(member, app, asset(app), "expected")
+            stream.buffer = io.BytesIO()
+            reply.buffer.readline.return_value = b""
+            with self.assertRaisesRegex(ValueError, "not confirmed"):
+                browser_update.transfer(*args)
+            self.assertFalse(hold.exists())
+            start.assert_not_called()
+
+    def test_one_hold_and_transfer_only_to_the_selected_guest(self):
+        member, app = self.site, self.desk
         folder = self.directory
         (folder / "maintenance").mkdir()
         runtime = folder / "broker"
