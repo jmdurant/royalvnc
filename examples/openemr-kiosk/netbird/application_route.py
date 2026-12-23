@@ -1,4 +1,4 @@
-"""Inspect the existing pilot and plan one additional application for its tester."""
+"""Review an extra desktop without publishing a service or changing its owner."""
 
 import contextlib
 import hashlib
@@ -126,26 +126,79 @@ def check_services(site, ids, groups, services):
         )
 
 
-def plan(site, candidate, groups, users, connector, peers, services, source, nonce):
-    require(not site.additional_desktops)
+def check_reviewer(users, connector, clinician, reviewer):
+    """Compare the assignment and independent store check to the live API."""
+    subject, address, state = (reviewer[key] for key in ("subject", "address", "state"))
+    require(
+        all(re.fullmatch("[a-f0-9]{64}", value) for value in (subject, address))
+        and subject != hashlib.sha256(clinician.encode()).hexdigest()
+        and state in ("absent", "pending-approval", "unassigned")
+    )
+    found = []
+    for user in users:
+        uid = proxy_source.google_subject(user["id"], connector)
+        email = user["email"]
+        require(isinstance(email, str) and re.fullmatch(r"[^\s@]+@[^\s@]+", email))
+        by_address = hashlib.sha256(email.casefold().encode()).hexdigest() == address
+        by_subject = (
+            uid is not None and hashlib.sha256(uid.encode()).hexdigest() == subject
+        )
+        require(by_address == by_subject)
+        if by_subject:
+            found.append(user)
+    if state == "absent":
+        require(not found)
+        return
+    (user,) = found
+    require(
+        user["role"] == "user"
+        and user["is_service_user"] is False
+        and user["idp_id"] == connector
+        and user["auto_groups"] == []
+    )
+    if state == "pending-approval":
+        require(
+            user["status"] == "blocked"
+            and user["is_blocked"] is True
+            and user["pending_approval"] is True
+        )
+    else:
+        active_user(user, connector, [])
+
+
+def plan(
+    site,
+    candidate,
+    groups,
+    users,
+    connector,
+    peers,
+    services,
+    source,
+    nonce,
+    *,
+    reviewer=None,
+):
+    require(bool(site.additional_desktops) == (reviewer is not None))
     ids, addresses = inventory(site, candidate, groups, peers, services)
     uid = tester(site, groups, users, connector)
     new = candidate.profiles()[-1]
-    old_peer = site.peer_prefix + "-guests"
+    current_peers = [m.peer_prefix + "-guests" for m in site.profiles()]
     new_peer = new.peer_prefix + "-guests"
     require(
         source["profile"] == site.fingerprint()
-        and source["peers"] == {old_peer: addresses[old_peer]}
+        and source["peers"] == {p: addresses[p] for p in current_peers}
         and source["owners"]
         == {
-            old_peer: hashlib.sha256(
-                f"{source['nonce']}:{old_peer}:{uid}".encode()
-            ).hexdigest()
+            p: hashlib.sha256(f"{source['nonce']}:{p}:{uid}".encode()).hexdigest()
+            for p in current_peers
         }
         and source["ip"] not in addresses.values()
         and re.fullmatch("[a-f0-9]{32}", nonce)
     )
     fingerprint = service_plan(site, candidate, ids, addresses, groups, services)
+    if reviewer is not None:
+        check_reviewer(users, connector, uid, reviewer)
     return {
         "service_plan": fingerprint,
         "frontend": addresses["frontend"],
@@ -231,6 +284,7 @@ def current(request):
             pilot.api(proxy_check.SERVICES),
             source,
             request["nonce"],
+            reviewer=request.get("reviewer"),
         )
         require(pilot.profile() == site)
     return result

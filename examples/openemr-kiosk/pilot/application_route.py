@@ -1,4 +1,4 @@
-"""Compare a proposed second desktop with the current tester and NetBird routes."""
+"""Compare an additional desktop with the installed roster and NetBird routes."""
 
 import argparse
 import fcntl
@@ -18,7 +18,7 @@ from pilot import deployment, mac_roster, proxy_certificate, workspace
 from pilot.controller_move import require
 
 
-def control(app, after, nonce):
+def control(app, after, nonce, *, reviewer=None):
     root = move.ROOT / "netbird"
     sources = bytearray()
     script = "import sys,types,json\n"
@@ -36,6 +36,10 @@ exec(compile(sys.stdin.buffer.read({len(source)}),'{name}.py','exec'),mod.__dict
         "candidate": after.settings(),
         "nonce": nonce,
     }
+    if reviewer is not None:
+        request["reviewer"] = {
+            key: reviewer[key] for key in ("address", "subject", "state")
+        }
     result = move.remote(
         app.controller_ssh(),
         "cd ~/dod-netbird-pilot && " + shlex.join(["python3", "-B", "-c", script]),
@@ -81,6 +85,48 @@ def peer_match(before, after, claim, nonce):
     return desk
 
 
+def reviewer_match(before, after, claim, nonce, reviewer):
+    """Compare the staged identity and disabled clinic registration on the manager."""
+    from maintenance.identity import asset
+    from pilot import deployment
+
+    member = after.site.profiles()[-1]
+    require(
+        len(before.desks) == 2
+        and len(after.desks) == 3
+        and before.site.profiles()[1].application
+        and after.site.profiles()[:-1] == before.site.profiles()
+        and member.clinic_access == deployment.CREDENTIALING
+        and reviewer["state"] in ("absent", "pending-approval", "unassigned")
+        and after.client_pins(before.site) == {member.desktop: reviewer["registration"]}
+    )
+    (desk,) = [d for d in after.desks.values() if d.vmid == member.vmid]
+    (clinician,) = {
+        before.access["bindings"][asset(d)]["google_id"] for d in before.desks.values()
+    }
+    employee = after.access["bindings"][asset(desk)]["google_id"]
+    peer = member.peer_prefix + "-guests"
+    require(
+        employee != clinician
+        and all(
+            desk.email.casefold() != d.email.casefold()
+            and desk.peer != d.peer
+            and desk.proxy == d.proxy
+            for d in before.desks.values()
+        )
+        and desk.proxy == claim["frontend"]
+        and desk.peer == claim["application_peer"]
+        and hashlib.sha256(desk.email.casefold().encode()).hexdigest()
+        == reviewer["address"]
+        and hashlib.sha256(employee.encode()).hexdigest() == reviewer["subject"]
+        and claim["tester"]
+        == hashlib.sha256(
+            f"{nonce}:application-review:{peer}:{clinician}".encode()
+        ).hexdigest()
+    )
+    return desk
+
+
 def manager_review(request):
     import grp
     import io
@@ -118,11 +164,15 @@ def manager_review(request):
     services.confirm(before, active)
     services.drained(after)
     after.eligible(employees.reader())
-    desk = peer_match(before, after, claim, request["nonce"])
+    reviewer = request.get("reviewer")
+    if reviewer is None:
+        desk = peer_match(before, after, claim, request["nonce"])
+    else:
+        desk = reviewer_match(before, after, claim, request["nonce"], reviewer)
     member = after.site.profiles()[-1]
     require(manager.application_certificate(member, desk))
     net = secondary_network.load(str(member.vmid))
-    require(net.member == member)
+    require(net.member == member and net.staged)
     secondary_network.check_services(net)
     secondary_network.check_link(net, stopped=True)
     secondary_network.check_listeners(net)
@@ -134,6 +184,7 @@ def manager_review(request):
                 after.fingerprint(),
                 claim["service_plan"],
                 request["proxy"],
+                *([reviewer["state"]] if reviewer is not None else []),
             ]
         ).encode()
     ).hexdigest()
@@ -148,13 +199,19 @@ def review(app, after, revision):
         and after.profiles()[:-1] == site.profiles()
         and after.profiles()[-1].application
     )
+    return inspect_routes(app, after, revision)
+
+
+def inspect_routes(app, after, revision, *, reviewer=None):
+    site = app.cfg
+    require(app.local and re.fullmatch("[0-9a-f]{24}", revision))
     require(not mac_roster.review(app, after))
     proxy = proxy_certificate.inspect(app, after)
     require(proxy["ready"])
     nonce = secrets.token_hex(16)
-    claim = control(app, after, nonce)
+    claim = control(app, after, nonce, reviewer=reviewer)
     script = "import sys,hashlib,json,fcntl,os\n"
-    for fn in (require, peer_match, manager_review):
+    for fn in (require, peer_match, reviewer_match, manager_review):
         script += inspect.getsource(fn) + "\n"
     script += """
 with open("/run/dod-install-employees.lock","a") as lock:
@@ -169,6 +226,8 @@ with open("/run/dod-install-employees.lock","a") as lock:
         "claim": claim,
         "proxy": proxy["review"],
     }
+    if reviewer is not None:
+        data["reviewer"] = reviewer
     result = (
         move.remote(
             (app.manager_ssh(), site.node),

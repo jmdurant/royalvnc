@@ -122,7 +122,7 @@ class RouteTests(unittest.TestCase):
             "ip": "100.70.20.90",
         }
 
-    def plan(self, nonce="a" * 32):
+    def plan(self, nonce="a" * 32, reviewer=None):
         return controller.plan(
             self.before,
             self.after,
@@ -133,6 +133,7 @@ class RouteTests(unittest.TestCase):
             self.services,
             self.source,
             nonce,
+            reviewer=reviewer,
         )
 
     def test_offline_inventory_still_requires_both_guests_stopped(self):
@@ -219,6 +220,140 @@ class RouteTests(unittest.TestCase):
         )
         self.users.append(dict(self.user, id=identifier, auto_groups=[]))
         return hashlib.sha256(b"999").hexdigest()
+
+    def prepare_review_plan(self):
+        subject = self.prepare_review()
+        self.users[0]["email"] = "clinician@example.invalid"
+        self.users[1]["email"] = "reviewer@example.invalid"
+        peer = self.peers[3]
+        self.source["profile"] = self.before.fingerprint()
+        self.source["peers"][peer["name"]] = peer["ip"]
+        self.source["owners"][peer["name"]] = hashlib.sha256(
+            f"{self.nonce}:{peer['name']}:{self.uid}".encode()
+        ).hexdigest()
+        return {
+            "subject": subject,
+            "address": hashlib.sha256(self.users[1]["email"].encode()).hexdigest(),
+            "state": "unassigned",
+            "registration": "f" * 64,
+        }
+
+    def test_independent_route_review_checks_identity_before_and_after_sign_in(self):
+        reviewer = self.prepare_review_plan()
+        person = self.users.pop()
+        with self.assertRaises(ValueError):
+            self.plan()
+        with self.assertRaises(ValueError):
+            self.plan(reviewer=reviewer)
+        missing = dict(reviewer, state="absent")
+        result = self.plan(reviewer=missing)
+        self.assertEqual(result["application_peer"], self.peers[4]["ip"])
+        self.assertNotIn(reviewer["subject"], json.dumps(result))
+        self.assertNotIn(person["email"], json.dumps(result))
+        self.users.append(person)
+        with self.assertRaises(ValueError):
+            self.plan(reviewer=missing)
+        self.assertEqual(result, self.plan(reviewer=reviewer))
+        pending = dict(reviewer, state="pending-approval")
+        with self.assertRaises(ValueError):
+            self.plan(reviewer=pending)
+        with patch.dict(
+            person, is_blocked=True, status="blocked", pending_approval=True
+        ):
+            self.assertEqual(result, self.plan(reviewer=pending))
+            with self.assertRaises(ValueError):
+                self.plan(reviewer=reviewer)
+        with (
+            patch.dict(person, is_blocked=True, status="blocked"),
+            self.assertRaises(ValueError),
+        ):
+            self.plan(reviewer=pending)
+        with self.assertRaises(ValueError):
+            operator.review(
+                SimpleNamespace(cfg=self.before, local=True), self.after, "a" * 24
+            )
+
+    def test_independent_route_review_rejects_mixed_accounts_and_duplicate_email(self):
+        reviewer = self.prepare_review_plan()
+        person = self.users[1]
+        for row, change in (
+            (self.user, {"email": person["email"].upper()}),
+            (person, {"email": "unrelated@example.invalid"}),
+            (person, {"idp_id": "other"}),
+            (person, {"role": "admin"}),
+            (person, {"is_service_user": True}),
+            (person, {"auto_groups": ["general"]}),
+            (self.source["owners"], {self.peers[3]["name"]: "0" * 64}),
+            (self.source["peers"], {self.peers[3]["name"]: self.peers[4]["ip"]}),
+            (reviewer, {"state": "blocked"}),
+            (reviewer, {"subject": hashlib.sha256(self.uid.encode()).hexdigest()}),
+            (self.peers[4], {"connected": True}),
+        ):
+            with (
+                self.subTest(change=list(change)),
+                patch.dict(row, change),
+                self.assertRaises(ValueError),
+            ):
+                self.plan(reviewer=reviewer)
+        self.users.append(person.copy())
+        with self.assertRaises(ValueError):
+            self.plan(reviewer=reviewer)
+
+    def test_manager_compares_review_with_clinic_client_and_existing_user(self):
+        reviewer = self.prepare_review_plan()
+        claim = self.plan(reviewer=reviewer)
+        clinical, application = roster.candidate_types(self.after)
+        desks = {}
+        bindings = {}
+        for i, m in enumerate(self.after.profiles()):
+            host = m.assigned("desktop")
+            kind = application if m.application else clinical
+            fields = (
+                {
+                    "application": m.application,
+                    "owner": ApplicationDesktop.binding(host, self.uid),
+                }
+                if m.application
+                else {}
+            )
+            d = kind(
+                email=self.users[1 if m.clinic_access else 0]["email"],
+                host=host,
+                node=m.node,
+                vmid=m.vmid,
+                uuid=str(uuid4()),
+                peer=self.peers[i + 2]["ip"],
+                proxy=self.peers[0]["ip"],
+                **fields,
+            )
+            desks[i] = d
+            bindings[asset(d)] = {"google_id": "999" if i == 2 else self.uid}
+        before = SimpleNamespace(
+            site=self.before,
+            desks={k: desks[k] for k in (0, 1)},
+            access={"bindings": bindings},
+        )
+        after = SimpleNamespace(
+            site=self.after,
+            desks=desks,
+            access={"bindings": bindings},
+            client_pins=lambda site: {self.app.desktop: "f" * 64},
+        )
+
+        def match():
+            return operator.reviewer_match(before, after, claim, "a" * 32, reviewer)
+
+        self.assertIs(match(), desks[2])
+        for row, change in (
+            (reviewer, {"registration": "0" * 64}),
+            (reviewer, {"address": "0" * 64}),
+            (claim, {"tester": "0" * 64}),
+            (claim, {"application_peer": desks[0].peer}),
+            (bindings[asset(desks[1])], {"google_id": "999"}),
+            (bindings[asset(desks[2])], {"google_id": self.uid}),
+        ):
+            with patch.dict(row, change), self.assertRaises(ValueError):
+                match()
 
     def cycle(self, change=None, *, scenario=None, reviewer=False):
         import copy

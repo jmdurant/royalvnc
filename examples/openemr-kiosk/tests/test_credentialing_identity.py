@@ -4,10 +4,12 @@ import base64
 import hashlib
 import io
 import sqlite3
+import tempfile
 import unittest
 from contextlib import closing, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from pilot import credentialing_identity as identity
@@ -130,6 +132,62 @@ class CredentialingIdentity(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.state()
 
+    def test_route_input_uses_only_digests_and_refuses_blocked_identity(self):
+        record = {
+            "staffEmail": "User@example.invalid",
+            "secret": "private",
+            "uuid": "staff-id",
+        }
+        args = (object(), object(), record, SUBJECT)
+        with patch.object(
+            identity,
+            "read_employee",
+            side_effect=[
+                (*args, b"absent\n"),
+                (*args, b"pending-approval\n"),
+                (*args, b"blocked\n"),
+            ],
+        ) as read:
+            for state in ("absent", "pending-approval"):
+                _, _, review = identity.route_input("candidate", "revision")
+                self.assertEqual(
+                    review,
+                    {
+                        "subject": SUBJECT,
+                        "address": hashlib.sha256(b"user@example.invalid").hexdigest(),
+                        "registration": identity.registration.pin(record),
+                        "state": state,
+                    },
+                )
+            with self.assertRaises(ValueError):
+                identity.route_input("candidate", "revision")
+            read.assert_called_with("candidate", "revision", routes=True)
+
+    def test_route_check_rechecks_enrollment_and_never_returns_a_release_digest(self):
+        from pilot import application_route, controller_move
+
+        app = SimpleNamespace(cfg=self.site, local=object())
+        first = (app, self.site, {"state": "absent"})
+        changed = (app, self.site, {"state": "pending-approval"})
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(controller_move, "BASE", Path(tmp).resolve()),
+            patch.object(
+                identity, "route_input", side_effect=[first, first, first, changed]
+            ),
+            patch.object(
+                application_route, "inspect_routes", return_value="f" * 64
+            ) as inspect,
+        ):
+            output = identity.inspect_routes("candidate", "revision")
+            self.assertNotIn("f" * 64, output)
+            self.assertIn("outstanding", output)
+            inspect.assert_called_once_with(
+                app, self.site, "revision", reviewer=first[2]
+            )
+            with self.assertRaises(ValueError):
+                identity.inspect_routes("candidate", "revision")
+
     def test_exact_disabled_registration_and_current_directory_required(self):
         after = replace(
             self.site,
@@ -161,7 +219,7 @@ class CredentialingIdentity(unittest.TestCase):
         }
 
         def verify(**changes):
-            return identity.staged_subject(
+            return identity.staged_employee(
                 self.site, after, {"changes": [dict(row, **changes)]}
             )
 
@@ -173,7 +231,7 @@ class CredentialingIdentity(unittest.TestCase):
                 identity.admin, "inventory", return_value={"verified": {email: SUBJECT}}
             ) as directory,
         ):
-            self.assertEqual(verify(), SUBJECT)
+            self.assertEqual(verify(), (SUBJECT, record))
             clients.assert_called_once_with(self.site, after, "check")
             directory.assert_called_once_with(self.site, "", [email])
             for fields in (

@@ -138,6 +138,18 @@ The check compares the saved assignment, current SSO module link, Provider Sync 
 
 In the pinned NetBird version, the [workspace callback](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/http/handlers/proxy/auth.go#L98-L114) requests a session using an [existing user record](https://github.com/netbirdio/netbird/blob/v0.85.2/management/internals/shared/grpc/proxy.go#L1815-L1857). New membership goes through the [management account flow](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/account.go#L1617-L1644). The employee remains a regular NetBird user even if OpenEMR grants administrator privileges. The separate VM enrollment registers a device only. Keep private management TLS pinned and the trusted employee gateway unchanged. The old split-host dashboard instructions are specific to the earlier installation.
 
+### Check the proposed administrator route
+
+Run from the kiosk checkout with both installed desktops and the candidate stopped, warm starts paused, the credentialing network installed and the new OpenEMR registration disabled. Use the private profile and revision from the operator review.
+
+```sh
+python3 -B -m pilot.credentialing_identity "$REVISION" --candidate "$CANDIDATE" --routes
+```
+
+Repeat after the first Google sign-in. The read-only operator compares the existing two routes to the clinician and checks the third peer, its groups, VM, browser certificates, private relay and the proposed service. The manager matches the assignment to the disabled OpenEMR registration and a different Directory identity. The controller checks the administrator address and Google subject together. An absent user, a blocked pending request and an approved user without groups have distinct results. An existing block without a request, extra memberships, conflicting addresses or an identity change during review stop the check.
+
+An outstanding sign-in means the routing inputs passed and the employee has yet to enroll. A pending approval still grants no access. The command reports the state without returning a release digest or changing the live routes. Keep using the original two-desktop site until the independent release and rollback are verified.
+
 ### Request a pending NetBird account on the Mac
 
 Use this once for a **missing** administrator identity with a prepared, disabled registration on the retained pilot. The regular workspace bookmark expects an existing NetBird user. This separate operator command uses the Google connector registered on this site. No change to Google redirect URIs, local trust, Caddy or NetBird groups is required.

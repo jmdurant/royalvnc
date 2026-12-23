@@ -1,5 +1,11 @@
 # OpenEMR workspace test record
 
+## December 22 administrator route review
+
+The [independent route check](pilot/EMPLOYEES.md#check-the-proposed-administrator-route) passed twice on the Mac before enrollment. The controller confirmed the same clinician owned both active routes and the third guest was enrolled, stopped and unassigned. The manager matched the staged registration, separate employee, VM, certificate and controller-only listener. All six browser names had verified certificates. The administrator's Google subject and address were absent from NetBird. The check produced no release approval. Its original single-employee counterpart still refuses a second employee.
+
+The 770-test Python suite passed. Local cases included a pending request and an approved user with no groups, duplicate addresses, mismatched identity and client, a changed route owner and enrollment during a review. Reinstalled the enrollment launcher and checked it outside the checkout, stopping at the redirect to Google. The three-desktop manager plan and all nine live signed-out route checks passed. Two existing assignments remained approved and stopped, with no maintenance hold. A real pending account, a coordinated release and two simultaneous real sign-ins remain open.
+
 ## December 22 credentialing recovery and withdrawal
 
 Ran the [controller recovery drill](pilot/CONTROLLER-MOVE.md#rehearse-a-grant-and-withdrawal-against-the-netbird-api) with the existing two-desktop Mac and a third enrolled, inactive guest. Verified all five databases. The three-boot baseline passed with 11 encrypted fields, three new keys and rollback. A separate five-boot exercise used the pinned NetBird 0.85.2 server with networking disabled. Only its temporary RAM copy received a synthetic pending reviewer. No production identity or login was used for the reviewer.

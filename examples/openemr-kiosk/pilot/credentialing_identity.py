@@ -53,7 +53,7 @@ def enrollment_policy(store):
         raise ValueError("Check the manual approval policy")
 
 
-def reader(site, subject, *, enrolling=False):
+def reader(site, subject, *, enrolling=False, routes=False):
     # Use the deployed database format and the route reader's exact Dex decoder.
     # All inputs travel through stdin, never the process list or command log.
     need(re.fullmatch("[a-f0-9]{64}", subject))
@@ -77,12 +77,14 @@ def database(name):
     program += f"""with closing(database("store")) as store, closing(database("idp")) as idp:
     print(identity_state(store, idp, *{args!r}))
 """
+    if enrolling or routes:
+        program += "    enrollment_policy(store)\n"
     if enrolling:
-        program += "    enrollment_policy(store)\n    print(google_connector(idp))\n"
+        program += "    print(google_connector(idp))\n"
     return program.encode()
 
 
-def staged_subject(site, candidate, proposal):
+def staged_employee(site, candidate, proposal):
     (member,) = registration.additions(site, candidate)
     (row,) = proposal["changes"]
     need(
@@ -105,26 +107,51 @@ def staged_subject(site, candidate, proposal):
     )
     verified = admin.inventory(site, "", [email])["verified"]
     need(verified == {email: row["subject"]})
-    return verified[email]
+    return verified[email], record
 
 
-def reviewed(candidate_path, revision, *, enrolling=False):
+def read_employee(candidate_path, revision, *, enrolling=False, routes=False):
     site = deployment.load()
     app = workspace.Workspace(site)
     need(app.local is not None)
     candidate = deployment.load(candidate_path)
     proposal = admin.Review(candidate=candidate_path).proposal(revision)
-    subject = staged_subject(site, candidate, proposal)
-    email = proposal["changes"][0]["email"]
+    subject, record = staged_employee(site, candidate, proposal)
     result = controller_snapshot.run_reader(
         app.controller_ssh(),
         site,
-        reader(site, subject, enrolling=enrolling),
+        reader(site, subject, enrolling=enrolling, routes=routes),
     )
     need(deployment.load() == site and deployment.load(candidate_path) == candidate)
     if enrolling:
         need(re.fullmatch(rb"absent\ngoogle-[a-z0-9]{1,80}\n", result))
-    return app, candidate, email, subject, result
+    return app, candidate, record, subject, result
+
+
+def reviewed(candidate_path, revision, *, enrolling=False):
+    app, candidate, record, subject, result = read_employee(
+        candidate_path, revision, enrolling=enrolling
+    )
+    return app, candidate, record["staffEmail"], subject, result
+
+
+def route_input(candidate_path, revision):
+    app, candidate, record, subject, result = read_employee(
+        candidate_path, revision, routes=True
+    )
+    need(result in (b"absent\n", b"pending-approval\n", b"unassigned\n"))
+    return (
+        app,
+        candidate,
+        {
+            "subject": subject,
+            "address": hashlib.sha256(
+                record["staffEmail"].casefold().encode()
+            ).hexdigest(),
+            "registration": registration.pin(record),
+            "state": result.decode().strip(),
+        },
+    )
 
 
 def check(candidate_path, revision):
@@ -137,13 +164,45 @@ def check(candidate_path, revision):
     }[result]
 
 
+def inspect_routes(candidate_path, revision):
+    """Do not issue an activation digest or turn an absent identity into an approval."""
+    import fcntl
+
+    from pilot import application_route
+    from pilot import controller_move as move
+
+    move.private(move.BASE)
+    with (move.BASE / "migration.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        app, after, reviewer = route_input(candidate_path, revision)
+        application_route.inspect_routes(app, after, revision, reviewer=reviewer)
+        current, again, verified = route_input(candidate_path, revision)
+        need(
+            current.cfg == app.cfg
+            and current.local == app.local
+            and again == after
+            and verified == reviewer
+        )
+    return {
+        "absent": "Staged routes verified. First Google sign-in is outstanding.",
+        "pending-approval": "Staged routes verified. The administrator is pending approval and has no groups.",
+        "unassigned": "Staged routes verified. The administrator has no groups.",
+    }[reviewer["state"]] + " No access granted."
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision")
     parser.add_argument("--candidate", type=Path, required=True)
+    parser.add_argument(
+        "--routes",
+        action="store_true",
+        help="Also compare both live apps, the stopped guest and the proposed route",
+    )
     args = parser.parse_args()
     try:
-        print(check(args.candidate, args.revision))
+        command = inspect_routes if args.routes else check
+        print(command(args.candidate, args.revision))
     except (ValueError, TypeError, LookupError, OSError, subprocess.SubprocessError):
         sys.exit(
             "Unable to verify the staged administrator and NetBird identity. No changes made."
