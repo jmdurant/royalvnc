@@ -16,7 +16,9 @@
 
 **Persistent network.** Enabled the retained guest's separate systemd bridge and relay, checked them, tore them down and recreated them from the saved pin. A second cold boot on that network matched the original certificate and source digest. After shutdown we disabled the network, retained its pin, reinstalled and checked it again. The manager verified the exact clone and found one controller listener, no clinic socket and both network units active. All current Directory, broker and route checks passed with both existing assignments unchanged and no holds. [Repeat the retained network check](pilot/EMPLOYEES.md#retain-the-inactive-credentialing-network) before a roster release. This did not reboot the manager or Mac.
 
-**Release boundary.** 750 Python tests passed. All 19 live service checks and nine signed-out route checks passed. Both live assignments still belong to the clinician. No active token records, persistent approvals, pending holds or running desktops were found. The third VM is installed and stopped. Its new name and clinic client are inactive. The [staged administrator assignment](pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop) needs separate NetBird employee routing, recovery rehearsal and a coordinated release before testing both real Google accounts. No real provider data, external sheet, approvals or clinical writes were exercised.
+**Employee enrollment.** Installed [Workspace Enrollment](pilot/EMPLOYEES.md#request-a-pending-netbird-account-on-the-mac) on the operator Mac. An initial install check caught a missing controller template before publishing the command. Included the template and verified the installed launcher from outside the checkout. The private controller confirmed manual approval, one configured loopback callback and no matching account. The browser-facing HTTPS login returned the expected redirect to Google without following it. Two synthetic signed-token tests passed with the controller's installed PyJWT 2.10.1, including refusal of another account before any management request. The Mac tests covered the callback listener, failure after an assignment change and independent verification of a pending account. No employee Google login or live pending account creation was attempted.
+
+**Release boundary.** 761 Python tests passed. All 19 live service checks and nine signed-out route checks passed. Both live assignments still belong to the clinician. No active token records, persistent approvals, pending holds or running desktops were found. The third VM is installed and stopped. Its new name and clinic client are inactive. The [staged administrator assignment](pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop) needs separate NetBird employee routing, recovery rehearsal and a coordinated release before testing both real Google accounts. No real provider data, external sheet, approvals or clinical writes were exercised.
 
 ## December 22 credentialing on a separate desktop
 
@@ -848,7 +850,7 @@ python3 -B pilot/workspace.py employees
 python3 -B pilot/workspace.py routes
 ```
 
-The Python suite passed 347 tests, including simultaneous requests with a test provider, changed membership during wake, mismatched profiles, refusal to install a named app over clinical files, and retirement of every grant for one account. To repeat with Python 3.13 and the kiosk dependencies (`cryptography`, `boto3`, `google-auth`, `requests`), set `PYTHON_BIN` to that interpreter. For the browser tests make `puppeteer-core` available to Node and set `CHROME_BIN` to Chrome. Set `LAUNCHER_SCREENSHOTS` to a private directory to retain chooser previews.
+The Python suite passed 347 tests, including simultaneous requests with a test provider, changed membership during wake, mismatched profiles, refusal to install a named app over clinical files, and retirement of every grant for one account. To repeat with Python 3.13 and the kiosk dependencies (`cryptography`, `boto3`, `google-auth`, `requests`, `pyjwt`), set `PYTHON_BIN` to that interpreter. For the browser tests make `puppeteer-core` available to Node and set `CHROME_BIN` to Chrome. Set `LAUNCHER_SCREENSHOTS` to a private directory to retain chooser previews.
 
 ```sh
 "$PYTHON_BIN" -B -m unittest discover -s tests
@@ -1515,7 +1517,7 @@ node --check tests/startup.cjs
 node --check tests/media/prepare.mjs
 ```
 
-- **Kiosk** passed 48 tests on macOS and Debian Arm64 including renewal, revocation, device monitoring, broker reassignment, EC2 stubs and idle shutdown. For the expanded suite including [account checks](#desktop-account-checks-on-2026-12-20), run `uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests python -B -m unittest discover -s tests`.
+- **Kiosk** passed 48 tests on macOS and Debian Arm64 including renewal, revocation, device monitoring, broker reassignment, EC2 stubs and idle shutdown. For the expanded suite including [account checks](#desktop-account-checks-on-2026-12-20), run `uv run --no-project --python 3.13 --with boto3 --with google-auth --with requests --with pyjwt --with cryptography python -B -m unittest discover -s tests`.
 - **Flutter 3.50.3** passed 17 app tests, 6 browser tests each on JS and Wasm, and 65 Customizer tests. Both isolated web releases had the expected role, dummy OAuth client, dummy backend and both compilation targets. The nested Chrome fixture received audio and advancing video on each path. The unrelated child could capture without the visit policy and was denied both devices with it. Repeat the commands in the app repo's `tool/TELEHEALTH-MEDIA-PROBE.md` under **Browser visit frame**. Keep the login fixture and the two dummy releases out of demo deployments.
 - **Telesalud** passed 7 PHP tests with 70 assertions and 5 Node tests. Chrome passed success, wrong identity, error, leave and timeout on a saved managed web bundle with conference join intercepted. Follow `jitsi-docker/managed/README.md` in that repo. Rebuild against the actual deployed Jitsi version before qualifying it.
 - **Practice Stack** passed 17 verdict tests and 9 synthetic driver tests at `e722a96be` on Alienware. From its root run `python3 -B tests/test-jitsi-vc-verdict.py` and `python3 -B tests/test-jitsi-synthetic-visit.py`. The OpenEMR tunnel at `117a4d9` confirmed authenticated demo mode, verified TLS and the shared SimClinic clock. The full offline tunnel suite passed on retry after an interrupted run under high disk load.
@@ -1641,7 +1643,7 @@ The Mac built **Developmental On Demand App Provider** with Flutter 3.50.3 using
 Run the kiosk checks here, and follow the [OpenEMR test steps](sso/README.md#prepare-a-disposable-server). For Chrome use `puppeteer-core` on the Node search path and `CHROME_BIN` pointing to Chrome. The browser harness uses dedicated loopback ports 8765 and 8766 and requires the synthetic release staged with `--handoff` at `/tmp/dod-web/staff`.
 
 ```sh
-uv run --no-project --python 3.13 --with cryptography --with boto3 --with google-auth --with requests \
+uv run --no-project --python 3.13 --with cryptography --with boto3 --with google-auth --with requests --with pyjwt \
   python -B -m unittest discover -s tests
 node tests/launcher-sessions.cjs
 node tests/desktop-login.cjs /tmp/dod-web/staff "$project/assets/config/oauth-client-profiles.json"

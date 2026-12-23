@@ -129,13 +129,31 @@ The check compares the saved assignment, current SSO module link, Provider Sync 
 
 | Result | Next step |
 | --- | --- |
-| No NetBird identity | Arrange one Google sign-in through the controller's private management login. Keep the dashboard and management API off the employee gateway. |
+| No NetBird identity | Use [Workspace Enrollment](#request-a-pending-netbird-account-on-the-mac) for one Google sign-in. Keep the dashboard and management API off the employee gateway. |
 | Pending approval | Confirm the selected employee is blocked and has no groups. Leave the request pending until the independent assignment has been reviewed. |
 | Blocked | Investigate the existing block with the operator. Do not clear it automatically. |
 | Enrolled without a desktop group | Review the independent assignment and recovery plan before granting access. |
 | Unable to verify | Recheck the candidate, the clinic and Directory, and the controller. The check refuses an existing group, privileged NetBird role, service account, ambiguous account or unexpected identity state. |
 
 In the pinned NetBird version, the [workspace callback](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/http/handlers/proxy/auth.go#L98-L114) requests a session using an [existing user record](https://github.com/netbirdio/netbird/blob/v0.85.2/management/internals/shared/grpc/proxy.go#L1815-L1857). New membership goes through the [management account flow](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/account.go#L1617-L1644). The employee remains a regular NetBird user even if OpenEMR grants administrator privileges. The separate VM enrollment registers a device only. Keep private management TLS pinned and the trusted employee gateway unchanged. The old split-host dashboard instructions are specific to the earlier installation.
+
+### Request a pending NetBird account on the Mac
+
+Use this once for a **missing** administrator identity with a prepared, disabled registration on the retained pilot. The regular workspace bookmark expects an existing NetBird user. This separate operator command uses the Google connector registered on this site. No change to Google redirect URIs, local trust, Caddy or NetBird groups is required.
+
+1. Keep the candidate file and saved proposal in their private locations. Ensure that the controller Python has PyJWT with cryptography available. The Mac uses the existing pilot interpreter. Run the following from the kiosk checkout.
+
+   ```sh
+   python3 -B -m pilot.employee_login "$REVISION" --candidate "$CANDIDATE"
+   python3 -B -m pilot.employee_login "$REVISION" --candidate "$CANDIDATE" --install
+   "$HOME/Library/Application Support/DesktopOnDemand/OpenEMR-Pilot/Workspace Enrollment.command" --check
+   ```
+
+   These checks stop at the redirect to Google. The installed launcher is bound to the proposal. It includes the controller template and a local copy of the code alongside the administration console. Reinstall after changing the code or choosing a different proposal.
+2. With the employee present, open **Workspace Enrollment.command** in the pilot folder. The employee signs in on this Mac using the reviewed primary Google account. If the browser automatically selects a different account, switch profiles before retrying. The callback listens only on the Mac's loopback interfaces at the registered CLI address for up to five minutes. Close the tab after **Sign-in received**. The operator must check the terminal result.
+3. Recheck with `python3 -B -m pilot.credentialing_identity "$REVISION" --candidate "$CANDIDATE"`. Require **pending approval**, blocked and no groups. If the operation was interrupted or the terminal reported a failure, run this read-only check first. An existing or blocked identity cannot be enrolled again. Check the browser account, the disabled registration, Directory status, the controller's approval settings and availability of its registered callback port before repeating a missing sign-in. Keep sign-in URLs and codes private.
+
+The helper uses a fresh state, nonce and S256 PKCE challenge. After the callback it rechecks the proposal, OpenEMR, Directory and NetBird settings. The controller verifies the signed identity and access tokens against its pinned issuer, the CLI audience, Google connector, verified primary address and Directory subject. Only then does it request the employee's own user record through the controller's private management listener. This can create a pending user. The separate reader verifies the stored record even when the API denies access. No refresh token is requested or retained. The operator log records the revision and enrollment stage without an email or token. The helper cannot approve a request, enroll a device, add a group, release a desktop or enable an OpenEMR client.
 
 ### Test staff without Google two-step verification
 

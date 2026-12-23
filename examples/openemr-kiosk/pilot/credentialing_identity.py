@@ -44,7 +44,22 @@ def identity_state(store, idp, domain, workspace_host, subject):
     return {(1, 1): "pending-approval", (1, 0): "blocked", (0, 0): "unassigned"}[state]
 
 
-def reader(site, subject):
+def enrollment_policy(store, email_hash):
+    ((approval, hidden, expose, synced),) = store.execute(
+        """SELECT settings_extra_user_approval_required,settings_regular_users_view_blocked,
+           settings_peer_expose_enabled,settings_jwt_groups_enabled FROM accounts"""
+    ).fetchall()
+    if (approval, hidden, expose, synced) != (1, 1, 0, 0):
+        raise ValueError("Check the manual approval policy")
+    for (address,) in store.execute("SELECT email FROM users"):
+        if (
+            address
+            and hashlib.sha256(address.casefold().encode()).hexdigest() == email_hash
+        ):
+            raise ValueError("Existing user with this email")
+
+
+def reader(site, subject, *, enrolling=None):
     # Use the deployed database format and the route reader's exact Dex decoder.
     # All inputs travel through stdin, never the process list or command log.
     need(re.fullmatch("[a-f0-9]{64}", subject))
@@ -58,11 +73,19 @@ def database(name):
     db.execute("BEGIN")
     return db
 """
-    for function in (google_connector, google_subject, identity_state):
+    for function in (
+        google_connector,
+        google_subject,
+        identity_state,
+        enrollment_policy,
+    ):
         program += inspect.getsource(function) + "\n"
     program += f"""with closing(database("store")) as store, closing(database("idp")) as idp:
     print(identity_state(store, idp, *{args!r}))
 """
+    if enrolling is not None:
+        email_hash = hashlib.sha256(enrolling.casefold().encode()).hexdigest()
+        program += f"    enrollment_policy(store, {email_hash!r})\n    print(google_connector(idp))\n"
     return program.encode()
 
 
@@ -92,17 +115,27 @@ def staged_subject(site, candidate, proposal):
     return verified[email]
 
 
-def check(candidate_path, revision):
+def reviewed(candidate_path, revision, *, enrolling=False):
     site = deployment.load()
     app = workspace.Workspace(site)
     need(app.local is not None)
     candidate = deployment.load(candidate_path)
     proposal = admin.Review(candidate=candidate_path).proposal(revision)
     subject = staged_subject(site, candidate, proposal)
+    email = proposal["changes"][0]["email"]
     result = controller_snapshot.run_reader(
-        app.controller_ssh(), site, reader(site, subject)
+        app.controller_ssh(),
+        site,
+        reader(site, subject, enrolling=email if enrolling else None),
     )
     need(deployment.load() == site and deployment.load(candidate_path) == candidate)
+    if enrolling:
+        need(re.fullmatch(rb"absent\ngoogle-[a-z0-9]{1,80}\n", result))
+    return app, candidate, email, subject, result
+
+
+def check(candidate_path, revision):
+    *_, result = reviewed(candidate_path, revision)
     return {
         b"absent\n": "No NetBird identity yet. First Google sign-in is outstanding.",
         b"pending-approval\n": "NetBird approval pending. The user is blocked with no groups.",

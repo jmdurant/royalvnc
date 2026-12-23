@@ -296,7 +296,7 @@ def audit(folder, event, version, count):
         os.fsync(fd)
 
 
-def install(review):
+def install(review, *, employee_revision=None):
     """Keep a reviewed local copy independent of external project storage."""
     source = HERE.parent
     files = (
@@ -312,6 +312,25 @@ def install(review):
         "sso/oe-module-workspace-sso/bin/staff-directory.php",
         "sso/oe-module-workspace-sso/src/StaffDirectory.php",
     )
+    if employee_revision is not None:
+        need(
+            review.candidate
+            and not review.manage
+            and not review.label
+            and not review.enrollment
+        )
+        review.proposal(employee_revision)
+        files += (
+            "pilot/credentialing_identity.py",
+            "pilot/employee_login.py",
+            "pilot/controller.yaml",
+            "pilot/controller_move.py",
+            "pilot/controller_snapshot.py",
+            "netbird/employee_login.py",
+            "netbird/enrollment_login.py",
+            "netbird/pilot.py",
+            "netbird/proxy_source.py",
+        )
     code = {name: (source / name).read_bytes() for name in files}
     version = digest(
         {name: hashlib.sha256(data).hexdigest() for name, data in code.items()}
@@ -331,12 +350,15 @@ def install(review):
             for key, data in code.items()
         )
     )
+    entrypoint = (
+        "pilot.employee_login" if employee_revision is not None else "pilot.admin"
+    )
     command = [
         workspace.agent_python(),
         "-I",
         "-B",
         "-c",
-        "import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('pilot.admin',run_name='__main__')",
+        f"import sys,runpy; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('{entrypoint}',run_name='__main__')",
         str(folder),
     ]
     if review.manage:
@@ -347,6 +369,8 @@ def install(review):
         command.extend(["--candidate", str(review.candidate.resolve(strict=True))])
         if review.enrollment:
             command.extend(["--enrollment", review.enrollment])
+    if employee_revision is not None:
+        command.extend([employee_revision, "--sign-in"])
     marker = "#!/bin/sh\n# DesktopOnDemand workspace administration\n"
     script = (
         marker
@@ -354,11 +378,14 @@ def install(review):
         + shlex.join(command)
         + ' "$@"\n'
     )
-    target = deployment.BASE / (
-        "Workspace Access.command"
-        if review.manage
-        else "Workspace Administration.command"
-    )
+    if employee_revision is not None:
+        target = deployment.BASE / "Workspace Enrollment.command"
+    else:
+        target = deployment.BASE / (
+            "Workspace Access.command"
+            if review.manage
+            else "Workspace Administration.command"
+        )
     if target.exists():
         clinic.owned(target)
         need(target.read_text().startswith(marker))
