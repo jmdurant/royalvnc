@@ -50,6 +50,8 @@ def stage(source, destination, package, server, client, handoff=False):
         file = source / name
         if not file.is_file() or file.stat().st_size == 0:
             raise ValueError(f"Incomplete release, missing {name}")
+    if handoff and config.get("ADMIN_MODE") is not False:
+        raise ValueError("Turn off Launch Admin Tools for desktop handoff builds")
     # Google runs in the employee browser. Never load third-party scripts into
     # a disposable guest document that can redeem the desktop grant.
     if handoff and config.get("ENABLE_FIREBASE") is not False:

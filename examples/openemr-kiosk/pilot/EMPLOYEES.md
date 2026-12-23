@@ -50,7 +50,17 @@ This is a separate OpenEMR registration for the empty pilot. The isolated pair h
 3. Use the [second client procedure](#connect-a-second-clinical-desktop) with the administrator role and the restricted build. Stage a disabled client and review its callback, registration and deployment fingerprints before activation. The broker keeps the primary search profile and selects a separate permission set from the installed VM binding. The new client uses `openid api:oemr api:port api:fhir user/LicenseVerification.read user/ProviderOnboarding.read`. Flutter's generator requires the protocol selectors and an `offline_access` entry. The broker strips the latter and refuses refresh material. The gateway exposes no portal endpoint.
 4. Check the dedicated listener before release. It permits the administrator capability check and exact list filters for ready, pre-review and active queues. It rejects writes, arbitrary queries and patient searches. Only empty results are accepted. Real rosters, external spreadsheets, license checks and approval decisions are outside this test. Withdraw the assignment and retire its registration before reusing the VM.
 
-The full Flutter provider app reads the administrator capability in `HomePage` and adds **Admin Tools**. The dedicated build opens the same **Approval Queue** directly through `AdminSessionGate`. Its first tab reads the native OpenEMR review list. It makes no Google Sheets requests and exposes no approval, verification or invitation controls. The desktop requires a successful single-use sign-in and an administrator identity matching the signed-in OpenEMR user. The ordinary app retains its administration menu.
+Flutter has three ways to reach administration in the workspace app revision.
+
+| Entry | Behavior |
+| --- | --- |
+| Regular provider home | `HomePage` adds **Admin Tools** after the session check. Open **Unified Verification → Approval Queue** for credentialing. |
+| Build Customizer → Features → Launch Admin Tools | A provider build with `enableAdminMode` set to true launches `AdminApp` directly. The administrator session check still applies. Keep this off for both workspace handoffs. |
+| Dedicated Credentialing desktop | The restricted provider OAuth contract selects the read-only **Approval Queue** directly after the handoff. `AdminSessionGate` checks access before loading the queue. |
+
+The Firebase path matches the administrator claim to the signed-in provider. The workspace build has Firebase disabled. It reads `LicenseVerification/access` from OpenEMR and requires an explicit administrator flag and the same OpenEMR user ID. The workspace assignment, the Flutter menu and the server permissions are separate decisions.
+
+The dedicated build opens the restricted queue. Its first tab reads the native OpenEMR review list. It makes no Google Sheets requests and exposes no approval, verification or invitation controls. The desktop requires a successful single-use sign-in and an administrator identity matching the signed-in OpenEMR user. The ordinary app retains its administration menu.
 
 Repeat the [mixed-role drill](../sso/module-tests/README.md#test-a-clinician-and-a-credentialing-administrator) before touching the retained site. Keep the assigned build and the disposable test archives separate. Verify the assigned build against the exported guest profile with `python3 -B pilot/check-provider "$NEW_RELEASE" --profile "$GUEST_PROFILE"`.
 

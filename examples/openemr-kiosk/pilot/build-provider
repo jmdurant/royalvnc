@@ -64,6 +64,9 @@ def production(profile, cfg):
             r"[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+\.provider", package
         )
         or profile["appType"] != "provider"
+        # The restricted queue is selected by the desktop's OAuth contract.
+        # Customizer's Launch Admin Tools selects the full administration shell.
+        or profile.get("enableAdminMode") is not False
         or profile["lockUrl"] is not True
         or profile["allowGoogleSignIn"] is not True
         or not re.fullmatch(

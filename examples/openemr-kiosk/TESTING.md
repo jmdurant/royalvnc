@@ -1,5 +1,20 @@
 # OpenEMR workspace test record
 
+## December 22 Flutter administration entry points
+
+Checked the [three Flutter entry points](pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop) against the exact commit and saved Build Customizer profile in the staged Credentialing release. The regular provider home can show Admin Tools. The **Launch Admin Tools** feature selects the full administration app at startup. Both assigned workspace workflows keep this off. The credentialing handoff uses the existing approval queue with its separate read-only client.
+
+Added checks for `enableAdminMode` in the saved profile and `ADMIN_MODE` in the generated configuration. Both must be explicitly false for these handoffs. These are packaging checks. Server permissions and the Flutter session check still apply. The staged archive and three retained releases passed the assignment-aware checker. The original recovery kit also had both settings off. It has no deployment profile in its archive directory and was checked only for these settings. No web release or VM was replaced.
+
+All 772 workspace Python tests passed. The default SDK could not compile a Dart 3.14 dependency. Used the Flutter 3.50.3 SDK recorded in the workspace checkout and regenerated the missing native hook from the existing dependencies. All 14 focused Flutter tests passed against `c91d97be`. To repeat from that app checkout with the matching SDK, run
+
+```sh
+flutter test --no-pub test/services/admin_access_policy_test.dart \
+  test/admin_session_gate_test.dart test/credentialing_desktop_test.dart
+```
+
+The tests cover denied or changing permissions, absent and mismatched user IDs, late replies, rejected queue shapes and read-only controls. Real administrator sign-in and a live two-employee session remain outstanding.
+
 ## December 22 administrator route review
 
 The [independent route check](pilot/EMPLOYEES.md#check-the-proposed-administrator-route) passed twice on the Mac before enrollment. The controller confirmed the same clinician owned both active routes and the third guest was enrolled, stopped and unassigned. The manager matched the staged registration, separate employee, VM, certificate and controller-only listener. All six browser names had verified certificates. The administrator's Google subject and address were absent from NetBird. The check produced no release approval. Its original single-employee counterpart still refuses a second employee.

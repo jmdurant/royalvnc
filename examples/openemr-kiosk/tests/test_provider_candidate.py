@@ -34,6 +34,7 @@ class ProviderCandidateTests(unittest.TestCase):
         )
         self.custom = {
             "appType": "provider",
+            "enableAdminMode": False,
             "appName": "Example Provider",
             "systemName": "Example",
             "webBasePath": "/custom/clinical/",
@@ -52,6 +53,7 @@ class ProviderCandidateTests(unittest.TestCase):
             "PACKAGE_NAME": self.custom["packageName"],
             "OPENEMR_URL": self.site.origin("clinic"),
             "IS_PATIENT_APP": False,
+            "ADMIN_MODE": False,
             "ALLOW_GOOGLE_SIGNIN": True,
             "ALLOW_URL_MODIFICATION": False,
             "ENABLE_FIREBASE": False,
@@ -206,6 +208,18 @@ class ProviderCandidateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build["production"](self.custom | change, self.site)
 
+    def test_handoff_profile_must_explicitly_disable_launch_admin_tools(self):
+        self.web()
+        for mode in (True, "false", 0, None):
+            custom = self.custom | {"enableAdminMode": mode}
+            if mode is None:
+                del custom["enableAdminMode"]
+            (self.root / build["PROFILE"].name).write_text(json.dumps(custom))
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                build["production"](custom, self.site)
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                verify(self.root, self.site)
+
     def test_mismatched_client_url_or_browser_secret_blocks_candidate(self):
         self.web()
         with patch("builtins.print"):
@@ -216,6 +230,8 @@ class ProviderCandidateTests(unittest.TestCase):
             {"OAUTH_CLIENT_SECRET": "must-be-empty"},
             {"WEB_BASE_PATH": "/staff/"},
             {"ENABLE_FIREBASE": True},
+            {"ADMIN_MODE": True},
+            {"ADMIN_MODE": "false"},
             {"ALLOW_URL_MODIFICATION": True},
         ):
             self.web(**change)

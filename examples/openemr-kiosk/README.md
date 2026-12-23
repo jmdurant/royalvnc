@@ -94,7 +94,7 @@ Do not enter credentials. The Flutter renderer assets are local, but the Google 
 
 ## Stage a provider build from Build Customizer
 
-For the [assigned desktop handoff](sso/README.md#broker-and-guest), use the saved Build Customizer profile `ci/profiles/desktop_on_demand_provider_web.json`, the desk's public client ID and `stage-provider-web --handoff`. Keep the private client secret on the broker.
+For the [assigned desktop handoff](sso/README.md#broker-and-guest), use the saved Build Customizer profile `ci/profiles/desktop_on_demand_provider_web.json`, the desk's public client ID and `stage-provider-web --handoff`. Keep the private client secret on the broker. Leave **Launch Admin Tools** off for both patient search and [read-only Credentialing](pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop). That setting selects the full administrator dashboard at startup. The desktop client permissions determine which restricted workflow runs.
 
 For an ordinary interactive provider release, follow `docs/oauth-web-pkce.md` in the [Flutter revision used for the guest test](TESTING.md#provider-web-path-check-on-2026-12-20). Select the web provider profile `ci/profiles/provider-workspace-web.json`. Confirm that the selected project's local deployment settings supply the intended package, artwork, OpenEMR URL and provider web path. Check the public web client independently.
 

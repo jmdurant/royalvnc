@@ -22,7 +22,7 @@ class ProviderOutput(unittest.TestCase):
         self.settings = {
             "IS_PATIENT_APP": False, "PACKAGE_NAME": self.package, "OPENEMR_URL": self.server,
             "OAUTH_CLIENT_ID": self.client, "OAUTH_CLIENT_SECRET": "", "ALLOW_URL_MODIFICATION": False,
-            "ALLOW_GOOGLE_SIGNIN": True, "WEB_BASE_PATH": "/team/staff/",
+            "ALLOW_GOOGLE_SIGNIN": True, "WEB_BASE_PATH": "/team/staff/", "ADMIN_MODE": False,
         }
         for name in ("oauth-callback.html", "flutter_bootstrap.js", "main.dart.js",
                      "main.dart.wasm", "canvaskit/skwasm.wasm", "canvaskit/chromium/canvaskit.wasm"):
@@ -42,6 +42,15 @@ class ProviderOutput(unittest.TestCase):
         self.assertFalse((self.output / "index.html").exists())
         with self.assertRaises(ValueError):
             self.run_stage()
+
+    def test_handoff_refuses_full_admin_dashboard_before_copy(self):
+        config = self.source / "assets/assets/config.json"
+        (self.source / "index.html").write_text('<head><base href="/team/staff/"></head>')
+        for mode in (True, "false", None):
+            config.write_text(json.dumps(self.settings | {"ENABLE_FIREBASE": False, "ADMIN_MODE": mode}))
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "Launch Admin Tools"):
+                stage(self.source, self.output, self.package, self.server, self.client, handoff=True)
+            self.assertFalse(self.output.exists())
 
     def test_handoff_restricts_scripts_only_in_staged_output(self):
         self.settings["ENABLE_FIREBASE"] = False

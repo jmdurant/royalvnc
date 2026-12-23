@@ -16,6 +16,7 @@ def verify(kit, cfg):
     if (
         not re.fullmatch(r"/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*", mount)
         or source["appType"] != "provider"
+        or source.get("enableAdminMode") is not False
         or source["allowGoogleSignIn"] is not True
         or source["lockUrl"] is not True
     ):
@@ -68,6 +69,7 @@ def verify(kit, cfg):
         or config["WEB_BASE_PATH"] != mount
         or config["PACKAGE_NAME"] != source["packageName"]
         or config["IS_PATIENT_APP"] is not False
+        or config.get("ADMIN_MODE") is not False
         or config["ALLOW_GOOGLE_SIGNIN"] is not True
         or config["ALLOW_URL_MODIFICATION"] is not False
         or config["ENABLE_FIREBASE"] is not False
