@@ -1,5 +1,13 @@
 # OpenEMR workspace test record
 
+## December 22 credentialing file recovery
+
+Ran the [combined rehearsal](pilot/EMPLOYEES.md#rehearse-the-mac-and-controller-files) twice with the installed two-desktop Mac and the inactive third desktop. The operator recovered from every partial state of the three Mac files in both directions, for 16 cases per run. Each reconstructed profile loaded with its intended controller binding. The original Mac files and hostname block remained unchanged. The installer now checks all original files before its first replacement.
+
+The previous Caddy rehearsal rendered its own private clinical listeners while the file installer handled just one clinic connection. The updated test starts Caddy using the installed files in the controller's temporary copy, including the new private listener file. The first attempt failed a comparison between JSON arrays and Python tuples. Comparing the exact serialized deployment bytes fixed the check. Both combined runs verified the proxy certificates and the original five browser names, six candidate names and five restored names. Each private listener accepted its own resource and rejected the other resource, writes and token requests. Restoring the original twelve file positions removed the new listener configuration and certificate pair. The live gateway kept its container ID and original files.
+
+775 Python tests passed. Live checks confirmed the original two approved assignments, both stopped, no hold and nine signed-out route responses. The administrator had no matching NetBird account. The combined rehearsal does not switch any live service, change DNS or establish employee access.
+
 ## December 22 Flutter administration entry points
 
 Checked the [three Flutter entry points](pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop) against the exact commit and saved Build Customizer profile in the staged Credentialing release. The regular provider home can show Admin Tools. The **Launch Admin Tools** feature selects the full administration app at startup. Both assigned workspace workflows keep this off. The credentialing handoff uses the existing approval queue with its separate read-only client.

@@ -168,6 +168,71 @@ class ControllerMoveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mac_roster.planned_files(self.site, self.target, self.roster(), preview)
 
+    def test_credentialing_preview_and_rehearsal_do_not_replace_a_live_binding(self):
+        before, _, original = self.names_fixture()
+        target = replace(self.target, additional_desktops=before.additional_desktops)
+        addition = deployment.Credentialing(
+            "review",
+            2212,
+            "10.96.91.46",
+            "review-client",
+            "Review team",
+            deployment.CREDENTIALING,
+        )
+        after = replace(
+            before, additional_desktops=(*before.additional_desktops, addition)
+        )
+        paths = mac_roster.local_files()
+        for name, content in (
+            ("deployment.json", before.settings()),
+            ("destination.json", target.settings()),
+            ("controller-local.json", move.binding(before, target)),
+        ):
+            paths[name].write_bytes(json.dumps(content).encode())
+        saved = {name: path.read_bytes() for name, path in paths.items()}
+        hosts = self.base / "hosts"
+        hosts.write_bytes(original)
+        preview = mac_roster.planned_files(before, target, after, original)[
+            "hosts.preview"
+        ]
+        self.assertEqual(
+            mac_roster.planned_files(before, target, after, preview)["hosts.preview"],
+            preview,
+        )
+        with self.assertRaises(ValueError):
+            mac_roster.planned_files(
+                before, target, after, original + b"# unrelated edits\n"
+            )
+        with self.assertRaises(ValueError):
+            mac_roster.application_names(before, target, after)
+        with (
+            patch.object(mac_roster, "HOSTS", hosts),
+            patch.object(
+                mac_roster, "reviewed_names", return_value=(original, preview)
+            ),
+            patch.object(
+                move,
+                "agent_tools",
+                return_value={"bundle": lambda _: True, "ROOT": "a", "HERE": "b"},
+            ),
+        ):
+            self.assertEqual(mac_application.rehearse_files(before, target, after), 16)
+            self.assertEqual(saved, {name: p.read_bytes() for name, p in paths.items()})
+            self.assertEqual(hosts.read_bytes(), original)
+            hosts.write_bytes(preview)
+            with self.assertRaises(ValueError):
+                mac_application.rehearse_files(before, target, after)
+
+    def test_stale_last_file_detected_before_first_rename(self):
+        args = self.prepared()
+        _, _, old, new, _ = mac_application.profiles(*args)
+        paths = mac_roster.local_files()
+        paths["deployment.json"].write_bytes(b"unexpected")
+        with self.assertRaises(ValueError):
+            mac_application.install(old, new)
+        for key in ("destination.json", "controller-local.json"):
+            self.assertEqual(paths[key].read_bytes(), old[key])
+
     def test_roster_backup_binds_digest_before_and_after_without_overwrite(self):
         app, before, _ = self.names_fixture()
         target = move.BASE / "checkpoint"

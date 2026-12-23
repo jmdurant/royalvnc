@@ -120,6 +120,7 @@ class PreviewTests(unittest.TestCase):
     def test_credentialing_after_application_requires_distinct_tls_and_private_api_routes(
         self,
     ):
+        from netbird import rollout_files
         from pilot import clinic_routes
 
         before = self.after
@@ -149,6 +150,34 @@ class PreviewTests(unittest.TestCase):
             )
             self.assertEqual("fhir/Patient" in block, not member.clinic_access)
         self.assertEqual(listeners.count("bind unix"), 2)
+        self.assertIsNone(rollout_files.clinical_change(self.site, before, None))
+        self.assertEqual(
+            rollout_files.clinical_change(
+                before, candidate, clinic_routes.clinical_routes
+            ),
+            listeners.encode(),
+        )
+        for invalid in (None, lambda site: "", lambda site: listeners):
+            with self.assertRaises(ValueError):
+                rollout_files.clinical_change(before, candidate, invalid)
+        for old, new in (
+            (self.site, candidate),
+            (before, replace(candidate, clinic="other")),
+            (
+                before,
+                replace(
+                    candidate,
+                    additional_desktops=(
+                        *before.additional_desktops,
+                        deployment.Desktop(
+                            "other", 195, "10.26.0.6", "other-id", "Other"
+                        ),
+                    ),
+                ),
+            ),
+        ):
+            with self.assertRaises(ValueError):
+                rollout_files.clinical_change(old, new, clinic_routes.clinical_routes)
         self.assertEqual(len(preview.names(candidate)), 4)
         self.assertEqual(preview.names(candidate)[:-1], preview.names(before))
 

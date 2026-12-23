@@ -1,4 +1,4 @@
-"""Private, reversible configuration for the first extra application on the Mac controller."""
+"""Private, reversible configuration for one additional Mac workspace guest."""
 
 import hashlib
 import json
@@ -121,7 +121,7 @@ def backup(folder, originals, review):
         sync(folder.parent)
 
 
-def drill(original, proposed):
+def drill(original, proposed, *, inspect_copy=None):
     """Apply and reverse actual bytes outside the live mounts."""
     import shutil
 
@@ -135,13 +135,48 @@ def drill(original, proposed):
     with tempfile.TemporaryDirectory(dir="/dev/shm") as tmp:
         root = Path(tmp) / "copy"
         backup(root, original, b"{}")
+        if inspect_copy is not None:
+            inspect_copy(root, False)
         install(root, original, proposed)
+        if inspect_copy is not None:
+            inspect_copy(root, True)
         install(root, proposed, original)
+        if inspect_copy is not None:
+            inspect_copy(root, False)
+        require(files(root, original) == original)
         shutil.rmtree(root)
 
 
-def changes(before, after, image, source):
-    import proxy_preview as preview
+def clinical_change(before, after, render):
+    """Only the addition of a clinic client needs a new private listener file."""
+    require(
+        before.assignment == "https"
+        and not before.application
+        and not before.clinic_access
+        and len(before.clinicians()) == 1
+        and after.profiles()[:-1] == before.profiles()
+    )
+    member = after.profiles()[-1]
+    if member.application:
+        require(
+            after.clinicians() == before.clinicians() and not member.provider_client
+        )
+        return None
+    require(
+        member.clinic_access == "credentialing"
+        and len(after.clinicians()) == 2
+        and callable(render)
+    )
+    listeners = render(after)
+    require(
+        not render(before)
+        and listeners
+        and listeners.count("bind unix//run/ingress/") == 2
+    )
+    return listeners.encode()
+
+
+def changes(before, after, image, source, *, preview, render=None):
     import retained_proxy
 
     import pilot
@@ -154,12 +189,8 @@ def changes(before, after, image, source):
     require(
         Path.cwd() == pilot.ROOT == home / "dod-netbird-pilot" and os.getuid() == 1000
     )
-    require(
-        not before.additional_desktops
-        and after.profiles()[:-1] == before.profiles()
-        and after.profiles()[-1].application
-        and after.clinicians() == before.clinicians()
-    )
+    listeners = clinical_change(before, after, render)
+    allowed = {"clinic.caddy"} if listeners else set()
     for path in (
         parent,
         staged,
@@ -173,7 +204,7 @@ def changes(before, after, image, source):
     ):
         preview.directory(path)
     require(
-        not any((private / "clinical").iterdir())
+        {p.name for p in (private / "clinical").iterdir()} <= allowed
         and read(private / "controller.crt") == read(pilot.PRIVATE / "tls.crt")
         and read(edge / "local.yaml").decode()
         == mac_gateway.edge_compose(read(edge / "edge-compose.yaml").decode())
@@ -219,6 +250,8 @@ def changes(before, after, image, source):
                     if proposed
                     else source / directory.relative_to(home) / name
                 )
+        if listeners:
+            data[private / "clinical/clinic.caddy"] = listeners if proposed else None
         data[edge / "Caddyfile.local"] = mac_gateway.caddy(caddy, site).encode()
         data[private / "edge.env"] = environment(site, image)
         data[retained_proxy.TOKEN] = json.dumps(

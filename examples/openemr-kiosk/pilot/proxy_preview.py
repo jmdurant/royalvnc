@@ -286,6 +286,9 @@ def check_gateway(edge, before, after, settings):
         script = Path(tmp) / "check_employee_edge.py"
         script.write_text(settings["probe"])
         runtime = runpy.run_path(str(script))
+        installer = Path(tmp) / "rollout_files.py"
+        installer.write_text(settings["installer"])
+        rollout = runpy.run_path(str(installer))
     output = runtime["output"]
 
     def running():
@@ -322,33 +325,72 @@ def check_gateway(edge, before, after, settings):
     require({p.name: private_file(p) for p in (private / "site").iterdir()} == original)
     planned = browser_inputs(private, after)
     require(all(planned[name] == raw for name, raw in original.items()))
-    proposal = Path.home() / ".dod-workspace-rosters" / after.fingerprint()
+    print("step=load-rollout", file=sys.stderr, flush=True)
+    live, proposed = rollout["changes"](
+        before,
+        after,
+        image,
+        Path.home(),
+        preview=sys.modules[__name__],
+        render=runtime["clinical_routes"],
+    )
+    print("step=check-active-files", file=sys.stderr)
+    read = rollout["files"]
+    require(
+        len(live) == 11 + int(len(after.clinicians()) > 1)
+        and read(Path.home(), live) == live
+    )
     counts = []
-    for site, pairs, routes in (
-        (before, original, private / "routes"),
-        (after, planned, proposal),
-        (before, original, private / "routes"),
-    ):
+
+    def inspect_copy(copy, candidate):
+        print("step=check-installed-files", file=sys.stderr)
+        site, pairs = (after, planned) if candidate else (before, original)
+        installed = copy / "dod-private-edge"
+        staged = installed / "private"
+        routes = staged / "routes"
+        tls = copy / "dod-netbird-pilot/private/retained-proxy/tls"
+        require(private_file(routes / "proxy.crt") == pair(tls, site))
+        for name in names(site):
+            handshake(tls, name, routes / "proxy.crt")
+        expected = runtime["clinical_routes"](site)
+        require(
+            read(staged, ["clinical/clinic.caddy"])["clinical/clinic.caddy"]
+            == (expected.encode() if expected else None)
+        )
+        require(
+            private_file(installed / "deployment.json")
+            == (json.dumps(site.settings(), indent=2) + "\n").encode()
+        )
+        require(
+            private_file(installed / "deployment.json")
+            == private_file(copy / "dod-netbird-pilot/deployment.json")
+        )
         with tempfile.TemporaryDirectory(dir="/dev/shm", prefix="dod-edge-") as tmp:
             root = Path(tmp)
             site_dir = root / "site"
             site_dir.mkdir(mode=0o700)
             for name, raw in pairs.items():
-                (site_dir / name).write_bytes(raw)
+                # Only the two new certificate files belong to the installer.
+                source_dir = private if name in original else staged
+                served = private_file(source_dir / "site" / name)
+                require(served == raw)
+                (site_dir / name).write_bytes(served)
             (root / "controller.crt").write_bytes(controller)
-            (root / "Caddyfile.local").write_text(mac_gateway.caddy(source, site))
+            (root / "Caddyfile.local").write_bytes(
+                private_file(installed / "Caddyfile.local")
+            )
             folder = root / "pair"
             folder.mkdir(mode=0o700)
             clinical = folder / "clinical"
             clinical.mkdir(mode=0o700)
-            listeners = runtime["clinical_routes"](site)
-            if listeners:
-                (clinical / "clinic.caddy").write_text(listeners)
+            if expected:
+                (clinical / "clinic.caddy").write_bytes(
+                    private_file(staged / "clinical/clinic.caddy")
+                )
             for name in ("employees.caddy", "proxy.crt"):
                 (folder / name).write_bytes(private_file(routes / name))
             (folder / "verify-local").write_text(runtime["PROBE"])
-            file = root / "deployment.json"
-            file.write_text(json.dumps(site.settings()))
+            file = installed / "deployment.json"
             sites = dict(
                 line.split("=", 1)
                 for line in output(
@@ -363,6 +405,15 @@ def check_gateway(edge, before, after, settings):
                 ]
                 + [m.origin("desktop") for m in site.profiles()[1:]]
             )
+            env = dict(
+                line.split("=", 1)
+                for line in private_file(staged / "edge.env").decode().splitlines()
+            )
+            require(
+                all(env[k] == v for k, v in sites.items())
+                and env["DOD_CONTROLLER_NET"] == network
+                and env["DOD_CADDY_IMAGE"] == image
+            )
             sites["SYSTEM_CA"] = "/etc/ssl/certs/ca-certificates.crt"
             print("step=local-" + str(len(site.plan()["dns"])), file=sys.stderr)
             args = runtime["arguments"](
@@ -370,7 +421,15 @@ def check_gateway(edge, before, after, settings):
             )
             runtime["verify_local"](root, site, args)
             counts.append(len(site.plan()["dns"]))
-    require(running() == active and browser_inputs(private, after) == planned)
+
+    print("step=copy-rollout", file=sys.stderr)
+    rollout["drill"](live, proposed, inspect_copy=inspect_copy)
+    require(
+        running() == active
+        and browser_inputs(private, after) == planned
+        and read(Path.home(), live) == live
+        and not any((private / "clinical").iterdir())
+    )
     return counts
 
 

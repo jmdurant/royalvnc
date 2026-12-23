@@ -48,6 +48,7 @@ def inspect(app, after, approval=None, *, gateway=False):
         request["gateway"] = {
             "image": move.gateway_image(),
             "probe": (move.ROOT / "tests/check_employee_edge.py").read_text(),
+            "installer": (move.ROOT / "netbird/rollout_files.py").read_text(),
             "mac_gateway": hashlib.sha256(
                 (move.ROOT / "netbird/mac_gateway.py").read_bytes()
             ).hexdigest(),
@@ -102,7 +103,7 @@ def run(app, after, approval, *, gateway=False):
     report = inspect(app, after, approval, gateway=gateway)
     if gateway:
         print(
-            "PASS isolated Caddy HTTPS and browser restrictions for original, candidate and original again."
+            "PASS isolated file installation, Caddy HTTPS and browser restrictions before, during and after rollback."
         )
     print(
         "Private proxy preview",

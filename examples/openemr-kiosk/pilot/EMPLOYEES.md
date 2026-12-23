@@ -160,6 +160,20 @@ Repeat after the first Google sign-in. The read-only operator compares the exist
 
 An outstanding sign-in means the routing inputs passed and the employee has yet to enroll. A pending approval still grants no access. The command reports the state without returning a release digest or changing the live routes. Keep using the original two-desktop site until the independent release and rollback are verified.
 
+### Rehearse the Mac and controller files
+
+Before reserving a new name, keep the same preconditions as the route check. The current Mac hostname block must still match the installed site. Run this from the checkout with the reviewed candidate and a working local controller.
+
+```sh
+python3 -B -m pilot.credentialing_identity "$REVISION" --candidate "$CANDIDATE" --rehearse
+```
+
+The operator checks current and proposed routes, then uses private copies to recover from all eight combinations of old and new deployment, destination and controller binding files in both directions. It rechecks the original files and hostname block. On the controller, the installer runs against a copy in shared memory with swap disabled. Twelve file positions cover the new certificate pair, private proxy and routes, two deployment copies, Caddy settings, token registration and the extra clinic listener configuration. The controller credential file stays outside the validation containers.
+
+Expect three networkless Caddy starts. The first uses the original files. The second uses the new files and exercises each clinic listener's allowed and denied requests. The third verifies rollback, including removal of the new certificate pair and listener file. A missing backend in the test container is intentional. The separate mixed-role browser drill tests OpenEMR responses. A failure leaves the installed files alone. Investigate a mismatch before retrying.
+
+This command cannot reserve a hostname, publish a NetBird service, approve a pending employee, enable an OpenEMR client or pause sign-ins. Repeat it after any change to the proposal or installed configuration.
+
 ### Request a pending NetBird account on the Mac
 
 Use this once for a **missing** administrator identity with a prepared, disabled registration on the retained pilot. The regular workspace bookmark expects an existing NetBird user. This separate operator command uses the Google connector registered on this site. No change to Google redirect URIs, local trust, Caddy or NetBird groups is required.

@@ -82,13 +82,26 @@ def artifacts(before, target, after, text):
     return files
 
 
+def supported_addition(before, after):
+    if (
+        after.profiles()[:-1] != before.profiles()
+        or before.application
+        or before.clinic_access
+    ):
+        return False
+    member = after.profiles()[-1]
+    if not before.additional_desktops:
+        return bool(member.application)
+    return (
+        len(before.profiles()) == 2
+        and bool(before.profiles()[1].application)
+        and member.clinic_access == deployment.CREDENTIALING
+    )
+
+
 def planned_files(before, target, after, raw):
     """Accept only the installed block or that exact block with one extra application."""
-    if (
-        not before.additional_desktops
-        and after.profiles()[:-1] == before.profiles()
-        and after.profiles()[-1].application
-    ):
+    if supported_addition(before, after):
         backup = snapshot.read(move.BASE / "hosts.before", 65536)
         installed = move.edit_hosts(backup.decode(), before, True)
         files = artifacts(before, target, after, installed)
@@ -110,6 +123,11 @@ def application_names(before, target, after):
         and after.profiles()[:-1] == before.profiles()
         and after.profiles()[-1].application
     )
+    return reviewed_names(before, target, after)
+
+
+def reviewed_names(before, target, after):
+    require(supported_addition(before, after))
     require(
         HOSTS.resolve() == HOSTS
         and HOSTS.is_file()

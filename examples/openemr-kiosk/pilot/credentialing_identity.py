@@ -164,7 +164,7 @@ def check(candidate_path, revision):
     }[result]
 
 
-def inspect_routes(candidate_path, revision):
+def inspect_routes(candidate_path, revision, *, rehearse=False):
     """Do not issue an activation digest or turn an absent identity into an approval."""
     import fcntl
 
@@ -176,6 +176,14 @@ def inspect_routes(candidate_path, revision):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         app, after, reviewer = route_input(candidate_path, revision)
         application_route.inspect_routes(app, after, revision, reviewer=reviewer)
+        if rehearse:
+            from pilot import mac_application, proxy_certificate
+
+            need(mac_application.rehearse_files(app.cfg, app.local, after) == 16)
+            need(proxy_certificate.inspect(app, after, gateway=True)["ready"])
+            print(
+                "PASS 16 Mac file recovery cases and isolated gateway install and rollback."
+            )
         current, again, verified = route_input(candidate_path, revision)
         need(
             current.cfg == app.cfg
@@ -194,15 +202,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("revision")
     parser.add_argument("--candidate", type=Path, required=True)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--rehearse",
+        action="store_true",
+        help="Check routes, install in private copies, verify Caddy and roll back",
+    )
+    modes.add_argument(
         "--routes",
         action="store_true",
         help="Also compare both live apps, the stopped guest and the proposed route",
     )
     args = parser.parse_args()
     try:
-        command = inspect_routes if args.routes else check
-        print(command(args.candidate, args.revision))
+        if args.routes or args.rehearse:
+            print(inspect_routes(args.candidate, args.revision, rehearse=args.rehearse))
+        else:
+            print(check(args.candidate, args.revision))
     except (ValueError, TypeError, LookupError, OSError, subprocess.SubprocessError):
         sys.exit(
             "Unable to verify the staged administrator and NetBird identity. No changes made."

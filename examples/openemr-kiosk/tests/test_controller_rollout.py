@@ -42,6 +42,46 @@ class RolloutTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     files.backup(dest, end, b"review")
 
+    def test_drill_checks_installed_files_and_removal_of_new_listener(self):
+        original = {**self.old, "clinical/clinic.caddy": None}
+        proposed = {**self.new, "clinical/clinic.caddy": b"two private routes"}
+        observed = []
+
+        def check(copy, candidate):
+            observed.append(candidate)
+            self.assertEqual(
+                files.files(copy, original), proposed if candidate else original
+            )
+            self.assertEqual((copy / "clinical/clinic.caddy").exists(), candidate)
+
+        temp = tempfile.TemporaryDirectory
+        with (
+            patch.object(
+                files.tempfile,
+                "TemporaryDirectory",
+                side_effect=lambda dir: temp(
+                    dir=self.root if dir == "/dev/shm" else dir
+                ),
+            ),
+            patch.object(files.subprocess, "check_output", return_value=b"tmpfs\n"),
+            patch.object(Path, "read_text", return_value="header\n"),
+        ):
+            files.drill(original, proposed, inspect_copy=check)
+            self.assertEqual(observed, [False, True, False])
+
+            def change_input(copy, candidate):
+                if candidate:
+                    (copy / "clinical/clinic.caddy").write_bytes(b"unreviewed")
+
+            with self.assertRaises(ValueError):
+                files.drill(original, proposed, inspect_copy=change_input)
+            self.assertFalse(list(self.root.iterdir()))
+            with (
+                patch.object(Path, "read_text", return_value="header\nactive\n"),
+                self.assertRaises(ValueError),
+            ):
+                files.drill(original, proposed, inspect_copy=check)
+
     def test_no_writes_on_stale_or_linked_file(self):
         dest = self.root / "rollback"
         files.backup(dest, self.old, b"review")

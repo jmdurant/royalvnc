@@ -45,8 +45,19 @@ def profiles(revision, digest, candidate):
 
 def install(current, desired):
     """Changing the binding first makes a mixed profile fail closed on relaunch."""
-    paths = mac_roster.local_files()
-    require(set(current) == set(desired) == set(paths))
+    install_files(mac_roster.local_files(), current, desired)
+
+
+def install_files(paths, current, desired):
+    require(
+        set(current)
+        == set(desired)
+        == set(paths)
+        == {"destination.json", "controller-local.json", "deployment.json"}
+    )
+    require(
+        all(snapshot.read(path, 8193) == current[name] for name, path in paths.items())
+    )
     for name in ("destination.json", "controller-local.json", "deployment.json"):
         path = paths[name]
         require(snapshot.read(path, 8193) == current[name])
@@ -68,6 +79,55 @@ def install(current, desired):
     require(
         all(snapshot.read(path, 8193) == desired[key] for key, path in paths.items())
     )
+
+
+def verify_copy(paths, site, target):
+    from dataclasses import replace
+
+    local = replace(target, additional_desktops=site.additional_desktops)
+    require(
+        deployment.load(paths["deployment.json"]) == site
+        and deployment.load(paths["destination.json"]) == local
+        and workspace.local_binding(site, paths["controller-local.json"]) == local
+    )
+
+
+def rehearse_files(before, target, after):
+    """Exercise both recovery directions for every partial Mac binding on private copies."""
+    agent = move.agent_tools()
+    require(agent["bundle"](agent["ROOT"]) == agent["bundle"](agent["HERE"]))
+    original, reserved = mac_roster.reviewed_names(before, target, after)
+    inputs = mac_roster.local_files()
+    verify_copy(inputs, before, target)
+    old = {name: snapshot.read(path, 8193) for name, path in inputs.items()}
+    preview = mac_roster.artifacts(before, target, after, original.decode())
+    require(
+        preview["hosts.preview"] == reserved
+        and mac_roster.HOSTS.read_bytes() == original
+    )
+    new = {name: preview[name] for name in inputs}
+    require(all(new[k] != old[k] for k in old))
+    runs = 0
+    with tempfile.TemporaryDirectory(dir=move.BASE) as tmp:
+        for mask in range(1 << len(inputs)):
+            for desired, site in ((new, after), (old, before)):
+                folder = Path(tmp) / str(runs)
+                folder.mkdir(mode=0o700)
+                paths = {name: folder / name for name in inputs}
+                current = {
+                    name: (new if mask & (1 << index) else old)[name]
+                    for index, name in enumerate(inputs)
+                }
+                for name, path in paths.items():
+                    snapshot.write(path, current[name])
+                install_files(paths, current, desired)
+                verify_copy(paths, site, target)
+                runs += 1
+    require(
+        mac_roster.HOSTS.read_bytes() == original
+        and all(snapshot.read(p, 8193) == old[k] for k, p in inputs.items())
+    )
+    return runs
 
 
 # This is read-only. The existing manager release command, run separately,

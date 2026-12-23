@@ -416,7 +416,7 @@ def run(request):
             preview.directory(folder)
         step("files")
         original, proposed = files.changes(
-            before, after, request["image"], folder if saved else home
+            before, after, request["image"], folder if saved else home, preview=preview
         )
         require(
             len(original) == 11
