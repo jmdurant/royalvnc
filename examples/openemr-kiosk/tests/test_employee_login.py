@@ -41,6 +41,22 @@ EXPECTED = {
 
 
 class EmployeeLogin(unittest.TestCase):
+    def test_require_unambiguous_readable_controller_addresses(self):
+        owner = {"email": employee.pilot.OWNER}
+        employee.check_available(
+            [owner, {"email": "another@example.invalid"}], EXPECTED["email"]
+        )
+        for users in (
+            [],
+            [owner, owner],
+            [{"email": EMAIL}],
+            [owner, {"email": EMAIL.upper()}],
+            [owner, {"email": "ciphertext"}],
+            [owner, {"email": None}],
+        ):
+            with self.subTest(users=users), self.assertRaises(ValueError):
+                employee.check_available(users, EXPECTED["email"])
+
     def test_pkce_and_no_offline_or_group_access(self):
         verifier, params = mac.parameters(EXPECTED)
         self.assertEqual(params["scope"], "openid profile email")

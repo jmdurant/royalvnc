@@ -29,7 +29,7 @@ from pilot.admin import need
 
 def controller(app, payload):
     # Keep the code, PKCE verifier and nonce off the process list. Only the
-    # controller sees the tokens. No owner login, dashboard or peer enrollment.
+    # controller sees the tokens. Its read-only owner check is separate.
     code = "import sys,types,json\n"
     source = bytearray()
     for name in ("enrollment_login", "employee_login"):
@@ -64,6 +64,7 @@ def review(candidate, revision):
         "subject": subject,
         "connector": status.decode().splitlines()[1],
         "email": hashlib.sha256(email.encode()).hexdigest(),
+        "address": hashlib.sha256(email.casefold().encode()).hexdigest(),
     }
     return app, after, payload
 

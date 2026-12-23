@@ -117,6 +117,19 @@ def fetch(request, path):
     return login.parse(raw)
 
 
+def check_available(users, address):
+    """Only the controller API returns readable addresses. SQLite stores ciphertext."""
+    require(isinstance(users, list) and users and re.fullmatch("[a-f0-9]{64}", address))
+    require(sum(u["email"] == pilot.OWNER for u in users) == 1)
+    for user in users:
+        email = user["email"]
+        require(
+            isinstance(email, str)
+            and re.fullmatch(r"[^\s@]+@[^\s@]+", email)
+            and hashlib.sha256(email.casefold().encode()).hexdigest() != address
+        )
+
+
 def run(payload):
     import jwt
 
@@ -144,6 +157,11 @@ def run(payload):
         and "RS256" in config["id_token_signing_alg_values_supported"]
     )
     web = pilot.google_request(pilot.check_private(pilot.PRIVATE / "google-web.json"))
+    # Read only on the pinned operator channel. Close the review session
+    # before exchanging the employee's code or touching the self endpoint.
+    with login.session(site, payload["pin"], review_only=True):
+        pilot.settings()
+        check_available(pilot.api("/api/users"), payload["address"])
     expected = {
         "issuer": issuer,
         "redirect": redirect,

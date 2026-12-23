@@ -104,29 +104,22 @@ class CredentialingIdentity(unittest.TestCase):
             ["file:/data/store.db?mode=ro", "file:/data/idp.db?mode=ro"],
         )
 
-    def test_enrollment_checks_approval_and_refuses_preexisting_address(self):
+    def test_enrollment_checks_approval_without_reading_encrypted_addresses(self):
         self.db.executescript("""
             CREATE TABLE accounts(settings_extra_user_approval_required,
                 settings_regular_users_view_blocked,settings_peer_expose_enabled,
                 settings_jwt_groups_enabled);
             INSERT INTO accounts VALUES (1,1,0,0);
-            ALTER TABLE users ADD COLUMN email;
         """)
-        email = "employee@example.invalid"
-        hashed = hashlib.sha256(email.encode()).hexdigest()
         self.assertNotIn(
-            email.encode(), identity.reader(self.site, SUBJECT, enrolling=email)
+            b"SELECT email", identity.reader(self.site, SUBJECT, enrolling=True)
         )
-        identity.enrollment_policy(self.db, hashed)
+        identity.enrollment_policy(self.db)
         for values in ((0, 1, 0, 0), (1, 0, 0, 0), (1, 1, 1, 0), (1, 1, 0, 1)):
             self.db.execute("DELETE FROM accounts")
             self.db.execute("INSERT INTO accounts VALUES (?,?,?,?)", values)
             with self.assertRaises(ValueError):
-                identity.enrollment_policy(self.db, hashed)
-        self.db.execute("UPDATE accounts SET settings_jwt_groups_enabled=0")
-        self.db.execute("UPDATE users SET email=?", (email.upper(),))
-        with self.assertRaises(ValueError):
-            identity.enrollment_policy(self.db, hashed)
+                identity.enrollment_policy(self.db)
 
     def test_reject_missing_or_ambiguous_workspace_and_connector(self):
         self.db.execute("UPDATE services SET enabled=0")
