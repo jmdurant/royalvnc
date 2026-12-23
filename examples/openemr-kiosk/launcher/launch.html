@@ -17,6 +17,7 @@ button { background:#056558; color:white; font:inherit; font-weight:600; border:
 #begin:hover { background:#034f45 }
 #progress { padding:0; margin:1.3rem 0; list-style:none; color:#566d7b; font-size:.93rem }
 #progress li { display:flex; align-items:center; gap:.65rem; padding:.35rem 0 }
+#progress li[hidden] { display:none }
 #progress li::before { content:""; width:.7rem; height:.7rem; flex:none; border:2px solid #a4b6be; border-radius:50% }
 #progress li[aria-current] { color:#064e45; font-weight:650 }
 #progress li[aria-current]::before { border-color:#087467; box-shadow:0 0 0 4px #def4ee }
@@ -58,6 +59,7 @@ iframe { border:0; width:100%; flex:1; background:#102f3e }
 <script>
 const get = selector => document.querySelector(selector);
 let session, timer, deadline, leaseDeadline, token, lastRelease, signInStarted, opening, ping = 0;
+let clinicalSession = false;
 const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
 const application = document.documentElement.dataset.application;
 if (application) {
@@ -118,20 +120,27 @@ async function prepare(signal) {
         await new Promise(resolve => setTimeout(resolve, 3000));
     }
     // A running VM can precede NetBird and launcher readiness.
+    performance.mark('workspace-vm-ready');
+    stage(1, 'Your computer is running. Connecting to the desktop…');
     while (!signal.aborted) {
-        stage(1, 'Your computer is running. Connecting to the desktop…');
         const response = await request('ready', '/open', signal);
-        if (response.status === 204) return response.headers.get('X-DOD-Signin') === '1';
+        if (signal.aborted) throw signal.reason;
+        if (response.status === 204) {
+            performance.mark('workspace-launcher-ready');
+            return response.headers.get('X-DOD-Signin') === '1';
+        }
         if (![502, 503, 504].includes(response.status)) throw Error();
+        stage(1, 'Your computer is running. We’re retrying the connection automatically. Keep this tab open.');
         await new Promise(resolve => setTimeout(resolve, 3000));
     }
     throw signal.reason;
 }
-function reset(message, title, action = 'Open desktop') {
+function reset(message, title, action = application ? 'Open ' + application : 'Open desktop') {
     opening?.abort();
     stopOpening();
     signInStarted = null;
     session = token = lastRelease = null;
+    clinicalSession = false;
     get('iframe')?.remove();
     get('#media').onclick = null;
     get('nav').hidden = true;
@@ -217,8 +226,13 @@ function pingViewer(view, capturing = false) {
 }
 function countdown() {
     const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-    if (!left) return reset('You reached the desktop time limit. You can close this tab or open a new session.',
-        'Your session timed out');
+    if (!left) {
+        const next = clinicalSession
+            ? 'For a new OpenEMR session, open your workspace bookmark in a fresh private window and sign in with Google. Save work in other tabs before closing any private windows.'
+            : 'You can close this tab or open a new session.';
+        return reset('You reached the desktop time limit. ' + next, 'Your session timed out',
+            clinicalSession ? 'Try this window again' : undefined);
+    }
     if (Date.now() >= leaseDeadline) return disconnected();
     const clock = get('time');
     clock.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + ' remaining';
@@ -325,6 +339,7 @@ async function openDesktop(returning) {
             if (attempt.signal.aborted) return;
             performance.mark('workspace-bound');
         }
+        clinicalSession = workspace && !!grant.handoff;
         token = grant.token;
         lastRelease = grant.lastRelease;
         updateDeadline(grant.remaining);

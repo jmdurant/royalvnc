@@ -40,6 +40,9 @@ async function run() {
         await page.goto(origin);
         await wait('Responding');
         assert.equal(await page.title(), 'Workspace & status');
+        const help = await page.$eval('main > small', el => el.innerText);
+        assert.match(help, /Switch tabs.*My applications/);
+        assert.doesNotMatch(help, /end this session and reopen/i);
         assert.equal(await page.$eval('#size', el => el.textContent), '1280 × 720');
         await page.setCookie({name:'test', value:'demo',url:origin});
         available = false;

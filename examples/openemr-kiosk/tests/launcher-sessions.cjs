@@ -46,7 +46,9 @@ async function test(browser, name, options, title, message) {
         switch (route) {
             case '/workspace/wake': return reply(options.busy ? 429 : options.cold ? 202 : 204);
             case '/workspace/ready': return reply(204);
-            case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
+            case '/open/ready':
+                if (options.retry && requests.filter(([r]) => r === route).length === 1) return reply(503);
+                return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
             case '/workspace/approved':
                 if (options.first || (options.streamLost && statusTimes.length)) return reply(403);
                 if (options.unavailable) return reply(503);
@@ -79,6 +81,11 @@ async function test(browser, name, options, title, message) {
         if (!options.callback) {
             assert.equal(requests.length, 0);
             await page.click('#begin');
+        }
+        if (options.retry) {
+            await page.waitForFunction(() => document.querySelector('#notice').textContent.includes('retrying'));
+            assert.equal(await page.$eval('#progress li[aria-current]', el => el.textContent), 'Connect to the desktop');
+            assert.equal(await page.$('iframe'), null);
         }
         if (options.busy) {
             await page.waitForSelector('#privacy', {visible:true,timeout:5000});
@@ -149,7 +156,8 @@ async function test(browser, name, options, title, message) {
             await page.waitForSelector('#login', {hidden:true});
             const marks = await page.evaluate(() => performance.getEntriesByType('mark').map(m => m.name));
             assert.deepEqual(marks.filter(n => n.startsWith('workspace-')),
-                ['workspace-open', 'workspace-bound', 'workspace-grant-observed']);
+                ['workspace-open', 'workspace-vm-ready', 'workspace-launcher-ready',
+                    'workspace-bound', 'workspace-grant-observed']);
             assert.equal(requests.some(([r]) => r === '/open/end'), false);
         }
         if (options.late && !pending) await page.waitForRequest(req => req.url().endsWith('/workspace/access'));
@@ -178,6 +186,15 @@ async function test(browser, name, options, title, message) {
             focus:document.activeElement.tagName,
             fits:document.documentElement.scrollWidth <= innerWidth
         }));
+        if (options.retry) {
+            assert.equal(requests.filter(([r]) => r === '/workspace/wake').length, 1);
+            assert.equal(requests.filter(([r]) => r === '/open/ready').length, 2);
+        }
+        if (options.seconds) {
+            assert.equal(ui.message.includes('fresh private window'), !options.direct);
+            assert.equal(await page.$eval('#begin', el => el.textContent),
+                options.direct ? 'Open desktop' : 'Try this window again');
+        }
         assert.equal(ui.title, title, name);
         assert.match(ui.message, message);
         assert.ok(ui.stop && ui.fits, name);
@@ -247,7 +264,9 @@ async function test(browser, name, options, title, message) {
             ['delivered', {handoff:'delivered', end:204}, 'Your desktop is closed', /Thanks/],
             ['goodbye', {end:204, reopen:true}, 'Your desktop is closed', /Thanks/],
             ['unconfirmed', {end:503}, 'Desktop disconnected', /couldn’t confirm/],
-            ['timeout', {seconds:2}, 'Your session timed out', /time limit/],
+            ['timeout', {seconds:2, phone:true}, 'Your session timed out', /time limit/],
+            ['direct-timeout', {seconds:2, direct:true}, 'Your session timed out', /time limit/],
+            ['launcher-retry', {retry:true, end:204}, 'Your desktop is closed', /Thanks/],
             ['approval-expired', {callback:true, access:403, phone:true}, ended, /verify your access/],
             ['access-expired', {status:403, direct:true}, ended, /verify your access/],
             ['guest-ended', {status:410}, ended, /no longer active/],

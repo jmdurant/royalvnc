@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import logging
 import os
+import re
 from html import escape
 from pathlib import Path
 from threading import Lock
@@ -272,8 +273,10 @@ class Workspace:
                 name=escape(desk.application).encode()
                 if b"dataset.application" not in self.page:
                     return reply("503 Service Unavailable")
-                page=self.page.replace(b'<html lang="en">',b'<html lang="en" data-application="'+name+b'">')
-                return reply("200 OK",page.replace(b"OpenEMR workspace",name+b" workspace").replace(b"OpenEMR lab",name))
+                page = re.sub(rb"OpenEMR (?:workspace|lab)", lambda _: name, self.page)
+                return reply("200 OK", page.replace(
+                    b'<html lang="en">', b'<html lang="en" data-application="' + name + b'">'
+                ))
             return reply("200 OK", self.page)
         if (
             entry

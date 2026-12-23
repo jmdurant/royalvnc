@@ -100,7 +100,12 @@ async function check(browser, width) {
         assert.equal(await clinic.title(),'OpenEMR workspace');
         await page.bringToFront();
         const app = await openTab(application, () => page.click('nav a:nth-child(2)'));
-        assert.equal(await app.title(),'Billing & Reports workspace');
+        assert.equal(await app.title(),'Billing & Reports');
+        assert.equal(await app.$eval('h1', el => el.textContent),'Billing & Reports');
+        const steps = tab => tab.$$eval('#progress li', items => items.filter(
+            el => getComputedStyle(el).display !== 'none').map(el => el.innerText));
+        assert.deepEqual(await steps(app), ['Start your computer','Connect to the desktop','Open your workspace']);
+        assert((await steps(clinic)).includes('Check OpenEMR sign-in'));
         assert.equal((await context.pages()).length,3);
         assert.equal(clinic.url(),clinical);
         assert.deepEqual(calls,[]);
@@ -113,6 +118,7 @@ async function check(browser, width) {
         await app.waitForFunction(() => document.querySelector('h1').textContent==='Your desktop is closed',
             {timeout:5000});
         assert.match(await app.$eval('#notice',el=>el.textContent), /Billing & Reports/);
+        assert.equal(await app.$eval('#begin',el=>el.textContent),'Open Billing & Reports');
         assert.equal(calls.at(-1),'/open/end');
         assert.equal(clinic.url(),clinical);
         assert.equal(page.url(),home);

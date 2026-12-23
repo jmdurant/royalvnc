@@ -86,8 +86,8 @@ if APPLICATION:
     name = escape(APPLICATION).encode()
     if b"dataset.application" not in PAGE:
         raise ValueError("Expected the application launcher")
+    PAGE = re.sub(rb"OpenEMR (?:workspace|lab)", lambda _: name, PAGE)
     PAGE = PAGE.replace(b'<html lang="en">', b'<html lang="en" data-application="' + name + b'">')
-    PAGE = PAGE.replace(b"OpenEMR workspace", name + b" workspace").replace(b"OpenEMR lab", name)
 elif EMBEDDED and not HANDOFF:
     raise ValueError("Managed NetBird proxy requires desktop handoff")
 if HANDOFF and (ACCESS is None or os.environ.get("DOD_MEDIA") != "browser"):

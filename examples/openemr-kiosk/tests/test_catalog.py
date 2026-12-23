@@ -196,6 +196,7 @@ class CatalogTests(unittest.TestCase):
             self.app, self.office, "/", REMOTE_ADDR=PROXY, REQUEST_METHOD="GET"
         )
         self.assertIn(b'data-application="Billing &amp; Reports"', resp[2])
+        self.assertIn(b"<title>Billing &amp; Reports</title>", resp[2])
         self.assertIn("camera=()", resp[1]["Permissions-Policy"])
 
     def test_local_capacity_denial_is_private_and_ready_never_wakes(self):
