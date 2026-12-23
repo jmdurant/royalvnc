@@ -271,11 +271,37 @@ The manager and guest hold the existing maintenance locks. The update briefly un
 Use the verified kit, cached dependencies, PHP and MariaDB tools in the [module lab prerequisites](../TESTING.md#repeat-the-module-lab). Set `DOD_LAB_EMAIL` privately to the approved synthetic user's primary address. On the Mac run the first command only for an empty installation.
 
 ```sh
+# Set APP_REPO to the local app-flutter-openemr Git checkout.
+export DOD_PROVIDER_REPO="$(cd "$APP_REPO" && pwd -P)"
 sso/module-tests/replay-pilot --prepare-clinic "$KIT"
 pilot/check-clinic
 ```
 
 The installer creates `$BASE/clinic` once with a socket-only database, stock OpenEMR, the workspace SSO module and one confidential client for the configured HTTPS callback. It refuses to overwrite any existing clinic. The offline check starts only this database, validates registration and scope, matches the synthetic clinician's UUID and email and stops the database. It does not authorize a session. A successful check still requires browser and broker routing, matching assignment and independent live Google verification. Do not rerun setup to fix a mismatch. Keep the original database for review.
+
+### Install Provider Sync and Credentialing
+
+The retained Flutter build uses the [provider module in app-flutter-openemr](https://github.com/jmdurant/app-flutter-openemr/tree/5ef22a9464183d2ab95120189b97b98c3eab35f7/oe-module-provider-sync). Use an absolute path for `DOD_PROVIDER_REPO` and a clone containing that commit. The installer reads the reviewed Git tree and compares every provider file in the kit with that tree. It ignores the checkout's current branch and local edits. To change the pin, review the module, rebuild the kit and repeat the disposable test before commissioning. Leave the original kit untouched.
+
+The baseline kit contains the module's routes, classes and templates. Without the repository variable the old replay exercises routes only. The module can be active while its database setup is missing. For a credentialing pilot, first rehearse with the same `DOD_PROVIDER_REPO` and `DOD_SEARCH_CANDIDATE` you will use on the Mac.
+
+```sh
+sso/module-tests/replay-pilot --search-only "$KIT"
+```
+
+The lab adds the module's SQL, listener and CLI migration. It checks for all 12 base tables after the OpenEMR console install. If the console skipped all 12, it invokes OpenEMR's SQL upgrade service with the explicit module SQL path. A partial set stops the run. The module listener and `scripts/install-provider-provisioning.php` perform the remaining setup, including registration of the onboarding read permission. The checks require 18 tables, nine default payers, empty operational tables and no grants of that permission.
+
+For an **existing empty HTTPS pilot**, keep the local clinic and manager available, with all desktops stopped. Run from the kiosk directory with PHP, MariaDB and `mariadb-dump` on PATH. The first command verifies a complete installation or previews the upgrade from the original active, uninstalled state. If it prints a digest, review the changes and set `REVIEW` to that value before applying.
+
+```sh
+python3 -B -m pilot.provider_setup --repo "$DOD_PROVIDER_REPO"
+python3 -B -m pilot.provider_setup --repo "$DOD_PROVIDER_REPO" --apply "$REVIEW"
+python3 -B -m pilot.provider_setup --repo "$DOD_PROVIDER_REPO"
+```
+
+Before changing the retained schema, the installer creates a private compressed database dump and checksum in `$BASE/checkpoints`. Protect them like credentials. MariaDB schema changes can commit separately. If setup is interrupted, keep desktops stopped, inspect the installed files and database against the checkpoint, and recover on a separate copy before retrying. Never reseed or automatically downgrade a partially migrated database.
+
+The optional [administrator check](EMPLOYEES.md#verify-a-separate-pilot-administrator) exercises the installed queue. The pilot does not start verification workers, contact external credential sources, create mail jobs or publish a dashboard.
 
 ## Connect the retained clinic
 

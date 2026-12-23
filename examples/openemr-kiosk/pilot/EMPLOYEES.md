@@ -20,6 +20,27 @@ Open the command beside **OpenEMR Pilot.command** under `~/Library/Application S
 2. Save the proposal and keep its revision. The manager looks up only selected addresses in Google Directory. An exact primary address, consistent account ID, active account, two-step enrollment **and** enforcement are required. Local holds and invalid staff links also block selection. A sample provider can exercise the disposable tests without a Google account. Do not weaken the live checks to accommodate sample users.
 3. Protect the `administration` directory inside the pilot folder. Its private `proposal-*.json` files contain employee details. The local `audit.jsonl` records operations without email addresses. Recheck a lab revision with `python3 -B -m pilot.admin --lab "$LABEL" --verify "$REVISION"`. Lab proposals cannot be compared to a deployable roster.
 
+### Verify a separate pilot administrator
+
+The empty retained pilot has one assigned clinician and a second OpenEMR account for role checks. **My applications** lists explicit workspace assignments. A role can determine eligibility and the actions the server permits inside an app. An OpenEMR administrator gets no desktop automatically. The separate Workspace status app has no clinical OAuth registration. A proposed application title such as Credentialing creates no route or authorization.
+
+For the dedicated empty test clinic only, keep all sessions closed and take a private database checkpoint before creating an account. Supply an unused local username beginning with `pilot` and the approved primary Google address through private shell variables. Use an account with two-step verification enrolled and enforced. The helper refuses existing users, existing assignments and role conversion. It checks Directory again on apply, creates an active OpenEMR **Administrators** member with provider, portal and calendar flags off, and discards a random local password. This is a privileged test identity.
+
+```sh
+printf '%s\n' "$GOOGLE_PRIMARY" | python3 -B -m pilot.pilot_admin --username "$LOCAL_USER"
+# Review the account and site, then set REVIEW to the printed digest.
+printf '%s\n' "$GOOGLE_PRIMARY" | python3 -B -m pilot.pilot_admin --username "$LOCAL_USER" --apply "$REVIEW"
+```
+
+For an already created, unassigned administrator, use only these checks. If an apply was interrupted, inspect the local audit and verify the record before doing anything else. Run the second check after [installing Provider Sync](SETUP.md#install-provider-sync-and-credentialing).
+
+```sh
+printf '%s\n' "$GOOGLE_PRIMARY" | python3 -B -m pilot.pilot_admin --username "$LOCAL_USER" --verify
+printf '%s\n' "$GOOGLE_PRIMARY" | python3 -B -m pilot.pilot_admin --username "$LOCAL_USER" --capabilities
+```
+
+The CLI uses the registered clinician's UUID and the reviewed administrator's record. It exercises OpenEMR's scope parser and provider module controllers in process. It expects the administrator's own UUID, a denied clinician and denial of both administrative resources with the patient-search scope. It checks the empty installed queue, then tests a synthetic review item in a connection-local temporary table and verifies the permanent queue is still empty. It never issues a bearer token. A separate administrator login, scoped client and browser exercise are still needed.
+
 ### Test staff without Google two-step verification
 
 Use [the disposable clinic](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) for sample providers. Its OpenEMR accounts and access groups are real records in a temporary database. The Google Directory decisions are test inputs. This covers group filtering, shared applications, separate desktops, synthetic searches and withdrawal. A sample record does not need a Google account to participate in this exercise.

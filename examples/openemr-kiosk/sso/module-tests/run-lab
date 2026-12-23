@@ -3,6 +3,9 @@
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd -P)
+if [ -n "${DOD_PROVIDER_REPO:-}" ]; then
+    DOD_PROVIDER_REPO=$(cd "$DOD_PROVIDER_REPO" && pwd -P)
+fi
 module="$here/../oe-module-workspace-sso"
 for tool in php php-cgi composer openssl python3 mariadb mariadbd mariadb-install-db mariadb-admin; do
     command -v "$tool" >/dev/null || { echo "Missing $tool" >&2; exit 2; }
@@ -196,6 +199,15 @@ for ((index = 0; index < $#; index++)); do
     done
     if [ "$name" = oe-module-patient-mfa ]; then
         for sql in "$source"/table.sql "$source"/sql/*.sql; do db <"$sql"; done
+    fi
+    if [ "$name" = oe-module-provider-sync ]; then
+        if [ -n "${DOD_PROVIDER_REPO:-}" ]; then
+            phase=provider-install
+            python3 -B "$here/../../pilot/provider_setup.py" --fresh --repo "$DOD_PROVIDER_REPO"
+            phase=modules
+            continue
+        fi
+        echo 'Provider Sync routes only. Set DOD_PROVIDER_REPO to install the credentialing schema.' >&2
     fi
     db -e "INSERT INTO modules(mod_name,mod_directory,mod_parent,mod_type,mod_active,mod_ui_name,mod_relative_link,mod_description,mod_nick_name,directory,date,sql_version,acl_version) VALUES ('$name','$name','','',1,'lab','','','','',NOW(),'','')"
 done
