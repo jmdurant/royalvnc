@@ -22,6 +22,13 @@ from pilot.controller_move import require
 
 
 def read_volume(dest, site):
+    return run_reader(
+        dest, site, Path(__file__).with_name("snapshot_reader.py").read_bytes()
+    )
+
+
+def run_reader(dest, site, program):
+    """Use the pinned read-only, networkless helper for operator-supplied code."""
     return move.remote(
         dest,
         f"""echo step=read-volume >&2
@@ -32,7 +39,7 @@ if profile != "{site.fingerprint()}":
     sys.exit(1)
 reader = source.helper(pilot.check_private(pilot.PRIVATE/source.READER)["id"],demo.PYTHON,profile)
 subprocess.run(["docker","exec","-i",reader,"/usr/local/bin/python","-IB","-"],check=True,timeout=30)'""",
-        data=Path(__file__).with_name("snapshot_reader.py").read_bytes(),
+        data=program,
         timeout=45,
     )
 

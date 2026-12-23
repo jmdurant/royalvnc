@@ -62,6 +62,26 @@ For a retained Mac with an existing application, use this order.
 4. During reconnect open the [operator review](#stage-additions-from-the-operator-screen). Select the approved non-provider administrator and the newly enrolled VM. Save the proposal and stage it once. Keep the revision in the private operator folder. Wait for the VM shutdown acknowledgment.
 5. Run `python3 -B pilot/activate-roster check` and `python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE"`. The live roster and proposed roster should differ by one VM. Keep the client disabled while preparing the clinical guest, independent employee routing and the rollback rehearsal. The single-employee application switch assumes a shared owner and cannot activate this second employee.
 
+### Check the administrator's first NetBird sign-in
+
+Use the retained Mac, the private candidate file and the review revision from the preceding steps. Run this before enrollment and again after the employee signs in. It works with the VM stopped and the registration disabled.
+
+```sh
+python3 -B -m pilot.credentialing_identity "$REVISION" --candidate "$CANDIDATE"
+```
+
+The check compares the saved assignment, current SSO module link, Provider Sync installation, disabled OAuth client and Google Directory identity with two-step verification enrolled and enforced. The pinned reader compares the exact Google subject on the installed connector and workspace account. Only a fixed status comes back from the controller. It creates no account, session, group or grant.
+
+| Result | Next step |
+| --- | --- |
+| No NetBird identity | Arrange one Google sign-in through the controller's private management login. Keep the dashboard and management API off the employee gateway. |
+| Pending approval | Confirm the selected employee is blocked and has no groups. Leave the request pending until the independent assignment has been reviewed. |
+| Blocked | Investigate the existing block with the operator. Do not clear it automatically. |
+| Enrolled without a desktop group | Review the independent assignment and recovery plan before granting access. |
+| Unable to verify | Recheck the candidate, the clinic and Directory, and the controller. The check refuses an existing group, privileged NetBird role, service account, ambiguous account or unexpected identity state. |
+
+In the pinned NetBird version, the [workspace callback](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/http/handlers/proxy/auth.go#L98-L114) requests a session using an [existing user record](https://github.com/netbirdio/netbird/blob/v0.85.2/management/internals/shared/grpc/proxy.go#L1815-L1857). New membership goes through the [management account flow](https://github.com/netbirdio/netbird/blob/v0.85.2/management/server/account.go#L1617-L1644). The employee remains a regular NetBird user even if OpenEMR grants administrator privileges. The separate VM enrollment registers a device only. Keep private management TLS pinned and the trusted employee gateway unchanged. The old split-host dashboard instructions are specific to the earlier installation.
+
 ### Test staff without Google two-step verification
 
 Use [the disposable clinic](../sso/module-tests/README.md#two-clinicians-on-a-disposable-clinic) for sample providers. Its OpenEMR accounts and access groups are real records in a temporary database. The Google Directory decisions are test inputs. This covers group filtering, shared applications, separate desktops, synthetic searches and withdrawal. A sample record does not need a Google account to participate in this exercise.
