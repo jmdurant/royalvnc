@@ -365,7 +365,15 @@ def check_site(site, now, days):
 
     require(not changing(CONFIG / "maintenance"), "Roster change pending")
     primary, desk, apps = vm.clinic_and_apps(site)
-    require(all(m.application for m, _ in apps), "Unsupported clinical roster")
+    from pilot import deployment
+
+    require(
+        all(
+            m.application or m.clinic_access == deployment.CREDENTIALING
+            for m, _ in apps
+        ),
+        "Unsupported clinical roster",
+    )
     assignments = [(primary, desk), *apps]
     desks = {d.grant: d for _, d in assignments}
     invocation = prewarm.broker_receipt(desks)

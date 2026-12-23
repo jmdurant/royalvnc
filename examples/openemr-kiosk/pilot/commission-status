@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Install the local status application on one inactive secondary desktop."""
+"""Commission a status application or sealed Credentialing build on an inactive VM."""
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
@@ -37,14 +39,40 @@ exec(compile(sys.stdin.buffer.read({len(data)}),mod.__file__,'exec'),mod.__dict_
     return code + "mod.run()", bytes(sources)
 
 
-def target(current, candidate, label):
+def target(current, candidate, label, *, clinical=False):
     earlier = current.profiles()
     require(candidate.profiles()[: len(earlier)] == earlier)
     (member,) = candidate.profiles()[len(earlier) :]
-    require(
-        member.desktop == label and member.application and not member.provider_client
-    )
+    require(member.desktop == label)
+    if clinical:
+        require(
+            member.clinic_access == deployment.CREDENTIALING
+            and member.provider_client
+            and not member.application
+        )
+    else:
+        require(member.application and not member.provider_client)
     return member
+
+
+def credentialing(folder, member):
+    from pilot import cutover
+
+    require(member.clinic_access == deployment.CREDENTIALING)
+    require(deployment.load(folder / "deployment.json") == member)
+    cutover.verify_inventory(folder, " ".join(deployment.CREDENTIAL_SCOPES))
+    runpy.run_path(str(ROOT / "pilot/check-provider"))["verify"](folder, member)
+    mount = json.loads((folder / "desktop_on_demand_provider_web.json").read_bytes())[
+        "webBasePath"
+    ]
+    archive = (folder / "web.tgz").read_bytes()
+    release = bundle.web_release(archive, mount)
+    release["service"] = cutover.https_service(member).decode()
+    require(
+        f"{release['archive']}  web.tgz"
+        in (folder / "SHA256SUMS").read_text().splitlines()
+    )
+    return release, archive
 
 
 def run(args):
@@ -52,7 +80,13 @@ def run(args):
     site = deployment.load()
     path = args.candidate
     candidate = deployment.load(path)
-    member = target(site, candidate, args.desktop)
+    clinical = args.credentialing_release is not None
+    member = target(site, candidate, args.desktop, clinical=clinical)
+    release, archive = (
+        credentialing(args.credentialing_release, member) if clinical else (None, b"")
+    )
+    if clinical:
+        require(not args.managed_network)
     require(re.fullmatch(r"setup-[a-f0-9]{32}\.json", args.inventory))
     require(re.fullmatch("[a-f0-9]{24}", args.revision))
     require(args.begin is None or re.fullmatch("[a-f0-9]{64}", args.begin))
@@ -74,8 +108,9 @@ def run(args):
         timeout=280,
     )
     require(site == deployment.load() and deployment.load(path) == candidate)
-    files = bundle.sources(ROOT)
-    bundle.checked(files)
+    files = bundle.sources(ROOT, clinical=clinical)
+    bundle.checked(files, clinical=clinical)
+    digest = bundle.source_digest(files, release)
     code, source = loader()
     remote = "cd /opt/dod-workspace && " + shlex.join(
         ["sudo", "-n", "/usr/bin/python3", "-Bu", "-c", code]
@@ -107,13 +142,18 @@ def run(args):
                 reserve=reserve,
                 tools=hashlib.sha256(source).hexdigest(),
                 files=files,
+                release=release,
                 **trust,
             ),
         )
+        if release and args.begin and args.action != "verify":
+            require(peer_setup.receive(proc) == {"upload": release["archive"]})
+            proc.stdin.write(archive)
+            proc.stdin.flush()
         if args.begin is None:
             result = peer_setup.receive(proc)
             require(
-                result["sources"] == bundle.digest(files)
+                result["sources"] == digest
                 and result["vmid"] == member.vmid
                 and result["action"] == args.action
                 and re.fullmatch(r"[a-f0-9]{64}", result["review"])
@@ -127,8 +167,8 @@ def run(args):
                 and re.fullmatch(r"[a-f0-9]{64}", result["leaf"])
             )
     require(site == deployment.load() and candidate == deployment.load(path))
-    print("Application", member.application, "VM", member.vmid, "action", args.action)
-    print("Source digest", bundle.digest(files))
+    print("Application", member.title, "VM", member.vmid, "action", args.action)
+    print("Source digest", digest)
     if args.begin is None:
         print("Review digest", result["review"])
     else:
@@ -144,6 +184,11 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--inventory", required=True)
     parser.add_argument("--controller-login", action="store_true")
+    parser.add_argument(
+        "--credentialing-release",
+        type=Path,
+        help="Require this sealed read-only Flutter build and its exact guest profile",
+    )
     parser.add_argument(
         "--managed-network",
         action="store_true",

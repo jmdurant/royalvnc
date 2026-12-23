@@ -416,6 +416,21 @@ def clinic_and_apps(site):
     return primary, by_id[primary.vmid], [(m, by_id[m.vmid]) for m in apps]
 
 
+def installed_kind(member, installation):
+    """Require explicit Flutter release evidence for a credentialing guest."""
+    if member.application:
+        return "release" not in installation["state"]
+    release = installation["state"].get("release")
+    return (
+        member.clinic_access == deployment.CREDENTIALING
+        and isinstance(release, dict)
+        and re.fullmatch(r"/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*", release["mount"])
+        and all(re.fullmatch("[a-f0-9]{64}", release[k]) for k in ("tree", "archive"))
+        and type(release["size"]) is int
+        and 0 < release["size"] <= 64 * 2**20
+    )
+
+
 def record_application_boot(folder, member, desk, pin, installation):
     """Publish a common receipt after the installer verifies a full cold boot."""
     from pilot import activation, roster
@@ -424,7 +439,7 @@ def record_application_boot(folder, member, desk, pin, installation):
     roster.check_file(folder.parent, folder=True)
     roster.check_file(folder, folder=True)
     if not (
-        member.application
+        installed_kind(member, installation)
         and folder.name == str(member.vmid)
         and pin == roster.private(folder / "clone.json")
         and pin["vmid"] == member.vmid
@@ -457,8 +472,8 @@ def application_boot(member, desk, root):
     from pilot import roster
 
     member.require_desk(desk)
-    if not member.application:
-        raise ValueError("Expected named application")
+    if not member.application and member.clinic_access != deployment.CREDENTIALING:
+        raise ValueError("Expected assigned application or Credentialing")
     folder = root / str(member.vmid)
     roster.check_file(root, folder=True)
     roster.check_file(folder, folder=True)
@@ -468,7 +483,8 @@ def application_boot(member, desk, root):
     proof = roster.private(folder / "verified-boot.json")
     digest = hashlib.sha256(json.dumps(installed, sort_keys=True).encode()).hexdigest()
     if (
-        proof
+        not installed_kind(member, installed)
+        or proof
         != {"member": member.fingerprint(), "installation": digest, "clone": clone}
         or clone["vmid"] != member.vmid
         or clone["uuid"] != desk.uuid
@@ -490,8 +506,8 @@ def application_certificate(
     from pilot import peer_tls
 
     member.require_desk(desk)
-    if not member.application:
-        raise ValueError("Expected named application")
+    if not member.application and member.clinic_access != deployment.CREDENTIALING:
+        raise ValueError("Expected assigned application or Credentialing")
     try:
         installed, _ = application_boot(member, desk, root)
         state = installed["state"]
@@ -557,7 +573,7 @@ def inspect_applications(site, primary, desk, apps, provider):
             "policy": "google",
         }:
             raise ValueError("Unexpected application identity")
-        if member.application:
+        if member.application or member.clinic_access:
             report["private_tls"] &= application_certificate(member, app)
         net = secondary_network.load(str(member.vmid))
         if net.member != member:

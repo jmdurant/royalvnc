@@ -73,7 +73,7 @@ def execute(member, identity, script, *args, data=b""):
     )
     message = json.loads(result.stdout)
     diagnostic = re.search(
-        r"(?:Install failed at |Check failed at |FAIL step )(\d+)",
+        r"(?:Install failed at |Check failed at |FAIL step |Credentialing check at )(\d+)",
         message.get("err-data", ""),
     )
     check(

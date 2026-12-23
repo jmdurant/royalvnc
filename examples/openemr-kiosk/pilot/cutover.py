@@ -16,7 +16,10 @@ import tempfile
 from dataclasses import asdict, replace
 from pathlib import Path
 
-import deployment
+if __package__:
+    from . import deployment
+else:
+    import deployment
 
 HERE = Path(__file__).resolve().parent
 MANAGER = Path("/etc/dod-workspace")
@@ -108,7 +111,12 @@ def routes(cfg, guest):
         ).encode()
     with socket.socket() as test:
         test.bind(("127.0.0.1", cfg.https_port))
-    contents[SERVICE] = f"""[Unit]
+    contents[SERVICE] = https_service(cfg)
+    return contents
+
+
+def https_service(cfg):
+    return f"""[Unit]
 Description=Private HTTPS relay for the assigned synthetic clinic
 After=network-online.target
 StartLimitIntervalSec=0
@@ -129,7 +137,6 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 """.encode()
-    return contents
 
 
 def stage(changes, guest=False):

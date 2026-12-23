@@ -277,6 +277,15 @@ class PeerTLSTests(unittest.TestCase):
         self.assertEqual(provider.call_count, 2)
         listener.assert_called_once_with(self.ip, 8445, ca, self.leaf)
         receipt.assert_called_with({"clinic": desk, "other": app})
+        review = SimpleNamespace(application="", clinic_access="credentialing")
+        guest_desk = SimpleNamespace(peer=self.ip, grant="review")
+        pairs[2].append((review, guest_desk))
+        tls.check_site(site, self.now, 4)
+        receipt.assert_called_with({"clinic": desk, "other": app, "review": guest_desk})
+        review.clinic_access = ""
+        with self.assertRaisesRegex(ValueError, "Unsupported clinical roster"):
+            tls.check_site(site, self.now, 4)
+        pairs[2].pop()
         with (
             patch.dict(proof["state"], manager="100.88.10.5"),
             self.assertRaisesRegex(ValueError, "boot proof"),

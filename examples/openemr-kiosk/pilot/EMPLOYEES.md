@@ -62,6 +62,31 @@ For a retained Mac with an existing application, use this order.
 4. During reconnect open the [operator review](#stage-additions-from-the-operator-screen). Select the approved non-provider administrator and the newly enrolled VM. Save the proposal and stage it once. Keep the revision in the private operator folder. Wait for the VM shutdown acknowledgment.
 5. Run `python3 -B pilot/activate-roster check` and `python3 -B pilot/activate-roster plan "$REVISION" --candidate "$CANDIDATE"`. The live roster and proposed roster should differ by one VM. Keep the client disabled while preparing the clinical guest, independent employee routing and the rollback rehearsal. The single-employee application switch assumes a shared owner and cannot activate this second employee.
 
+### Install and cold-boot the credentialing VM
+
+Follow the [staging steps](#assign-a-read-only-credentialing-desktop) through the three-desktop plan check. The current pilot has two installed desktops. Supply the approved `CANDIDATE`, `LABEL`, `INVENTORY` basename, `REVISION` and the private `RELEASE` directory built from the assigned **single guest** profile. A disposable test build points to a different issuer. Keep the old deployment installed, both current VMs stopped, warm starts paused and the clinic running. Check the manager and controller readers against this checkout. Install the employee tools and review the shared certificate timer (`pilot/renew-peers install` with the site's current validity options). The manager must understand credentialing boot receipts before the verification run.
+
+```sh
+umask 077
+credentialing_step() {
+    python3 -B pilot/commission-status "$@" --candidate "$CANDIDATE" \
+      --desktop "$LABEL" --inventory "$INVENTORY" --revision "$REVISION" \
+      --controller-login --credentialing-release "$RELEASE"
+}
+credentialing_step rehearse
+credentialing_step rehearse --begin "$REHEARSAL_REVIEW"
+credentialing_step install
+credentialing_step install --begin "$INSTALL_REVIEW"
+credentialing_step verify
+credentialing_step verify --begin "$VERIFY_REVIEW"
+```
+
+For each pair, check the action, VM and source digest, then use its review digest in the second command. Require identical source digests across all three pairs. A failed command requires checking Proxmox power, the guest backup and the manager's receipt before another action. Never repeat enrollment or discard the original snapshot to retry. Keep the source checkout and sealed release for subsequent verification.
+
+The guest uses the saved NetBird peer and a temporary controller-only bridge. The Mac checks the Customizer path, site, OAuth contract, compiled entry points and package inventory. It sends the reviewed web archive through pinned SSH. The manager checks the archive and transfers bounded chunks through the Proxmox guest agent. No clinic secret is installed on the guest. The VM generates its TLS private key locally. Rehearsal installs the release, verifies it, restores the original web directory, configuration, service files and hostname settings, then rechecks isolation before shutdown. Installation keeps those originals in `/root/dod-credentialing-before` on the guest.
+
+Verification starts the stopped guest without sending a new build. Require the original certificate fingerprint, the exact web file inventory, a local sign-in preflight for the configured mount, denial for an unrelated origin, no upstream clinic or default route and refusals from the broker for both access and sign-in. After shutdown the manager records `credentialing.json`, `application.json` and `verified-boot.json` beside the verified clone. The shared certificate check can read this evidence without waking the VM. Verify the current assignments with `python3 -B pilot/activate-roster check`. Keep the registration disabled through independent employee routing and recovery rehearsal.
+
 ### Check the administrator's first NetBird sign-in
 
 Use the retained Mac, the private candidate file and the review revision from the preceding steps. Run this before enrollment and again after the employee signs in. It works with the VM stopped and the registration disabled.

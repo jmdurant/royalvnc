@@ -310,3 +310,181 @@ class ApplicationGuestTests(unittest.TestCase):
                     "client",
                     "pin",
                 )
+
+
+class CredentialingGuestTests(unittest.TestCase):
+    def setUp(self):
+        self.site = replace(
+            deployment.load(ROOT / "pilot/deployment.example.json"),
+            assignment="https",
+            gateway="10.26.0.1",
+            guest_ip="10.26.0.2",
+            frontend_ip="10.26.0.3",
+        )
+        row = deployment.Credentialing(
+            "review",
+            197,
+            "10.26.0.9",
+            "new-review-client",
+            "Reviewers",
+            deployment.CREDENTIALING,
+        )
+        self.proposed = replace(self.site, additional_desktops=(row,))
+        self.member = self.proposed.profiles()[-1]
+        self.desk = roster.candidate_types(self.proposed)[0](
+            email="reviewer@example.invalid",
+            host=self.member.assigned("desktop"),
+            peer="100.77.10.9",
+            proxy="100.77.10.3",
+            vmid=row.vmid,
+            uuid=str(uuid4()),
+            node=self.site.node,
+        )
+        self.manager = "100.77.10.1"
+        self.row = {
+            "peer": self.desk.peer,
+            "proxy": self.desk.proxy,
+            "uuid": self.desk.uuid,
+            "registration": "prepare",
+        }
+        self.binding = {
+            "client_id": row.provider_client,
+            "clinic_access": row.clinic_access,
+            "google_id": "910",
+        }
+        self.records = SimpleNamespace(
+            desks={self.desk.grant: self.desk},
+            clinic={"bindings": {asset(self.desk): self.binding}},
+            access={
+                "bindings": {
+                    asset(self.desk): {"google_id": "910"},
+                    "other": {"google_id": "800"},
+                }
+            },
+        )
+
+    def test_requires_separate_directory_identity_and_assigned_role(self):
+        target = TOOL["target"]
+        with self.assertRaises(ValueError):
+            target(self.site, self.proposed, "review")
+        self.assertEqual(
+            target(self.site, self.proposed, "review", clinical=True), self.member
+        )
+
+        def selected():
+            return vm.selected(self.records, self.member, self.row, self.manager)
+
+        self.assertEqual(selected(), self.desk)
+        for wrong in (
+            {"clinic_access": ""},
+            {"client_id": self.site.provider_client},
+            {"google_id": "800"},
+        ):
+            with patch.dict(self.binding, wrong), self.assertRaises(ValueError):
+                selected()
+        others = self.records.access["bindings"]["other"]
+        with patch.dict(others, google_id="910"), self.assertRaises(ValueError):
+            selected()
+        del self.row["registration"]
+        with self.assertRaises(ValueError):
+            selected()
+
+    def test_guest_receives_no_broker_credential_or_status_page(self):
+        files = bundle.checked(bundle.sources(ROOT, clinical=True), clinical=True)
+        release = {
+            "mount": "/another/path/",
+            "service": "relay",
+            "archive": "f" * 64,
+            "tree": "c" * 64,
+            "size": 150,
+        }
+        data, checks = vm.payload(
+            files,
+            self.member,
+            self.desk,
+            b"public-ca",
+            self.manager,
+            b"public-leaf",
+            release,
+        )
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+            rows = {k: archive.extractfile(k).read() for k in archive.getnames()}
+        self.assertEqual(
+            set(rows) - set(files),
+            {
+                "https.service",
+                "config",
+                "manager",
+                "manager-ca.pem",
+                "server.crt",
+                "pilot/deployment.json",
+                "assignment.json",
+            },
+        )
+        self.assertNotIn("pilot/application_status.html", rows)
+        self.assertNotIn(b"DOD_APPLICATION=", rows["config"])
+        self.assertIn(b"DOD_HANDOFF=1\n", rows["config"])
+        self.assertIn(b"DOD_URL=http://127.0.0.1:8765/another/path/\n", rows["config"])
+        self.assertEqual(checks[3], release["tree"])
+        self.assertEqual(checks[7], release["archive"])
+        self.assertEqual(len(checks), 10)
+        self.assertTrue(
+            manager.installed_kind(self.member, {"state": {"release": release}})
+        )
+        self.assertFalse(manager.installed_kind(self.member, {"state": {}}))
+        with self.assertRaises(ValueError):
+            bundle.checked(bundle.sources(ROOT), clinical=True)
+
+    def test_chunked_delivery_verifies_all_bytes_before_transfer(self):
+        data = b"a" * (2**20 + 1)
+        release = {"size": len(data), "archive": vm.sha(data)}
+        with patch.object(vm.enroll_guest, "guest") as send:
+            with self.assertRaises(ValueError):
+                vm.transfer(self.member, self.desk, release, b"X" + data[1:])
+            send.assert_not_called()
+            vm.transfer(self.member, self.desk, release, data)
+            self.assertEqual([c.args[3] for c in send.call_args_list], ["0", "1048576"])
+            self.assertEqual(
+                b"".join(c.kwargs["data"] for c in send.call_args_list), data
+            )
+
+    def test_mounted_archive_rejects_escape_duplicate_link_and_wrong_path(self):
+        paths = [
+            "index.html",
+            "main.dart.js",
+            "main.dart.wasm",
+            ".dod-handoff",
+            "assets/assets/config.json",
+        ]
+
+        def archive(extra=None):
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode="w:gz") as tar:
+                for name in paths:
+                    entry = tarfile.TarInfo("clinical/" + name)
+                    entry.size = 1
+                    tar.addfile(entry, io.BytesIO(b"X"))
+                if extra:
+                    tar.addfile(extra)
+            return output.getvalue()
+
+        good = archive()
+        release = bundle.web_release(good, "/clinical/")
+        self.assertEqual(
+            release["tree"],
+            bundle.digest({"clinical/" + p: vm.sha(b"X") for p in paths}),
+        )
+        with self.assertRaises(ValueError):
+            bundle.web_release(good, "/other/")
+        link = tarfile.TarInfo("clinical/link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "index.html"
+        for item in (
+            link,
+            tarfile.TarInfo("clinical/index.html"),
+            tarfile.TarInfo("clinical/../root"),
+            tarfile.TarInfo("outside"),
+            tarfile.TarInfo("/clinical/a"),
+        ):
+            with self.subTest(item.name), self.assertRaises(ValueError):
+                bundle.web_release(archive(item), "/clinical/")

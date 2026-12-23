@@ -512,7 +512,9 @@ def verify_application(member, identity, address):
     from pilot import enroll_guest
 
     check(
-        member.application and IPv4Address(address) in VPN, "Expected application peer"
+        (member.application or member.clinic_access == deployment.CREDENTIALING)
+        and IPv4Address(address) in VPN,
+        "Expected unassigned application peer",
     )
     result = enroll_guest.guest(
         member,

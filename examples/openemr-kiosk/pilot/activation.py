@@ -738,7 +738,7 @@ class Services:
             clinic_relay.verify(records.site)
             clinic_relay.probe(records.site)
         for member in records.site.profiles()[1:]:
-            if member.application:
+            if member.application or member.clinic_access:
                 (desk,) = (d for d in records.desks.values() if d.vmid == member.vmid)
                 require(manager.application_certificate(member, desk))
             net = secondary_network.load(str(member.vmid))

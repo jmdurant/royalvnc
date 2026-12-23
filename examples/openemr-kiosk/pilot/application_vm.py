@@ -1,4 +1,4 @@
-"""Prepare one retained status VM from an inactive, verified roster on the manager."""
+"""Prepare a retained status or credentialing VM from an inactive, verified roster on the manager."""
 
 import fcntl
 import grp
@@ -101,15 +101,35 @@ def issue(root, signer, public, peer, now):
 def selected(records, member, expected, manager):
     (desk,) = (d for d in records.desks.values() if d.vmid == member.vmid)
     member.require_desk(desk)
+    wanted = {"uuid": desk.uuid, "peer": desk.peer, "proxy": desk.proxy}
+    uid = records.access["bindings"][asset(desk)]["google_id"]
+    binding = records.clinic["bindings"].get(asset(desk))
+    if member.clinic_access == deployment.CREDENTIALING:
+        wanted["registration"] = "prepare"
+        check(
+            not member.application
+            and binding
+            and binding["google_id"] == uid
+            and binding["client_id"] == member.provider_client
+            and binding["clinic_access"] == member.clinic_access
+            and all(
+                row["google_id"] != uid
+                for key, row in records.access["bindings"].items()
+                if key != asset(desk)
+            ),
+            "Expected independent credentialing account",
+        )
+    else:
+        check(
+            member.application
+            and not member.provider_client
+            and asset(desk) not in records.clinic["bindings"]
+            and desk.matches(uid),
+            "Inconsistent application",
+        )
     check(
-        member.application
-        and not member.provider_client
-        and expected == {"uuid": desk.uuid, "peer": desk.peer, "proxy": desk.proxy}
-        and desk.peer != manager
-        and manager != desk.proxy
-        and asset(desk) not in records.clinic["bindings"]
-        and desk.matches(records.access["bindings"][asset(desk)]["google_id"]),
-        "Inconsistent application",
+        expected == wanted and desk.peer != manager and manager != desk.proxy,
+        "Unexpected guest or manager",
     )
     return desk
 
@@ -152,13 +172,15 @@ def review(site, proposed, member, inputs, revision):
         "manager": manager,
         "ca": sha(ca),
     }
+    if member.clinic_access:
+        state["release"] = inputs["release"]
     return state, desk, ca
 
 
 GENERATE = r"""
 [[ ! -e /run/dod-status-stage && ! -L /run/dod-status-stage ]]
 mkdir -m700 /run/dod-status-stage
-mount -t tmpfs -o mode=0700,size=32m,nodev,nosuid tmpfs /run/dod-status-stage
+mount -t tmpfs -o mode=0700,size=128m,nodev,nosuid tmpfs /run/dod-status-stage
 cd /run/dod-status-stage
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out server.key
 openssl pkey -in server.key -pubout
@@ -174,13 +196,25 @@ bash pilot/install-status "$action" "$(hostname)" "$(cat /sys/class/dmi/id/produ
 """
 
 
-def payload(files, member, desk, ca, manager, leaf):
-    page = bundle.render(files["pilot/application_status.html"], member.application)
-    config = bundle.config(desk)
+def payload(files, member, desk, ca, manager, leaf, release=None):
     data = dict(files)
+    if member.clinic_access:
+        check(
+            member.clinic_access == deployment.CREDENTIALING and release,
+            "Missing build",
+        )
+        data["https.service"] = release["service"].encode()
+        web = release["tree"]
+        config = bundle.clinical_config(desk, release["mount"])
+    else:
+        check(member.application and release is None, "Unexpected build")
+        data["index.html"] = bundle.render(
+            files["pilot/application_status.html"], member.application
+        )
+        web = sha(data["index.html"])
+        config = bundle.config(desk)
     data.update(
         {
-            "index.html": page,
             "config": config,
             "manager": (manager + "\n").encode(),
             "manager-ca.pem": ca,
@@ -204,14 +238,46 @@ def payload(files, member, desk, ca, manager, leaf):
         asset(desk),
         manager,
         desk.peer,
-        sha(page),
+        web,
         sha(leaf),
         sha(ca),
         sha(config),
-    ]
+    ] + (
+        [
+            release["archive"],
+            sha(data["https.service"]),
+            sha(files["pilot/credentialing_guest.py"]),
+        ]
+        if release
+        else []
+    )
 
 
-def install(files, member, desk, ca, manager, action):
+def transfer(member, desk, release, body):
+    check(
+        len(body) == release["size"] and sha(body) == release["archive"],
+        "Build changed",
+    )
+    phase("provider-transfer")
+    for offset in range(0, len(body), 2**20):
+        enroll_guest.guest(
+            member,
+            desk.uuid,
+            r"""
+cd /run/dod-status-stage
+[[ $(findmnt -no FSTYPE -T .) == tmpfs && $(stat -c %u:%a .) == 0:700 ]]
+[[ ! -L web.tgz && $(stat -c %s web.tgz 2>/dev/null || echo 0) == "$3" ]]
+cat >>web.tgz
+""",
+            str(offset),
+            data=body[offset : offset + 2**20],
+            reconnect=True,
+        )
+
+
+def install(files, member, desk, ca, manager, action, release=None, body=b""):
+    if release:
+        enrollment.verify_application(member, desk.uuid, desk.peer)
     phase("key")
     public = (
         enroll_guest.guest(member, desk.uuid, GENERATE, reconnect=True) + "\n"
@@ -224,7 +290,9 @@ def install(files, member, desk, ca, manager, action):
         desk.peer,
         datetime.now(UTC),
     )
-    data, args = payload(files, member, desk, ca, manager, leaf)
+    data, args = payload(files, member, desk, ca, manager, leaf, release)
+    if release:
+        transfer(member, desk, release, body)
     phase("installer")
     result = enroll_guest.guest(
         member,
@@ -246,10 +314,10 @@ def install(files, member, desk, ca, manager, action):
     return leaf
 
 
-def verify(files, member, desk, ca, manager, leaf, client, pin):
+def verify(files, member, desk, ca, manager, leaf, client, pin, release=None):
     phase("verify-boot")
     enrollment.wait_ready(member)
-    _, args = payload(files, member, desk, ca, manager, leaf)
+    _, args = payload(files, member, desk, ca, manager, leaf, release)
     script = r"""
 set -euo pipefail
 umask 077
@@ -280,14 +348,22 @@ bash -es -- "$(hostname)" "$(cat /sys/class/dmi/id/product_uuid)" "$@"
     check(result == "checked", "Application boot failed")
 
 
-def machine(site, proposed, inputs, member, request, files, desk, ca):
+def receipt(member):
+    return (
+        Path("/root/dod-full-clones")
+        / str(member.vmid)
+        / ("credentialing.json" if member.clinic_access else "status.json")
+    )
+
+
+def machine(site, proposed, inputs, member, request, files, desk, ca, body):
     net = guest_network.GuestNetwork(proposed, member.desktop)
     pin = inputs["guests"][0]
     state = inputs["application"]
     manager = state["manager"]
     action = request["action"]
     folder = Path("/root/dod-full-clones") / str(member.vmid)
-    record = folder / "status.json"
+    record = receipt(member)
     if action == "verify":
         leaf = roster.private(record)["leaf"].encode()
         check(sha(leaf) == inputs["leaf"], "Different guest certificate")
@@ -299,7 +375,15 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
     ):
         if action == "verify":
             verify(
-                files, member, desk, ca, manager, leaf, inputs["client"], inputs["pin"]
+                files,
+                member,
+                desk,
+                ca,
+                manager,
+                leaf,
+                inputs["client"],
+                inputs["pin"],
+                inputs["release"],
             )
             enrollment.respond(ready=member.vmid, pin=inputs["pin"])
             check(
@@ -332,7 +416,9 @@ def machine(site, proposed, inputs, member, request, files, desk, ca):
         # The enrollment lock and running VM exclude a simultaneous roster
         # activation. Keep employee suspensions available during guest I/O.
         if action != "verify":
-            leaf = install(files, member, desk, ca, manager, action)
+            leaf = install(
+                files, member, desk, ca, manager, action, inputs["release"], body
+            )
             if action == "install":
                 activation.persist(
                     record,
@@ -373,7 +459,7 @@ def main():
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, enrollment.interrupted)
     request = json.loads(
-        sys.stdin.readline(1100000), object_pairs_hook=deployment.unique
+        sys.stdin.buffer.readline(1100000), object_pairs_hook=deployment.unique
     )
     site = deployment.load(deployment.MANAGER, owner=0)
     proposed = deployment.parse(request["candidate"])
@@ -381,7 +467,7 @@ def main():
     action = request["action"]
     check(
         site.fingerprint() == request["current"]
-        and member.application
+        and (member.application or member.clinic_access == deployment.CREDENTIALING)
         and member.desktop == request["desktop"]
         and action in ("rehearse", "install", "verify")
         and type(request["managed"]) is bool
@@ -389,7 +475,23 @@ def main():
         and os.geteuid() == 0,
         "Check target",
     )
-    files = bundle.checked(request["files"])
+    release = request["release"]
+    if member.clinic_access:
+        check(
+            not request["managed"]
+            and isinstance(release, dict)
+            and set(release) == {"archive", "mount", "size", "tree", "service"}
+            and type(release["size"]) is int
+            and 0 < release["size"] <= 64 * 2**20
+            and all(
+                re.fullmatch("[a-f0-9]{64}", release[k]) for k in ("tree", "archive")
+            )
+            and re.fullmatch(r"/(?:[a-zA-Z0-9_-][a-zA-Z0-9._-]*/)*", release["mount"]),
+            "Check web release",
+        )
+    else:
+        check(release is None, "Status does not use a provider release")
+    files = bundle.checked(request["files"], clinical=bool(member.clinic_access))
     reserve = request["reserve"]
     check(
         type(reserve) is int
@@ -410,7 +512,8 @@ def main():
                 peers=request["peers"],
                 owner_login=request["owner_login"],
                 tools=request["tools"],
-                sources=bundle.digest(request["files"]),
+                release=release,
+                sources=bundle.source_digest(request["files"], release),
             )
             check(inputs["pin"] == request["pin"], "Controller changed")
             inputs["retained"] = enrollment.retained(
@@ -420,7 +523,7 @@ def main():
                 site, proposed, member, inputs, request["revision"]
             )
             inputs["application"] = state
-            record = Path("/root/dod-full-clones") / str(member.vmid) / "status.json"
+            record = receipt(member)
             if action == "verify":
                 stored = roster.private(record)
                 check(
@@ -440,7 +543,20 @@ def main():
                 )
                 return
             check(request["begin"] == digest, "New review required")
-        machine(site, proposed, inputs, member, request, files, desk, ca)
+        body = b""
+        if release and action != "verify":
+            enrollment.respond(upload=release["archive"])
+            body = sys.stdin.buffer.read(release["size"])
+            check(
+                sha(body) == release["archive"]
+                and dict(
+                    bundle.web_release(body, release["mount"]),
+                    service=release["service"],
+                )
+                == release,
+                "Provider archive mismatch",
+            )
+        machine(site, proposed, inputs, member, request, files, desk, ca, body)
 
 
 def run():
@@ -459,4 +575,4 @@ def run():
             str(error),
         ):
             reason = str(error)
-        sys.exit(f"Status desktop stopped at {reason} ({type(error).__name__})")
+        sys.exit(f"Desktop commissioning stopped at {reason} ({type(error).__name__})")
