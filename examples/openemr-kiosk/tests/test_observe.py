@@ -174,6 +174,33 @@ class ObservationTests(unittest.TestCase):
                 json.loads(cmd.call_args.kwargs["input"]), ["deployment", 1]
             )
 
+    def test_passive_search_receipts_require_one_uninterrupted_clinic(self):
+        args = SimpleNamespace(trial=None, watch=1, search_receipts=True)
+        now = [0]
+
+        def tick(seconds):
+            now[0] += seconds
+
+        with (
+            patch.object(observe.workspace, "Workspace"),
+            patch.object(observe, "logins", return_value={}),
+            patch.object(observe, "counts", return_value=self.baseline()),
+            patch.object(observe, "search_timing") as timing,
+            patch.object(observe.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(observe.time, "sleep", side_effect=tick),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            timing.side_effect = [self.initial, self.completed]
+            observe.observe(args, Mock())
+            rows = [json.loads(data) for data in output.getvalue().splitlines()]
+            self.assertEqual([row["completed_searches"] for row in rows], [4, 5])
+            self.assertNotIn(self.initial["run"], output.getvalue())
+            for change in ({"run": "b" * 32}, {"total": 3}, {"completed_ns": 1}):
+                now[0] = 0
+                timing.side_effect = [self.initial, dict(self.completed, **change)]
+                with self.assertRaises(ValueError):
+                    observe.observe(args, Mock())
+
     def test_last_controller_read_catches_login_and_arms_once(self):
         # The assigned login happens just before the window closes at +19.
         # The controller may not be sampled again until +20.
@@ -271,6 +298,93 @@ class ObservationTests(unittest.TestCase):
             self.assertEqual(
                 json.loads(run.call_args.kwargs["input"]), ["current", 1, 1]
             )
+
+    def test_paired_application_requires_distinct_sessions_and_stable_clinical_grant(
+        self,
+    ):
+        script = Path(observe.__file__).with_name("check-session")
+        clinician = Mock(desktop="clinic", application="")
+        clinician.fingerprint.return_value = "primary"
+        other = Mock(desktop="reports", application="Reports")
+        other.fingerprint.return_value = "secondary"
+        cfg = Mock(assignment="https", additional_desktops=True)
+        cfg.fingerprint.return_value = "site"
+        cfg.clinicians.return_value = (clinician,)
+        cfg.profiles.return_value = (clinician, other)
+        row = dict(self.baseline(), issued=1, unrevoked=1, refresh_unrevoked=1)
+        calls = []
+
+        def guest(*_, input, **kwargs):
+            req = json.loads(input)
+            action = req["action"]
+            calls.append(action)
+            self.assertEqual(req["profile"], "site")
+            self.assertEqual(req["desktop_profile"], "primary")
+            if action == "delivered":
+                self.assertNotIn("application_profile", req)
+                return b"a" * 64
+            self.assertEqual(req["application_profile"], "secondary")
+            self.assertEqual(req["desktop"], "reports")
+            if action in ("revoke", "idle"):
+                self.assertEqual(req["digest"], "b" * 64)
+            return {"application": b"b" * 64, "revoke": b"500", "idle": b"cleared"}[
+                action
+            ]
+
+        with (
+            patch.dict(
+                sys.modules,
+                clinic=observe.clinic,
+                workspace=observe.workspace,
+                deployment=observe.deployment,
+                observe=observe,
+            ),
+            patch.object(observe.deployment, "load", return_value=cfg),
+            patch.object(observe.workspace, "Workspace") as app,
+            patch.object(observe.clinic, "retained_fixture", return_value={}),
+            patch.object(observe.clinic, "subject", return_value="tester") as subject,
+            patch.object(observe, "counts", return_value=row) as counts,
+            patch.object(
+                observe.subprocess, "check_output", side_effect=guest
+            ) as invoke,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            app.return_value.manager_ssh.return_value = []
+            run = runpy.run_path(str(script))["run"]
+
+            def check(label="reports", option="--check-application"):
+                calls.clear()
+                with patch.object(sys, "argv", [str(script), option, label]):
+                    run()
+
+            for label in ("missing", "clinic", ""):
+                with self.assertRaises(ValueError):
+                    check(label)
+            invoke.assert_not_called()
+            check()
+            self.assertEqual(calls, ["delivered", "application", "delivered"])
+            check(option="--revoke-application")
+            self.assertEqual(
+                calls, ["delivered", "application", "revoke", "idle", "delivered"]
+            )
+            for change in (
+                {"issued": 2},
+                {"unrevoked": 0},
+                {"persistent_approvals": 1},
+            ):
+                counts.side_effect = [row, dict(row, **change)]
+                with self.assertRaises(ValueError):
+                    check()
+            counts.side_effect = None
+            subject.side_effect = ["tester", "other"]
+            with self.assertRaises(ValueError):
+                check(option="--revoke-application")
+            self.assertNotIn("revoke", calls)
+            subject.side_effect = None
+            for result in ([b"a" * 64, b"a" * 64], [b"a" * 64, b"b" * 64, b"12000"]):
+                invoke.side_effect = result
+                with self.assertRaises(ValueError):
+                    check(option="--revoke-application")
 
     def test_revoke_trial_binds_guest_call_and_rejects_a_changed_search(self):
         script = Path(observe.__file__).with_name("check-session")

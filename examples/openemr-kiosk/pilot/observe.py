@@ -377,6 +377,7 @@ def wait_for_revocation(cfg, before):
 def observe(args, cfg):
     app = workspace.Workspace(cfg)
     trial = None
+    last_receipt = None
     if args.trial:
         clinic.require(args.watch > 0)
         health = app.health()
@@ -404,6 +405,21 @@ def observe(args, cfg):
         # exist. A request can still be in flight while reading the counts.
         if args.trial:
             timing = search_timing()
+        elif args.search_receipts:
+            receipt = search_timing()
+            if last_receipt is not None:
+                clinic.require(
+                    receipt["run"] == last_receipt["run"]
+                    and (
+                        receipt == last_receipt
+                        or (
+                            receipt["total"] > last_receipt["total"]
+                            and receipt["completed_ns"] > last_receipt["completed_ns"]
+                        )
+                    )
+                )
+            snapshot["completed_searches"] = receipt["total"]
+            last_receipt = receipt
         snapshot.update(counts(cfg))
         observed = time.time()
         changed = {
@@ -530,6 +546,11 @@ def main():
         "--trial",
         choices=("warm", "cold"),
         help="Require one fresh login and a completed synthetic search",
+    )
+    mode.add_argument(
+        "--search-receipts",
+        action="store_true",
+        help="Also show completed synthetic searches since the clinic started",
     )
     mode.add_argument(
         "--summary",

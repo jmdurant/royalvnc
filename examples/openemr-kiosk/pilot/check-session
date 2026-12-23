@@ -85,11 +85,25 @@ def controls():
             b"enable-shared",b"session-switch")))
         return flags.get(b"--file-transfers")==b"none"
     return False
-require(launcher.HANDOFF and launcher.ACCESS)
+if data.get("application_profile"):
+    require(data["action"] in ("application","revoke","idle"))
+    require(cfg.application and launcher.APPLICATION==cfg.application and not launcher.HANDOFF)
+    require(cfg.fingerprint()==data["application_profile"] and launcher.EMBEDDED)
+else:
+    require(launcher.HANDOFF and not getattr(cfg,"application",""))
+require(launcher.ACCESS)
 if data["action"]=="idle":
     with idle.launch_lock():
         require(launcher.active_session()[0] is None and empty())
         print("cleared")
+elif data["action"]=="application":
+    with idle.launch_lock():
+        current,left=launcher.active_session()
+        sid,deadline=json.loads((idle.LOCK/"lease").read_bytes())
+        require(current and current==sid and left>20 and deadline-time.monotonic()>16)
+        require(launcher.controller(current) and launcher.permitted() and controls())
+        require((idle.RUNTIME/"profile"/"Default").is_dir() and not idle.MAINTENANCE.exists())
+        print(digest(current))
 elif data["action"]=="delivered":
     with idle.launch_lock():
         current,left=launcher.active_session()
@@ -231,8 +245,37 @@ if cfg.additional_desktops:
     if cfg.clinicians()!=(primary,) or any(not m.application for m,_ in others) or data["action"]=="lost":
         raise ValueError("Expected exactly one clinical desktop and no shared approval reset")
     provider,desk=manager.checked_provider(primary,desk)
+    if data.get("application_profile"):
+        from access import policy
+        from broker.assignment import changing
+        from pilot import targets
+        app,vm,extra=targets.resolve(cfg,data["desktop"])
+        uid=policy.subject(asset(desk))
+        if not (app.application and data["action"] in ("application","revoke","idle")
+                and data["desktop_profile"]==primary.fingerprint()
+                and data["application_profile"]==app.fingerprint()
+                and extra.email==desk.email and extra.matches(uid)
+                and policy.subject(asset(extra))==uid
+                and all(policy.proxy_source(asset(d)) for d in (desk,extra))
+                and not changing(manager.CONFIG/"maintenance")
+                and not (manager.CONFIG/"maintenance"/asset(extra)).exists()
+                and vm.api.request("GET",extra.path+"/status/current")["status"]=="running"):
+            raise ValueError("Expected an active secondary application for this clinician")
+        script=data.pop("guest")
+        data.update(profile=app.fingerprint(),asset=asset(extra),uuid=extra.uuid)
+        raw=subprocess.check_output(["qm","guest","exec",str(app.vmid),"--pass-stdin","1",
+            "--timeout","30","--","/usr/bin/python3","-IB","-c",script],
+            input=json.dumps(data).encode(),timeout=36)
+        reply=json.loads(raw)
+        if not (reply.get("exited")==1 and reply.get("exitcode")==0 and
+                reply.get("out-truncated")==0 and not reply.get("err-data")):
+            raise ValueError("Application check failed. Inspect the guest before retrying.")
+        print(reply["out-data"].strip())
+        sys.exit(0)
     cfg=primary
 else:
+    if data.get("application_profile"):
+        raise ValueError("No secondary applications")
     provider,desk=manager.target(cfg)
 if data.pop("desktop_profile")!=cfg.fingerprint():
     raise ValueError("Unexpected guest profile")
@@ -291,6 +334,15 @@ else:
 """
 
 
+def paired_application(cfg, label):
+    (application,) = [
+        guest
+        for guest in cfg.profiles()[1:]
+        if guest.application and guest.desktop == label
+    ]
+    return application
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
@@ -299,6 +351,16 @@ def run():
         help="Measure the first local Flutter claim without authenticating",
     )
     endings = parser.add_mutually_exclusive_group()
+    endings.add_argument(
+        "--check-application",
+        metavar="LABEL",
+        help="Check two live desktops for one pilot employee",
+    )
+    endings.add_argument(
+        "--revoke-application",
+        metavar="LABEL",
+        help="Revoke only the selected pilot guest and verify the original OpenEMR session",
+    )
     endings.add_argument(
         "--idle-check", action="store_true", help="Only check for a cleared guest"
     )
@@ -328,6 +390,8 @@ def run():
         or args.revoke_trial
         or args.idle_check
         or args.guard_drill
+        or args.check_application is not None
+        or args.revoke_application is not None
     ):
         parser.error("Choose a separate run for --timing")
     cfg = deployment.load()
@@ -338,6 +402,14 @@ def run():
         member == cfg.profiles()[0]
         and not (args.lose_approval and cfg.additional_desktops)
     )
+    application = None
+    if args.check_application is not None or args.revoke_application is not None:
+        application = paired_application(
+            cfg,
+            args.check_application
+            if args.check_application is not None
+            else args.revoke_application,
+        )
     fixture = clinic.retained_fixture(member, site=cfg)
 
     def subject(*args):
@@ -346,7 +418,7 @@ def run():
     uid = subject("check")
     digest = None
 
-    def guest(action, delay=None):
+    def guest(action, delay=None, *, target=None):
         print(f"Checking guest ({action})", flush=True)
         command = "cd /opt/dod-workspace && sudo -n python3 -B -c " + shlex.quote(
             MANAGER
@@ -361,6 +433,10 @@ def run():
             "stop": inspect.getsource(stop_matching)
             + "\nimport sys\nstop_matching(sys.argv[1])",
         }
+        if target is not None:
+            payload.update(
+                desktop=target.desktop, application_profile=target.fingerprint()
+            )
         return (
             subprocess.check_output(
                 [*app.manager_ssh(), cfg.node, command],
@@ -380,6 +456,34 @@ def run():
             return
         raise ValueError("Expected session denial")
 
+    if application is not None:
+        import observe
+
+        def clinical():
+            row = observe.counts(cfg)
+            observe.verify_logging(row)
+            clinic.require(
+                row["unrevoked"] == row["refresh_unrevoked"] == 1
+                and not row["persistent_approvals"]
+            )
+            value = guest("delivered")
+            clinic.require(
+                re.fullmatch("[0-9a-f]{64}", value) and subject("active", value) == uid
+            )
+            return value, row["issued"]
+
+        before = clinical()
+        digest = guest("application", target=application)
+        clinic.require(re.fullmatch("[0-9a-f]{64}", digest) and digest != before[0])
+        if args.revoke_application is not None:
+            elapsed = int(guest("revoke", target=application))
+            clinic.require(
+                0 < elapsed < 12000 and guest("idle", target=application) == "cleared"
+            )
+            print(f"PASS application revoked and cleaned in {elapsed} ms")
+        clinic.require(clinical() == before)
+        print("PASS independent application and original OpenEMR session verified")
+        return
     if args.idle_check:
         clinic.require(guest("idle") == "cleared")
         print("PASS kiosk idle, Chromium profile, capture and controller cleared")

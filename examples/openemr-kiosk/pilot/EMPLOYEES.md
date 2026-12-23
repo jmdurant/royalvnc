@@ -478,12 +478,21 @@ An employee uses the same bookmark and Google account for all assigned VMs. With
 
 The [live two-application release](../TESTING.md#december-22-live-two-application-release) serves one clinical VM and one Workspace status VM. Each card asks the browser for a new tab or window. **My applications** stays open. A tab has no reference to the chooser and sends no referrer. Tabs in the same browser profile can still share Google sign-in. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. The [concurrent session exercise](../TESTING.md#december-22-secondary-application-vm) keeps Flutter open while testing a separate read-only application.
 
-**Verify the deployed chooser**
+### Verify the deployed chooser
 
-1. Run `python3 -B pilot/observe.py --watch 600` on the Mac with the empty pilot clinic and MariaDB available. Note the initial counts. Confirm that the [health and assignment checks](README.md#use-the-existing-setup) pass.
+1. Run `python3 -B pilot/observe.py --search-receipts --watch 600` on the Mac with the empty pilot clinic and MariaDB available. Note the initial counts. Confirm that the [health and assignment checks](README.md#use-the-existing-setup) pass.
 2. For a fresh test, open the installed workspace bookmark in a new Chrome Guest session or a fresh private Safari session. Complete Google sign-in with the approved employee and open **OpenEMR** promptly. Opening another tab in the same profile cannot refresh the age of a Google sign-in. The module checks the signed time of that sign-in as described in [Google’s security bundle](https://developers.google.com/identity/siwg/security-bundle).
-3. Confirm that the original tab still shows the chooser. Complete OpenEMR consent, perform a synthetic search, and leave the desktop open. From the chooser, select **Workspace status**. Open the second desktop and use its refresh button. Switch back and verify another search in the first tab. Record any additional prompts, lost sessions or reconnects. A powered-on guest alone does not count as a working desktop.
+3. Confirm that the original tab still shows the chooser. Complete OpenEMR consent with **Remember Me** off. Search for exactly `labtest` in Patient List and leave the desktop open. Confirm that both `search_requests` and `completed_searches` increase. An empty list alone is inconclusive. Compare changes because the completion count starts over when the clinic restarts. From the chooser, select **Workspace status**. Open the second desktop and use its refresh button. Switch back and verify another search in the first tab. Record any additional prompts, lost sessions or reconnects. A powered-on guest alone does not count as a working desktop.
 4. End **Workspace status** and check that OpenEMR remains usable. End OpenEMR and verify that both active token counts return to zero. Use `python3 -B pilot/check-session --idle-check` while the clinical VM is still running. Check the status guest’s temporary profile separately. End sessions before closing tabs. Sign out of the shared identity services on shared machines.
+
+For a [paired session drill](../TESTING.md#december-22-one-google-login-and-two-live-applications), keep OpenEMR open after step 3. Set `LABEL` to the exact secondary desktop label in the site profile. This exercise requires a single synthetic clinical registration, the same employee on both guests and no other grant. Run the first command with both sessions open. For a separate withdrawal drill, end and reopen the status desktop, check it again and then run the second command.
+
+```sh
+python3 -B pilot/check-session --check-application "$LABEL"
+python3 -B pilot/check-session --revoke-application "$LABEL"
+```
+
+The first command checks the application controller, guest restrictions and temporary profile and verifies that the clinical lease and grant stay the same. The second command **ends the selected application session**. It briefly creates `/etc/dod-revoked` on that guest and waits for its normal monitor to clear the controller and temporary profile before lease expiry. It removes only its own unchanged marker after cleanup. If it fails, inspect the guest, session and marker with the administrator before restoring access. Never clear an existing offboarding decision. The drill leaves Google, NetBird and roster assignments unchanged. Confirm the session ending on screen, run another `labtest` search in OpenEMR, then finish step 4.
 
 ### Install the Workspace status application
 
