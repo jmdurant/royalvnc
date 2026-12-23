@@ -106,7 +106,12 @@ async function prepare(signal) {
     let action = 'wake';
     while (!signal.aborted) {
         const response = await request(action, '/workspace', signal);
+        if (signal.aborted) throw signal.reason;
         if (response.status === 204) break;
+        if (action === 'wake' && response.status === 429) {
+            return reset('There isn’t room to start another desktop right now. Wait a moment and try again. Your other sessions can stay open.',
+                'Workspace is busy', 'Try again');
+        }
         if (response.status !== 202) throw Error();
         stage(0, 'Starting your computer. Keep this tab open.');
         action = 'ready';

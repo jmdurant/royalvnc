@@ -125,7 +125,7 @@ try:
         (stage/item).chmod(0o755 if item==Path("pilot/bridge") else 0o644)
         os.replace(stage/item,target(item))
         installed.append(item)
-    if any(item.parts[0] in ("broker","launcher") or item==Path("proxmox/desktop.py") for item in installed):
+    if any(item.parts[0] in ("broker","launcher","proxmox") for item in installed):
         restarted=True
         restart()
     response=subprocess.run([sys.executable,"-B","-m","pilot.manager","check-peers","--profile-id",profile],

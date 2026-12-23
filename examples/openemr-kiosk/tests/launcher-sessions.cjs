@@ -44,7 +44,7 @@ async function test(browser, name, options, title, message) {
         }
         requests.push([route, req.headers()['x-dod-session']]);
         switch (route) {
-            case '/workspace/wake': return reply(options.cold ? 202 : 204);
+            case '/workspace/wake': return reply(options.busy ? 429 : options.cold ? 202 : 204);
             case '/workspace/ready': return reply(204);
             case '/open/ready': return req.respond({status:204, headers:{'X-DOD-Signin':'1'}});
             case '/workspace/approved':
@@ -79,6 +79,20 @@ async function test(browser, name, options, title, message) {
         if (!options.callback) {
             assert.equal(requests.length, 0);
             await page.click('#begin');
+        }
+        if (options.busy) {
+            await page.waitForSelector('#privacy', {visible:true,timeout:5000});
+            assert.equal(await page.$eval('h1', el=>el.textContent),'Workspace is busy');
+            assert.equal(await page.$eval('#begin', el=>el.textContent),'Try again');
+            assert.equal(await page.$('iframe'), null);
+            assert.deepEqual(requests, [['/workspace/wake','']]);
+            options.busy = false;
+            await page.click('#begin');
+            await page.waitForSelector('iframe',{visible:true,timeout:5000});
+            assert.equal(requests.filter(([route])=>route==='/workspace/wake').length,2);
+            assert.deepEqual(errors,[]);
+            console.log('PASS',name);
+            return;
         }
         if (options.first || options.unavailable) {
             const expected = ['/workspace/wake','/open/ready','/workspace/approved'];
@@ -220,6 +234,7 @@ async function test(browser, name, options, title, message) {
     try {
         const ended = 'Your session has ended', lost = 'Connection interrupted';
         const cases = [
+            ['capacity-retry', {busy:true, phone:true}],
             ['first-signin', {first:true}],
             ['approval-unavailable', {unavailable:true}],
             ['expired-before-wake', {callback:true, approvals:[403]}, 'Sign-in needs another try', /assigned Google/],

@@ -80,6 +80,7 @@ class PrewarmTests(unittest.TestCase):
         ).splitlines()
         self.provider = Mock()
         self.provider.api.host = "localhost"
+        self.provider.starts = {}
         self.state = {
             "status": "stopped",
             "mem": 0,
@@ -96,6 +97,127 @@ class PrewarmTests(unittest.TestCase):
             patch.object(prewarm, "resources", return_value=(8192, 4))
         )
         self.provider.ready.return_value = True
+
+    def employee(self, desk, refusal=lambda: None):
+        return prewarm.employee_start(self.provider, self.desks, desk, refusal)
+
+    def test_local_start_paths_share_the_lock_and_running_guests_can_reconnect(self):
+        with prewarm.start_lock() as acquired:
+            self.assertTrue(acquired)
+            self.assertEqual(
+                self.employee(self.first), ("429 Too Many Requests", False)
+            )
+            with self.assertRaises(ValueError):
+                self.warm()
+            self.assertEqual(self.warm(apply=False)["planned"], 2)
+            self.provider.ready.assert_not_called()
+            self.provider.api.request.return_value = {**self.state, "status": "running"}
+            self.assertEqual(self.employee(self.second), (None, True))
+            self.provider.ready.assert_called_once_with(self.second, False)
+
+    def test_employee_checks_capacity_and_authorization_before_submitting(self):
+        for resources in [(3199, 4), (8192, 1)]:
+            self.resources.return_value = resources
+            self.assertEqual(
+                self.employee(self.first), ("429 Too Many Requests", False)
+            )
+        self.resources.return_value = (3200, 2)
+        self.assertEqual(
+            self.employee(self.first, lambda: "403 Forbidden"), ("403 Forbidden", False)
+        )
+        self.provider.ready.assert_not_called()
+        self.assertEqual(self.employee(self.first), (None, True))
+        self.provider.ready.assert_called_once_with(self.first, True)
+
+    def test_start_lock_covers_submission_until_running_sample(self):
+        running = {**self.state, "status": "running"}
+
+        def launch(desk, wake):
+            self.assertTrue(wake)
+            self.provider.starts[desk.vmid] = "task"
+            return False
+
+        def status(node, task):
+            with prewarm.start_lock() as acquired:
+                self.assertFalse(acquired)
+            self.provider.api.request.return_value = running
+            return True
+
+        self.provider.ready.side_effect = launch
+        self.provider.completed.side_effect = status
+        self.assertEqual(self.employee(self.first), (None, False))
+        self.provider.completed.assert_called_once_with(self.first, "task")
+        self.assertEqual(self.provider.starts, {})
+        with prewarm.start_lock() as acquired:
+            self.assertTrue(acquired)
+
+    def test_scheduled_start_releases_lock_before_network_poll(self):
+        self.rows = self.rows[:1]
+
+        def poll(desk, wake):
+            with prewarm.start_lock() as acquired:
+                self.assertEqual(acquired, not wake)
+            if wake:
+                self.provider.starts[desk.vmid] = "start"
+                return False
+            return True
+
+        def check(node, task):
+            with prewarm.start_lock() as acquired:
+                self.assertFalse(acquired)
+            self.state["status"] = "running"
+            return True
+
+        self.provider.ready.side_effect = poll
+        self.provider.completed.side_effect = check
+        self.assertEqual(self.warm()["tunnel_ready"], 1)
+        self.assertEqual(self.provider.starts, {})
+        self.assertEqual(
+            self.provider.ready.call_args_list,
+            [call(self.first, True), call(self.first, False)],
+        )
+
+    def test_timed_out_submission_keeps_reservation_for_ready(self):
+        def launch(desk, wake):
+            if wake:
+                self.provider.starts[desk.vmid] = "slow"
+            return False
+
+        self.provider.ready.side_effect = launch
+        self.provider.completed.return_value = False
+        with patch.object(prewarm.time, "monotonic", side_effect=[0, 21]):
+            self.assertEqual(self.employee(self.first), (None, False))
+        self.assertEqual(self.provider.starts, {self.first.vmid: "slow"})
+        self.assertEqual(self.employee(self.first), (None, False))
+        self.provider.ready.assert_called_with(self.first, False)
+        self.resources.return_value = (3270, 4)
+        self.assertEqual(self.employee(self.second), ("429 Too Many Requests", False))
+
+    def test_employee_reserves_unreported_boot_and_respects_running_guest(self):
+        self.resources.return_value = (5000, 4)
+        self.provider.starts[self.first.vmid] = "pending"
+        self.provider.completed.side_effect = AssertionError("other grant polled")
+        self.assertEqual(self.employee(self.second), ("429 Too Many Requests", False))
+        self.provider.ready.assert_not_called()
+        self.provider.starts.clear()
+        self.provider.api.request.side_effect = [
+            self.state,
+            {**self.state, "status": "running"},
+            self.state,
+        ]
+        self.assertEqual(self.employee(self.second), ("429 Too Many Requests", False))
+        self.provider.ready.assert_not_called()
+
+    def test_employee_not_constrained_by_scheduled_pool_count(self):
+        self.provider.api.request.side_effect = [
+            self.state,
+            {**self.state, "status": "running"},
+            self.state,
+        ]
+        rule = {**prewarm.limits(), "max_running": 1}
+        with patch.object(prewarm, "limits", return_value=rule):
+            self.assertEqual(self.employee(self.second), (None, True))
+        self.provider.ready.assert_called_once_with(self.second, True)
 
     def test_pending_roster_stops_the_entire_batch(self):
         (self.holds / "roster.pending").touch()

@@ -291,7 +291,20 @@ class Workspace:
             with self.locks[desk.grant]:
                 if denied := self.refusal(desk, preparing=True):
                     return reply(denied)
-                ready = self.providers[desk.provider].ready(desk, path == "/wake")
+                provider = self.providers[desk.provider]
+                if (path == "/wake" and desk.provider == "proxmox"
+                        and provider.api.host == "localhost"):
+                    from proxmox.prewarm import employee_start
+
+                    status, ready = employee_start(
+                        provider, self.desks, desk,
+                        lambda: self.refusal(desk, preparing=True),
+                    )
+                    if status:
+                        headers = [("Retry-After", "15")] if status.startswith("429 ") else ()
+                        return reply(status, extra=headers)
+                else:
+                    ready = provider.ready(desk, path == "/wake")
                 if denied := self.refusal(desk, preparing=True):
                     return reply(denied)
             if ready:

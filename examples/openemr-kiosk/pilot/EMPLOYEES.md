@@ -476,7 +476,14 @@ The retained Mac agents support one OpenEMR registration per clinical VM alongsi
 
 An employee uses the same bookmark and Google account for all assigned VMs. With one eligible grant, the broker forwards straight to that desktop. With several, it shows **My applications**. Loading the list starts no VMs. Selecting a tile goes to a configured host where the broker checks the employee, group, current assignment and availability again. With no eligible grant the broker denies access. A warm-up job may separately start a selected VM.
 
-The broker and reader support several grants. The live deployment still serves one OpenEMR VM. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. The [concurrent session exercise](../TESTING.md#december-22-secondary-application-vm) keeps Flutter open while testing a separate read-only application. Commission another application on a separate network before offering it to employees.
+The [live two-application release](../TESTING.md#december-22-live-two-application-release) serves one clinical VM and one Workspace status VM. Each card asks the browser for a new tab or window. **My applications** stays open. A tab has no reference to the chooser and sends no referrer. Tabs in the same browser profile can still share Google sign-in. The [chooser exercise](../TESTING.md#december-22-application-chooser) uses two isolated guests and a synthetic employee. The [concurrent session exercise](../TESTING.md#december-22-secondary-application-vm) keeps Flutter open while testing a separate read-only application.
+
+**Verify the deployed chooser**
+
+1. Run `python3 -B pilot/observe.py --watch 600` on the Mac with the empty pilot clinic and MariaDB available. Note the initial counts. Confirm that the [health and assignment checks](README.md#use-the-existing-setup) pass.
+2. For a fresh test, open the installed workspace bookmark in a new Chrome Guest session or a fresh private Safari session. Complete Google sign-in with the approved employee and open **OpenEMR** promptly. Opening another tab in the same profile cannot refresh the age of a Google sign-in. The module checks the signed time of that sign-in as described in [Google’s security bundle](https://developers.google.com/identity/siwg/security-bundle).
+3. Confirm that the original tab still shows the chooser. Complete OpenEMR consent, perform a synthetic search, and leave the desktop open. From the chooser, select **Workspace status**. Open the second desktop and use its refresh button. Switch back and verify another search in the first tab. Record any additional prompts, lost sessions or reconnects. A powered-on guest alone does not count as a working desktop.
+4. End **Workspace status** and check that OpenEMR remains usable. End OpenEMR and verify that both active token counts return to zero. Use `python3 -B pilot/check-session --idle-check` while the clinical VM is still running. Check the status guest’s temporary profile separately. End sessions before closing tabs. Sign out of the shared identity services on shared machines.
 
 ### Install the Workspace status application
 

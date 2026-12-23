@@ -469,7 +469,11 @@ class ObservationTests(unittest.TestCase):
             )
 
     def test_counts_cover_access_and_refresh_cleanup(self):
-        sample = observe.parse_counts(b"0 1 7 2 1 2 0 1 0 1 0 1 0 1 0 0")
+        sample = observe.parse_counts(b"0 1 7 2 8 2 0 1 0 1 0 1 0 1 0 0 4 2 1")
+        self.assertEqual(sample["mfa_other"], 8)
+        self.assertEqual(sample["mfa_stale"], 4)
+        self.assertEqual(sample["mfa_unconfirmed"], 2)
+        self.assertEqual(sample["mfa_expired_during_consent"], 1)
         self.assertEqual(sample["mfa_accepted"], 2)
         self.assertEqual(sample["unrevoked"], 0)
         self.assertEqual(sample["refresh_rows"], 1)
@@ -614,9 +618,10 @@ class ObservationTests(unittest.TestCase):
             b"1 1",
             b"0 0",
             b"0 1 1",
-            b"0 1 7 2 1 2 0 1 2 1 0 1 0 1 0 0",
-            b"0 1 7 2 1 2 0 1 0 1 2 1 0 1 0 0",
-            b"0 1 7 2 1 2 0 1 0 1 0 -1 0 1 0 0",
+            b"0 1 7 2 1 2 0 1 2 1 0 1 0 1 0 0 0 0 0",
+            b"0 1 7 2 1 2 0 1 0 1 2 1 0 1 0 0 0 0 0",
+            b"0 1 7 2 1 2 0 1 0 1 0 -1 0 1 0 0 0 0 0",
+            b"0 1 7 2 1 2 0 1 0 1 0 1 0 1 0 0 1 1 0",
         ):
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 observe.parse_counts(bad)

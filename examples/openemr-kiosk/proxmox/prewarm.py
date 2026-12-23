@@ -1,5 +1,6 @@
-"""Operator-only warm-up for a bounded set of preassigned Proxmox desktops."""
+"""Resource checks for employee starts and preassigned Proxmox warm-up."""
 
+import fcntl
 import hashlib
 import http.client
 import json
@@ -9,6 +10,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from access import policy
@@ -184,7 +186,22 @@ def capacity(states, priority, policy_limits, available, cpus):
     )
 
 
-def local_plan(provider, desks, priority, starting=()):
+@contextmanager
+def start_lock():
+    """Serialize capacity and submission across broker threads and warm-up jobs."""
+    fd = os.open(RECEIPT.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+def local_plan(provider, desks, priority, starting=(), *, employee=False):
     require(provider.api.host == "localhost")
     states = {}
     for desk in desks.values():
@@ -197,7 +214,58 @@ def local_plan(provider, desks, priority, starting=()):
         if desk in starting and state["status"] == "stopped":
             state = {**state, "status": "running", "mem": 0}
         states[desk] = state
-    return capacity(states, priority, limits(), *resources())
+    rule = limits()
+    if employee:
+        # The operator's scheduled pool size is not an employee session cap.
+        rule = {**rule, "max_running": len(states)}
+    return capacity(states, priority, rule, *resources())
+
+
+def employee_start(provider, desks, desk, refusal):
+    """Return an HTTP refusal or the result of an authorized local wake."""
+    # Observe existing desktops without waiting behind an unrelated start.
+    state = provider.api.request("GET", desk.path + "/status/current")
+    if state["status"] == "running" or desk.vmid in provider.starts:
+        return None, provider.ready(desk, False)
+    require(state["status"] == "stopped")
+    with start_lock() as acquired:
+        if not acquired:
+            return "429 Too Many Requests", False
+        # One broker worker owns the PVE task map. Include requests whose
+        # browser disconnected before its first readiness poll.
+        # Never poll or clear a different employee's task under this lock.
+        # Even an unknown task outcome reserves that guest's full allocation.
+        tasks = set(provider.starts.copy())
+        pending = {
+            d for d in desks.values() if d.provider == "proxmox" and d.vmid in tasks
+        }
+        starts, delayed, _ = local_plan(provider, desks, [desk], pending, employee=True)
+        if denied := refusal():
+            return denied, False
+        if desk in delayed:
+            return "429 Too Many Requests", False
+        ready = provider.ready(desk, desk in starts)
+        if task := provider.starts.get(desk.vmid):
+            # A warm-up worker cannot see the broker's in-memory task map.
+            # Keep the common lock through PVE's start job, not guest boot.
+            try:
+                wait_for_start(provider, desk, task)
+            except TimeoutError:
+                # Continue observing the same job through /ready. Never
+                # submit a second start when its result is still unknown.
+                return None, False
+            del provider.starts[desk.vmid]
+        return None, ready
+
+
+def wait_for_start(provider, desk, task):
+    deadline = time.monotonic() + 20
+    while not provider.completed(desk, task):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("PVE start still pending")
+        time.sleep(0.25)
+    state = provider.api.request("GET", desk.path + "/status/current")
+    require(state["status"] == "running")
 
 
 def warm(provider, desks, rows, *, embedded, apply, timeout=150):
@@ -220,12 +288,15 @@ def warm(provider, desks, rows, *, embedded, apply, timeout=150):
         embedded=embedded,
         apply=apply,
         timeout=timeout,
+        coordinate=True,
     )
     result["tunnel_ready"] = result.pop("ready")
     return result
 
 
-def _dispatch(provider, desks, targets, verify, *, embedded, apply, timeout):
+def _dispatch(
+    provider, desks, targets, verify, *, embedded, apply, timeout, coordinate=False
+):
     """Budget and observe a pinned batch. Only warm() binds the live broker."""
     verify()
     approved = [
@@ -253,28 +324,37 @@ def _dispatch(provider, desks, targets, verify, *, embedded, apply, timeout):
                 continue
             # If a desktop was already up, never restart it after a shutdown.
             wake = desk in starts and desk not in attempted
-            if wake:
-                if apply and local:
-                    # The initial plan reserves the whole batch. Never expand
-                    # it, even if the node frees memory between starts.
-                    fresh, delayed, _ = local_plan(provider, desks, [desk], attempted)
-                    if desk in delayed:
-                        pending.remove(desk)
-                        deferred.add(desk)
-                        continue
-                    wake = desk in fresh
-                verify()
-            if not eligible(desk, expected, embedded):
-                pending.remove(desk)
-                blocked += 1
-                continue
-            if not apply:
-                planned += 1
-                pending.remove(desk)
-                continue
-            # A scheduled start must never become a restart loop.
-            attempted.add(desk)
-            if provider.ready(desk, wake):
+            submit = coordinate and local and apply and wake
+            with start_lock() if submit else nullcontext(True) as acquired:
+                require(acquired)
+                if wake:
+                    if apply and local:
+                        # The initial plan reserves the whole batch. Never expand
+                        # it, even if the node frees memory between starts.
+                        fresh, delayed, _ = local_plan(
+                            provider, desks, [desk], attempted
+                        )
+                        if desk in delayed:
+                            pending.remove(desk)
+                            deferred.add(desk)
+                            continue
+                        wake = desk in fresh
+                    verify()
+                if not eligible(desk, expected, embedded):
+                    pending.remove(desk)
+                    blocked += 1
+                    continue
+                if not apply:
+                    planned += 1
+                    pending.remove(desk)
+                    continue
+                # A scheduled start must never become a restart loop.
+                attempted.add(desk)
+                connected = provider.ready(desk, wake)
+                if submit and (task := provider.starts.get(desk.vmid)):
+                    wait_for_start(provider, desk, task)
+                    del provider.starts[desk.vmid]
+            if connected:
                 pending.remove(desk)
                 if eligible(desk, expected, embedded):
                     ready.add(desk)

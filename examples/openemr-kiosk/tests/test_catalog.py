@@ -21,6 +21,7 @@ from broker.workspace import Workspace
 from launcher.access_check import AccessCheck
 from maintenance.identity import asset
 from pilot import deployment, manager, roster
+from proxmox import prewarm
 from proxmox.desktop import ApplicationDesktop
 
 
@@ -196,6 +197,25 @@ class CatalogTests(unittest.TestCase):
         )
         self.assertIn(b'data-application="Billing &amp; Reports"', resp[2])
         self.assertIn("camera=()", resp[1]["Permissions-Policy"])
+
+    def test_local_capacity_denial_is_private_and_ready_never_wakes(self):
+        self.provider.api.host = "localhost"
+        self.provider.starts = {}
+        self.provider.api.request.return_value = {"status": "stopped"}
+        self.provider.ready.return_value = False
+        with (
+            patch.object(prewarm, "RECEIPT", self.root / "loaded"),
+            prewarm.start_lock(),
+        ):
+            status, headers, body = request(self.app, self.office, REMOTE_ADDR=PROXY)
+            self.assertEqual((status, headers["Retry-After"], body), (429, "15", b""))
+            self.provider.ready.assert_not_called()
+            self.assertEqual(
+                request(self.app, self.office, "/ready", REMOTE_ADDR=PROXY)[0], 202
+            )
+            self.provider.ready.assert_called_once_with(self.office, False)
+            self.routes.pop(asset(self.office))
+            self.assertEqual(request(self.app, self.office, REMOTE_ADDR=PROXY)[0], 403)
 
     def test_direct_links_isolated_and_independent_wakes(self):
         for changes in (

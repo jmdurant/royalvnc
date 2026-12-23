@@ -1,5 +1,21 @@
 # OpenEMR workspace test record
 
+## December 22 overlapping starts on the retained manager
+
+The broker now checks the local RAM reserve and assigned CPU budget before an employee starts a stopped VM. A new start competes with the warm-up worker for the same lock. Reconnecting to a running guest or polling readiness never requests a new allocation. The count cap remains specific to the scheduled list.
+
+The first live run exposed an unnecessary wait. During the clinical warm-up the application returned a busy result twice, even though both VMs fit. It started on retry after the worker finished at 18.6 seconds. Moved the lock to the individual power-on task. The [repeatable check](pilot/SETUP.md#repeat-the-overlapping-vm-start-check) then started both stopped VMs with the usual idle protection in place. The manager had 5,983 MiB available at the start.
+
+| Observation | Seconds from the warm-up request |
+| --- | ---: |
+| Second power-on confirmed during the first job | 1.46 |
+| OpenEMR tunnel ready | 19.60 |
+| Workspace status tunnel ready | 19.76 |
+
+The manager reported 5,046 MiB available at completion. Both idle timers were active. Neither kiosk was running, neither temporary profile existed and no new clinical grant was issued. All 19 health checks and nine signed-out routes passed. Employee inventory showed two approvals and two running guests. The separate roster preflight had passed with stopped guests and correctly refused a check while they were running. The scheduled certificate check passed again. These are network readiness times from one run, not an employee login benchmark.
+
+All 708 Python tests passed. The 26 Chrome launcher scenarios with local responses included a capacity refusal and a successful retry. The [observer](pilot/observe.py) now reports three aggregate MFA refusal categories. The three most recent real clinical attempts reused stale Google verification. A fresh employee session using both apps remains unconfirmed.
+
 ## December 22 two-application manager restart
 
 Parked the idle rehearsal controller, kept the employee controller and used each guest's idle lock before shutdown. All 27 VMs were stopped. Updated the chooser on the broker, retained the manager configuration, clinic and LaunchAgent backups, unloaded the two Mac agents and gracefully stopped the Proxmox manager. Changed only its memory from 5 to 8 GiB. Validated the configuration, preserved the 52 GiB disk and installed the updated clinic recovery page. Loading the agents brought the manager and both secondary network services back. No Mac reboot took place.

@@ -10,7 +10,7 @@ from uuid import UUID
 
 from broker.assignment import Assignment
 
-from .provision import PVE, interfaces
+from .provision import APIError, PVE, interfaces
 
 
 def vm_path(node, vmid):
@@ -130,12 +130,24 @@ class Proxmox:
             )
         )
 
+    def completed(self, desk, task):
+        try:
+            return self.api.finished(desk.node, task)
+        except APIError:
+            # A failed status request says nothing about the start job.
+            raise
+        except RuntimeError:
+            # PVE reported a terminal task failure. A later explicit wake
+            # may retry after another identity and capacity check.
+            self.starts.pop(desk.vmid, None)
+            raise
+
     def ready(self, desk, wake):
         if clone_uuid(self.api, desk.node, desk.vmid) != desk.uuid:
             raise RuntimeError("Clone identity changed")
         task = self.starts.get(desk.vmid)
         if task:
-            if not self.api.finished(desk.node, task):
+            if not self.completed(desk, task):
                 return False
             del self.starts[desk.vmid]
         state = self.api.request("GET", desk.path + "/status/current")

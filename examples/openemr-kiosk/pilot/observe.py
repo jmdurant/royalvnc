@@ -67,7 +67,13 @@ SELECT
     (SELECT COUNT(*) FROM api_log WHERE COALESCE(OCTET_LENGTH(request_body),0)>0
         OR COALESCE(OCTET_LENGTH(response),0)>0),
     (SELECT COUNT(*) FROM api_log WHERE LOWER(CONCAT_WS(' ',request_url,request)) REGEXP
-        '([?&]|%26|%3f|[[:space:]])(code|state|access_token|refresh_token|id_token|client_secret|token|client_id|code_verifier|code_challenge)(=|%3d)|bearer([[:space:]]|%20)');
+        '([?&]|%26|%3f|[[:space:]])(code|state|access_token|refresh_token|id_token|client_secret|token|client_id|code_verifier|code_challenge)(=|%3d)|bearer([[:space:]]|%20)'),
+    (SELECT COUNT(*) FROM log WHERE user=@username
+        AND FROM_BASE64(comments)='Workspace Google MFA decision - stale evidence'),
+    (SELECT COUNT(*) FROM log WHERE user=@username
+        AND FROM_BASE64(comments)='Workspace Google MFA decision - no MFA confirmation'),
+    (SELECT COUNT(*) FROM log WHERE user=@username
+        AND FROM_BASE64(comments)='Workspace Google MFA decision - expired during consent');
 ROLLBACK;
 """
 FIELDS = (
@@ -85,6 +91,9 @@ FIELDS = (
     "metadata_policy",
     "logged_bodies",
     "sensitive_parameter_matches",
+    "mfa_stale",
+    "mfa_unconfirmed",
+    "mfa_expired_during_consent",
 )
 
 
@@ -149,6 +158,10 @@ def parse_counts(row):
     clinic.require(
         result["unrevoked"] <= result["issued"]
         and result["refresh_unrevoked"] <= result["refresh_rows"]
+        and result["mfa_stale"]
+        + result["mfa_unconfirmed"]
+        + result["mfa_expired_during_consent"]
+        <= result["mfa_other"]
     )
     return result
 

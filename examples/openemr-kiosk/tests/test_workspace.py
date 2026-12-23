@@ -192,6 +192,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual((status, body), (503, b""))
         self.assertNotIn("private message", str(logs.output))
 
+    def test_start_task_failure_is_distinct_from_a_status_transport_error(self):
+        from proxmox.provision import APIError
+
+        provider = Proxmox(Mock())
+        provider.starts[LOCAL.vmid] = "task"
+        for error in (APIError("GET", "/status", 500), TimeoutError()):
+            provider.api.finished.side_effect = error
+            with self.assertRaises(type(error)):
+                provider.completed(LOCAL, "task")
+            self.assertEqual(provider.starts, {LOCAL.vmid: "task"})
+        provider.api.finished.side_effect = RuntimeError("task failed")
+        with self.assertRaises(RuntimeError):
+            provider.completed(LOCAL, "task")
+        self.assertEqual(provider.starts, {})
+
     def test_proxmox_task_and_tunnel(self):
         api = Mock()
         self.providers["proxmox"] = Proxmox(api)

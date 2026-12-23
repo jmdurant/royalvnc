@@ -591,6 +591,8 @@ The optional `/etc/dod-workspace/prewarm-limits.json` on the manager overrides t
 - `max_running` caps the assigned Proxmox desktops that scheduled warm-up may leave running. Choose 1 through 8. The current roster includes two assignments. The dashboard counts only the reviewed selection when reporting planned starts. The limit does not terminate sessions or block employee-initiated starts.
 - `reserve_mib` leaves space for the manager. `overhead_mib` adds an allowance per guest to its configured maximum memory. For example, one 2048 MiB desktop needs at least 3200 MiB available with these defaults. Reserve more for heavier workloads after measuring them.
 - The worker deducts running assignments' virtual CPUs and potential additional memory, including desktops outside the selected list. It checks every proposed start against a fresh reading, counting earlier start requests even before the guest reports running. A running desktop needs no start and can still report its tunnel status. A deferred assignment stays asleep until an independent request or later job.
+- The local broker uses the same reserve and CPU budget for employee launches, including guests outside the warm list. The count limit remains specific to scheduled starts. A shared lock covers the fresh budget check and Proxmox power-on task. A browser may receive **Workspace is busy** while another start is being submitted or when capacity is exhausted. Choose **Try again** after the other guest starts or capacity becomes available. A connection to an already running VM and the read-only readiness polls require no new allocation.
+- If a start takes longer than 20 seconds to confirm, the employee request returns to readiness polling. The worker tracks the pending job until PVE reports its result. A failed status lookup is not a confirmed power-on failure. Inspect Proxmox before administrative retries after a worker restart or a timed-out job. The lock covers the local broker and installed warm-up job, not independent administrative commands.
 - These are admission estimates. Other processes can change the available memory between checks. CPU counts cover assigned guests, not unrelated workloads. Check the Mac volume and manager image store separately. A remote broker cannot size the node using its own RAM. It keeps the existing reviewed-list behavior and refuses a local policy override.
 
 For the retained lab only, use the [two isolated clinic guests](../sso/module-tests/README.md#search-from-two-isolated-proxmox-guests) for a repeatable capacity check. Use the existing `clinic_guests` shell function and the two saved IDs. Start with all guests stopped, warm-up timer disabled, an eligible assignment and no employee activity. On this manager the two test guests should leave less free RAM than the configured desktop needs.
@@ -600,6 +602,21 @@ clinic_guests pressure "$A" "$B"
 ```
 
 The [drill](../tests/clinic_guests.py) reads a new systemd plan before, during and after the guest workload. It expects one planned desktop, one capacity deferral and then one planned desktop. It uses the dry run only. On an unloaded host it repeats a verified deferral up to three times, five seconds apart, and reports every sample. A policy denial fails immediately. If a larger host has room throughout the test the expected deferral is unproven. The drill shuts down the test guests on exit and leaves the employee VM off. Check the actual VM inventory after an interruption.
+
+### Repeat the overlapping VM start check
+
+Use the local synthetic site in an idle test window with exactly one clinical desktop and one application assigned to the same approved employee. Both VMs must already be stopped. Only the clinical VM may be on the reviewed warm list. Leave the recurring timer off. Check for pending sign-ins and confirm nobody is using the bookmark.
+
+```sh
+python3 -B pilot/workspace.py check
+python3 -B pilot/activate-roster check
+python3 -B pilot/observe.py
+python3 -B tests/overlap-start.py --start-both
+python3 -B pilot/workspace.py employees
+python3 -B pilot/check-employee-routes --installed
+```
+
+The [operator test](../tests/overlap-start.py) starts the installed warm-up service once. It invokes the same capacity function as a browser launch for the second VM while the first is connecting. It checks the live policy, credentials, active broker receipt, guest identities, absence of holds, and the capacity of the pair. It never creates a browser session. The secondary start must finish while the first job is still active. Both tunnels must be ready at the end. Times are measured from the request to start the warm-up service. Keep the guests available for the [employee test](EMPLOYEES.md#one-employee-with-several-applications) or leave the existing idle timers to shut them down. After an interruption, inspect both guests before retrying. The roster preflight requires stopped desktops.
 
 ### Test two assignments with one warm slot
 
@@ -691,6 +708,8 @@ Run `python3 -B pilot/check-employee-routes --installed` to compare installed co
 From the Mac checkout, run `python3 -B pilot/workspace.py routes` for the signed-out entry points. Expect the bookmark and four checks per desktop to return true and the command to exit 0. The bookmark, desktop page, launcher, viewer and wake POST must require sign-in even with an untrusted identity header. Each request checks the controller VPN address, DNS, public TLS, exact issuer and callback, a single nonempty state and an S256 PKCE challenge. The command sends no Google credentials, saves no cookies and follows no redirects. Repeat with the VM asleep, then use `python3 -B pilot/workspace.py check` to verify that it stayed asleep. A missing redirect is a failure even when the HTTP status is 200.
 
 On the Mac with the retained clinic running and `mariadb` on PATH, run `python3 -B pilot/observe.py --watch 600` before sign-in. Omit the flag for one snapshot. The first line gives the baseline. Subsequent lines contain changes only. The tool validates the selected deployment, assigned user UUID, client and empty patient table. It reads the controller at most once per ten seconds and reports the latest assigned and other login times in UTC without account names. A change to the other timestamp can come from any other login. Confirm the browser outcome with the tester. Clinic request counts do not establish response status or dashboard readiness. Check that both unrevoked counts return to zero and verify guest cleanup independently. Do not save cookies, codes, email addresses or request contents in the test record.
+
+The count `mfa_other` includes every non-accepted MFA decision. Three counters explain common outcomes without exposing the raw audit row. An increase in `mfa_stale` means Google reported an older sign-in. `mfa_unconfirmed` means the expected MFA method was absent. `mfa_expired_during_consent` means the proof expired while the employee was reviewing consent. Other non-accepted decisions still invalidate a timed run. For a shared roster, follow the [two-tab employee check](EMPLOYEES.md#one-employee-with-several-applications).
 
 - Exercise the trusted issuer with the NetBird SSO routes, including WebSockets. Deny forged identity headers and check the real backend source IP. Never proxy the management API or the clinic's private token exchange to the employee.
 - Recheck the installed [oe-module-workspace-sso](../sso/oe-module-workspace-sso/README.md) on the stock synthetic OpenEMR clinic. Route the [one-time account confirmation POST](../sso/oe-module-workspace-sso/README.md#confirm-an-account-when-google-needs-interaction) and normal consent requests. Connect the guest and broker. Require the same Google identity and reject a wrong user before wake.
