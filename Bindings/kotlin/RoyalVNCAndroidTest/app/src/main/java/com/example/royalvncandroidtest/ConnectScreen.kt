@@ -51,7 +51,7 @@ fun ConnectScreen(
     var profileHost by remember { mutableStateOf("") }
     var profilePort by remember { mutableStateOf("5900") }
 
-    val routes = rememberVpnRoutes()
+    var searchOnOpen by remember { mutableStateOf(false) }
     fun reviewVpnProfile(profile: ServerProfile) {
         hostname = profile.hostname
         port = profile.port.toString()
@@ -61,7 +61,7 @@ fun ConnectScreen(
         scope.launch { list.scrollToItem(0) }
     }
     if (showVpn) {
-        VpnDevicesScreen(routes, profiles, servers, onBack = { showVpn = false }, onPick = ::reviewVpnProfile)
+        VpnDevicesScreen(searchOnOpen, profiles, servers, onBack = { showVpn = false }, onPick = ::reviewVpnProfile)
         return
     }
     val online = rememberOnlineTailscale()
@@ -141,30 +141,35 @@ fun ConnectScreen(
             }
 
             item {
+                Button(
+                    onClick = { searchOnOpen = true; showVpn = true },
+                    modifier = Modifier.fillMaxWidth().tvFocusHighlight()
+                ) {
+                    Icon(Icons.Default.Search, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Find VNC Servers")
+                }
+            }
+            item {
                 OutlinedButton(
-                    onClick = { showVpn = true },
+                    onClick = { searchOnOpen = false; showVpn = true },
                     modifier = Modifier.fillMaxWidth().tvFocusHighlight()
                 ) {
                     Icon(Icons.Default.VpnLock, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("VPN Devices")
+                    Text("Tailscale Directory")
                 }
             }
 
-            val listed = online.map { it.address }.toSet()
-            for ((heading, entries) in listOf(
-                "Online in Tailscale" to online,
-                "VPN Host Routes" to routes.filter { it.address !in listed }
-            )) {
-                if (entries.isEmpty()) continue
+            if (online.isNotEmpty()) {
                 item {
                     Column {
-                        Text(heading, style = MaterialTheme.typography.titleMedium)
+                        Text("Online in Tailscale", style = MaterialTheme.typography.titleMedium)
                         Text("Select to review settings. VNC availability hasn’t been checked.",
                             style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                items(entries, key = { "vpn:" + it.id }) { host ->
+                items(online, key = { "vpn:" + it.id }) { host ->
                     Card(Modifier.fillMaxWidth().tvFocusHighlight().clickable { reviewVpnProfile(host.profile(profiles)) }) {
                         Column(Modifier.padding(12.dp)) {
                             Text(host.name)

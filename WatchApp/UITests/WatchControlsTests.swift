@@ -5,21 +5,13 @@ final class WatchControlsTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let vpn = app.buttons["VPN Devices"]
-        XCTAssertTrue(vpn.waitForExistence(timeout: 10))
-        vpn.tap()
-        let find = app.buttons["vpn.find"]
-        XCTAssertTrue(find.waitForExistence(timeout: 5))
-        find.tap()
-        let all = app.buttons["vpn.showAll"]
-        XCTAssertTrue(all.waitForExistence(timeout: 20))
-        all.tap()
-        XCTAssertTrue(find.waitForExistence(timeout: 5))
-        let entry = app.descendants(matching: .any)["vpn.addresses"]
-        for _ in 0..<4 where !entry.exists {
-            XCUIDevice.shared.rotateDigitalCrown(delta: 0.5)
-        }
-        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        let search = app.buttons["vpn.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        let directory = app.buttons["vpn.directory"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 20))
+        directory.tap()
+        XCTAssertTrue(app.buttons["vpn.setup"].waitForExistence(timeout: 5) || app.buttons["Refresh Devices"].exists)
     }
 
     @MainActor func testNewServerFromNormalLaunch() {

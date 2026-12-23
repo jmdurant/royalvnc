@@ -5,8 +5,6 @@ import RoyalVNCKit
 
 struct ConnectView: View {
     @StateObject private var browser = BonjourBrowser()
-    @ObservedObject private var vpn = VPNDiscovery.shared
-    @State private var showVPN = false
     @State private var editing: ServerProfile?
     @State private var savedProfiles = ProfileStore.loadAll()
 
@@ -21,6 +19,17 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             List {
+                NavigationLink {
+                    VPNHostsView(profiles: savedProfiles, searchOnOpen: true, destination: vpnRow)
+                } label: {
+                    Label("Find VNC Servers", systemImage: "magnifyingglass")
+                }
+                .accessibilityIdentifier("vpn.search")
+                NavigationLink {
+                    VPNHostsView(profiles: savedProfiles, destination: vpnRow)
+                } label: {
+                    Label("Tailscale Directory", systemImage: "network")
+                }
                 // Nearby Servers (Bonjour)
                 if !nearbyServers.isEmpty {
                     Section("Nearby Servers · Unencrypted VNC") {
@@ -57,9 +66,6 @@ struct ConnectView: View {
                 profileSection("Saved", profiles: savedProfiles.filter { !$0.isFavorite })
 
                 VPNNearbySection(row: vpnRow)
-                Button { showVPN = true } label: {
-                    Label("VPN Devices", systemImage: "network")
-                }
                 // Create New Connection
                 Section {
                     NavigationLink {
@@ -68,13 +74,6 @@ struct ConnectView: View {
                         Label("Create VNC Connection", systemImage: "plus.circle")
                     }
                 }
-            }
-            .refreshVPNDevices()
-            .navigationDestination(isPresented: $showVPN) {
-                VPNHostsView(profiles: savedProfiles, destination: vpnRow)
-            }
-            .onChange(of: vpn.requestedSearch?.id) { request in
-                if request != nil { showVPN = true }
             }
             .navigationTitle("DesktopOnDemand")
             .toolbar {
@@ -99,7 +98,6 @@ struct ConnectView: View {
             .onAppear {
                 browser.startBrowsing()
                 reloadProfiles()
-                if vpn.requestedSearch != nil { showVPN = true }
             }
             .onDisappear {
                 browser.stopBrowsing()

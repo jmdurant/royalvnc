@@ -9,7 +9,7 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class VpnSource { Tailscale, WireGuard, Tunnel, Saved, Nearby }
+internal enum class VpnSource { Tailscale, WireGuard, Saved, Nearby }
 
 internal data class VpnHost(val source: VpnSource, val address: String, val name: String = address,
                             val directoryOnline: Boolean? = null) {
@@ -47,22 +47,21 @@ internal data class VpnHost(val source: VpnSource, val address: String, val name
             return ip?.takeUnless { it.isMulticastAddress || it.isAnyLocalAddress }
         }
 
-        fun parse(text: String, source: VpnSource): List<VpnHost> {
-            require(text.length <= 8192)
-            val fields = text.split(',', '\n', '\r').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-            require(fields.size in 1..100)
-            return fields.map { raw ->
-                val host = when {
-                    ipv4(raw.removeSuffix("/32")) != null -> raw.removeSuffix("/32")
-                    ipv6(raw.removeSuffix("/128")) != null -> raw.removeSuffix("/128")
-                    validName(raw) -> raw
-                    else -> throw IllegalArgumentException("Invalid host")
-                }
-                VpnHost(source, host)
-            }.distinctBy { it.id }
+        // Builds 31–34 stored individual addresses outside the profile list.
+        fun previousAddress(source: VpnSource, value: String): VpnHost? {
+            if (source != VpnSource.Tailscale && source != VpnSource.WireGuard) return null
+            if (ipv4(value) == null && ipv6(value) == null && !validName(value)) return null
+            return VpnHost(source, value)
         }
 
-        fun devices(json: String, onlineOnly: Boolean = false): List<VpnHost> {
+        private fun isTailscaleIPv4(bytes: List<Int>): Boolean =
+            bytes.size == 4 && bytes[0] == 100 && bytes[1] in 64..127 &&
+                bytes != listOf(100, 101, 102, 103) && // Reserved for tshello.
+                !(bytes[1] == 100 && (bytes[2] == 0 || bytes[2] == 100)) &&
+                !(bytes[1] == 115 && bytes[2] in 92..93)
+
+        fun devices(json: String, onlineOnly: Boolean = false, local: Set<InetAddress> = emptySet()): List<VpnHost> {
+            val quad100 = InetAddress.getByName("fd7a:115c:a1e0::53")
             val devices = JSONObject(json).getJSONArray("devices")
             return (0 until devices.length()).mapNotNull { i ->
                 val device = devices.getJSONObject(i)
@@ -70,17 +69,15 @@ internal data class VpnHost(val source: VpnSource, val address: String, val name
                 if (onlineOnly && device.opt("connectedToControl") != true) return@mapNotNull null
                 val ips = device.optJSONArray("addresses") ?: return@mapNotNull null
                 val values = (0 until ips.length()).map { ips.getString(it).lowercase() }
-                val address = values.firstOrNull { ip ->
-                    ipv4(ip)?.let {
-                        it[0] == 100 && it[1] in 64..127 &&
-                            !(it[1] == 100 && (it[2] == 0 || it[2] == 100)) &&
-                            !(it[1] == 115 && it[2] in 92..93)
-                    } == true
-                } ?: values.firstOrNull { ip ->
-                    val address = ipv6(ip) ?: return@firstOrNull false
-                    address.hostAddress != "fd7a:115c:a1e0:0:0:0:0:53" &&
-                        address.address.take(6).map { it.toInt() and 255 } == listOf(0xfd,0x7a,0x11,0x5c,0xa1,0xe0)
-                } ?: return@mapNotNull null
+                val ips4 = values.filter { ipv4(it)?.let(::isTailscaleIPv4) == true }
+                val ips6 = values.mapNotNull parseIPv6@{ raw ->
+                    val ip = ipv6(raw) ?: return@parseIPv6 null
+                    if (ip == quad100 || ip.address.take(6).map { it.toInt() and 255 } !=
+                        listOf(0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0)) null else raw to ip
+                }
+                // Compare both families before preferring an IPv4 address.
+                if (ips4.any { InetAddress.getByName(it) in local } || ips6.any { it.second in local }) return@mapNotNull null
+                val address = ips4.firstOrNull() ?: ips6.firstOrNull()?.first ?: return@mapNotNull null
                 val name = device.optString("name").lowercase().takeIf { validName(it) } ?: address
                 VpnHost(VpnSource.Tailscale, address, name, directoryOnline = device.opt("connectedToControl") == true)
             }.distinctBy { it.id }.sortedBy { it.name }
@@ -93,10 +90,11 @@ internal class VpnHosts(context: Context) {
 
     fun load(): List<VpnHost> = runCatching {
         val hosts = JSONArray(settings.getString("manual", "[]"))
-        (0 until hosts.length()).map { index ->
-            val entry = hosts.getJSONObject(index)
-            VpnHost.parse(entry.getString("address"), VpnSource.valueOf(entry.getString("source"))).single()
-        }
+        (0 until hosts.length()).mapNotNull { index ->
+            val entry = hosts.optJSONObject(index) ?: return@mapNotNull null
+            val source = VpnSource.entries.firstOrNull { it.name == entry.optString("source") } ?: return@mapNotNull null
+            VpnHost.previousAddress(source, entry.optString("address"))
+        }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
     fun save(hosts: List<VpnHost>) {
@@ -112,14 +110,14 @@ internal object TailscaleDirectory {
     class AuthenticationError : Exception()
 
     fun fetch(clientId: String, secret: String, onlineOnly: Boolean = false,
-              request: (String, String?, String?) -> String = ::send): List<VpnHost> {
+              local: Set<InetAddress> = emptySet(), request: (String, String?, String?) -> String = ::send): List<VpnHost> {
         fun encode(input: String) = URLEncoder.encode(input, "UTF-8")
         val form = "grant_type=client_credentials&scope=devices%3Acore%3Aread" +
             "&client_id=" + encode(clientId) + "&client_secret=" + encode(secret)
         val grant = request("oauth/token", form, null)
         val token = JSONObject(grant).getString("access_token")
         require(token.isNotEmpty() && token.all { it.code in 33..126 })
-        return VpnHost.devices(request("tailnet/-/devices", null, token), onlineOnly)
+        return VpnHost.devices(request("tailnet/-/devices", null, token), onlineOnly, local)
     }
 
     private fun send(path: String, form: String?, token: String?): String {

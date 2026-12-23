@@ -11,14 +11,9 @@ final class TVSessionTests: XCTestCase {
         let remote = XCUIRemote.shared
         remote.press(.down)
         remote.press(.select)
-        XCTAssertTrue(app.buttons["vpn.find"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["vpn.directory"].waitForExistence(timeout: 20))
         remote.press(.select)
-        XCTAssertTrue(app.buttons["vpn.showAll"].waitForExistence(timeout: 20))
-        remote.press(.select)
-        XCTAssertTrue(app.buttons["vpn.find"].waitForExistence(timeout: 5))
-        remote.press(.down)
-        remote.press(.down)
-        XCTAssertTrue(app.descendants(matching: .any)["vpn.addresses"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["vpn.setup"].waitForExistence(timeout: 5) || app.buttons["Refresh Devices"].exists)
     }
 
     @MainActor private func launch(_ peer: DesktopPeer, viewOnly: Bool = false) throws -> XCUIApplication {

@@ -16,12 +16,9 @@ final class VPNDiscoveryUITests: XCTestCase {
         let value = data.map { String(format: "%02x", $0) }.joined()
         app.launchArguments = ["-saved_profiles_ios", "<\(value)>"]
         app.launch()
-        let vpn = app.buttons["VPN Devices"]
-        XCTAssertTrue(vpn.waitForExistence(timeout: 12))
-        vpn.tap()
-        let find = app.buttons["vpn.find"]
-        XCTAssertTrue(find.waitForExistence(timeout: 5))
-        find.tap()
+        let search = app.buttons["vpn.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        search.tap()
         let result = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "Test desktop")).firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 18))
         result.tap()
@@ -29,37 +26,18 @@ final class VPNDiscoveryUITests: XCTestCase {
         XCTAssertEqual(app.textFields["Port"].value as? String, String(port))
     }
 
-    @MainActor func testSearchCanReturnToAllDevices() {
+    @MainActor func testSearchCanOpenDirectory() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let vpn = app.buttons["VPN Devices"]
-        XCTAssertTrue(vpn.waitForExistence(timeout: 12))
-        vpn.tap()
-        let find = app.buttons["vpn.find"]
-        XCTAssertTrue(find.waitForExistence(timeout: 5))
-        find.tap()
-        let all = app.buttons["vpn.showAll"]
-        XCTAssertTrue(all.waitForExistence(timeout: 20))
-        all.tap()
-        XCTAssertTrue(app.buttons["vpn.automation"].waitForExistence(timeout: 5))
-    }
-
-    @MainActor func testTailscaleSetupStaysInDesktopOnDemand() {
-        continueAfterFailure = false
-        let app = XCUIApplication()
-        app.launch()
-        let vpn = app.buttons["VPN Devices"]
-        XCTAssertTrue(vpn.waitForExistence(timeout: 12))
-        vpn.tap()
-        let guide = app.buttons["vpn.automation"]
-        XCTAssertTrue(guide.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["Open Tailscale to Sign In"].exists)
-        guide.tap()
-        XCTAssertTrue(app.navigationBars["Tailscale Discovery"].waitForExistence(timeout: 5))
+        let search = app.buttons["vpn.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        search.tap()
+        XCTAssertTrue(app.navigationBars["VNC Servers"].waitForExistence(timeout: 5))
+        let directory = app.buttons["vpn.directory"]
+        XCTAssertTrue(directory.waitForExistence(timeout: 20))
+        directory.tap()
+        XCTAssertTrue(app.navigationBars["Tailscale Directory"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.state, .runningForeground)
-        XCTAssertTrue(app.buttons["vpn.openShortcuts"].exists)
-        app.buttons["Done"].tap()
-        XCTAssertTrue(app.textFields["vpn.addresses"].waitForExistence(timeout: 5))
     }
 }

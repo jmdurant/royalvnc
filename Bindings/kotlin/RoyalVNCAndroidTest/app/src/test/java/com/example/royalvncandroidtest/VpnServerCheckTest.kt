@@ -30,7 +30,7 @@ class VpnServerCheckTest {
         val saved = ServerProfile(name = "Mac", hostname = "Mac.home.ts.net", port = 5912,
             transport = Transport.TLS, viewOnly = true)
         val hosts = listOf(mac, mac.copy(address = "100.64.1.6", name = "tv.home.ts.net", directoryOnline = false),
-            VpnHost(VpnSource.Tunnel, mac.address), VpnHost(VpnSource.WireGuard, "10.44.0.2"))
+            VpnHost(VpnSource.Tailscale, mac.address), VpnHost(VpnSource.WireGuard, "10.44.0.2"))
         val checks = VpnServerCheck.targets(hosts, listOf(saved))
         assertEquals(listOf(saved.hostname, "10.44.0.2"), checks.map { it.profile.hostname })
         assertEquals(saved, checks.first().profile)

@@ -12,7 +12,7 @@ struct VPNServerCheck: Equatable, Sendable, Identifiable {
     var id: String { "\(hostname.lowercased())|\(port)" }
 
     static func targets(_ hosts: [VPNHost], profiles: [ServerProfile], local: Set<String>,
-                        nearby: [DiscoveredServer] = [], includeSaved: Bool = true) -> [Self] {
+                        nearby: [DiscoveredServer] = []) -> [Self] {
         var seen = local
         var endpoints = Set<String>()
         var checks = [Self]()
@@ -22,7 +22,7 @@ struct VPNServerCheck: Equatable, Sendable, Identifiable {
             guard port > 0, !hostname.isEmpty, hostname.lowercased() != "localhost",
                   !hostname.contains("/"), !local.contains(hostname.lowercased()) else { return }
             if IPv4Address(hostname) != nil || IPv6Address(hostname) != nil {
-                guard TunnelAddresses.isRemoteIP(hostname) else { return }
+                guard LocalAddresses.isRemoteIP(hostname) else { return }
             }
             var result = host
             result.resultPort = port
@@ -42,7 +42,7 @@ struct VPNServerCheck: Equatable, Sendable, Identifiable {
                 add(exact, profile: profile)
             }
         }
-        for profile in profiles where includeSaved {
+        for profile in profiles {
             let host = VPNHost(source: .saved, name: profile.name, address: profile.hostname)
             add(host, profile: profile)
         }

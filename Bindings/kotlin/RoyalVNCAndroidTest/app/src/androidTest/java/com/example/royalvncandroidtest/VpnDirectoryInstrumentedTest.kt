@@ -14,16 +14,16 @@ class VpnDirectoryInstrumentedTest {
 
     @Test fun findServersAndReturnWithRemote() {
         val list = ui.onNode(hasScrollToIndexAction())
-        list.performScrollToNode(hasText("VPN Devices"))
-        ui.onNodeWithText("VPN Devices").performClick()
+        list.performScrollToNode(hasText("Find VNC Servers"))
         val find = ui.onNodeWithText("Find VNC Servers")
         find.assertIsEnabled().performSemanticsAction(SemanticsActions.RequestFocus)
         val remote = InstrumentationRegistry.getInstrumentation()
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-        val back = ui.onNodeWithText("Show All Devices")
+        ui.waitUntil(20_000) { ui.onAllNodesWithText("Tailscale Directory").fetchSemanticsNodes().isNotEmpty() }
+        val back = ui.onNodeWithText("Tailscale Directory")
         back.assertIsDisplayed().performSemanticsAction(SemanticsActions.RequestFocus)
         remote.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
-        find.assertIsDisplayed()
+        ui.onNodeWithText("Tailscale Directory").assertIsDisplayed()
     }
 
     @Test fun onlineListRequiresPositiveStatusAndApproval() {
@@ -62,18 +62,25 @@ class VpnDirectoryInstrumentedTest {
         assertEquals("mac.home.ts.net", hosts.single { it.address == "100.64.1.1" }.name)
     }
 
-    @Test fun pickWireGuardAddressWithRemoteAndReviewBeforeConnecting() {
+    @Test fun directoryExcludesSelfBeforeChoosingPreferredAddress() {
+        val devices = """{"devices":[
+            {"authorized":true,"connectedToControl":true,"addresses":["100.64.1.2","fd7a:115c:a1e0::2"]},
+            {"authorized":true,"connectedToControl":true,"addresses":["100.64.1.3"]},
+            {"authorized":true,"connectedToControl":true,"addresses":["100.100.100.100"]}]}"""
+        val local = setOf(java.net.InetAddress.getByName("fd7a:115c:a1e0::2"))
+        assertEquals(listOf("100.64.1.3"), VpnHost.devices(devices, local = local).map { it.address })
+    }
+
+    @Test fun reviewPreviousAddressWithRemote() {
         val store = VpnHosts(ui.activity)
         val original = store.load()
         val ip = "10.47.12.9"
         try {
+            store.save(listOf(VpnHost(VpnSource.WireGuard, ip)))
             val list = ui.onNode(hasScrollToIndexAction())
-            list.performScrollToNode(hasText("VPN Devices"))
-            ui.onNodeWithText("VPN Devices").performClick()
-            ui.onNodeWithText("Hostname or IP").performScrollTo().performTextReplacement("$ip/32")
-            ui.onNodeWithText("Add Addresses").performScrollTo().performClick()
+            list.performScrollToNode(hasText("Tailscale Directory"))
+            ui.onNodeWithText("Tailscale Directory").performClick()
             list.performScrollToNode(hasText(ip))
-            assertTrue(store.load().contains(VpnHost(VpnSource.WireGuard, ip)))
             ui.onNodeWithText(ip).performSemanticsAction(SemanticsActions.RequestFocus)
             InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
             ui.onNodeWithText("Quick Connect").assertIsDisplayed()

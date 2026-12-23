@@ -5,7 +5,6 @@ import Network
 public enum VPNSource: String, Codable, CaseIterable, Sendable {
     case tailscale = "Tailscale"
     case wireGuard = "WireGuard"
-    case tunnel = "Tunnel Addresses"
     case saved = "Saved"
     case nearby = "Nearby"
 }
@@ -35,27 +34,6 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
 
     public var draft: ServerProfile { ServerProfile(name: name, hostname: address, port: resultPort ?? 5900) }
 
-    // Accept host routes only. An AllowedIPs subnet is a route, not a list of servers.
-    static func parse(_ text: String, source: VPNSource) throws -> [VPNHost] {
-        let parts = text.split(whereSeparator: { $0 == "," || $0.isNewline })
-        guard !parts.isEmpty, parts.count <= 100, text.utf8.count <= 8192 else { throw DirectoryError.host }
-        var seen = Set<String>()
-        return try parts.compactMap { part in
-            let raw = part.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let address: String
-            if let ip = ipv4(raw, suffix: "/32") {
-                address = ip
-            } else if let ip = ipv6(raw, suffix: "/128") {
-                address = ip
-            } else {
-                guard validName(raw), !raw.hasPrefix("tskey-") else { throw DirectoryError.host }
-                address = raw
-            }
-            guard seen.insert(address).inserted else { return nil }
-            return VPNHost(source: source, name: address, address: address)
-        }
-    }
-
     private static func validName(_ value: String) -> Bool {
         let labels = value.split(separator: ".", omittingEmptySubsequences: false)
         return !value.isEmpty && value.utf8.count <= 253 &&
@@ -66,24 +44,11 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
             }
     }
 
-    private static func ipv4(_ raw: String, suffix: String) -> String? {
-        let value = raw.hasSuffix(suffix) ? String(raw.dropLast(suffix.count)) : raw
-        guard !value.contains("%"), let ip = IPv4Address(value), ip.debugDescription == value,
-              !ip.isMulticast, ip.rawValue.first != 0, value != "255.255.255.255" else { return nil }
-        return value
-    }
-
-    private static func ipv6(_ raw: String, suffix: String) -> String? {
-        let value = raw.hasSuffix(suffix) ? String(raw.dropLast(suffix.count)) : raw
-        guard !value.contains("%"), let ip = IPv6Address(value),
-              !ip.isMulticast, ip.rawValue.contains(where: { $0 != 0 }) else { return nil }
-        return ip.debugDescription
-    }
-
     private static func tailscaleIP(_ value: String) -> String? {
         guard !value.contains("%") else { return nil }
         if let ip = IPv4Address(value), ip.debugDescription == value,
            ip.rawValue[0] == 100, (64...127).contains(ip.rawValue[1]),
+           value != "100.101.102.103", // Reserved for tshello.
            !value.hasPrefix("100.100.100."), !value.hasPrefix("100.100.0."),
            !value.hasPrefix("100.115.92."), !value.hasPrefix("100.115.93.") {
             return value
@@ -91,27 +56,6 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
         if let ip = IPv6Address(value), ip.rawValue.starts(with: [0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0]),
            ip.debugDescription != "fd7a:115c:a1e0::53" { return ip.debugDescription }
         return nil
-    }
-
-    static func shortcutDevices(_ input: [String]) throws -> [VPNHost] {
-        guard input.count <= 1000, input.reduce(0, { $0 + $1.utf8.count }) <= 65536 else {
-            throw DirectoryError.host
-        }
-        var seen = Set<String>()
-        let fields = input.flatMap { $0.split(whereSeparator: { $0 == "," || $0.isNewline }) }
-        guard fields.count <= 1000 else { throw DirectoryError.host }
-        return try fields.compactMap { field in
-            var value = field.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if value.hasSuffix(".ts.net.") { value.removeLast() }
-            let host: String
-            if let address = tailscaleIP(value) {
-                host = address
-            } else if value.hasSuffix(".ts.net"), validName(value), !value.hasPrefix("tskey-") {
-                host = value
-            } else { throw DirectoryError.host }
-            guard seen.insert(host).inserted else { return nil }
-            return VPNHost(source: .tailscale, name: host, address: host)
-        }
     }
 
     static func devices(_ data: Data, onlineOnly: Bool = false, excluding local: Set<String> = []) throws -> [VPNHost] {
@@ -140,10 +84,9 @@ public struct VPNHost: Hashable, Identifiable, Codable, Sendable {
 }
 
 enum DirectoryError: Error {
-    case host, authentication, unavailable, storage
+    case authentication, unavailable, storage
     var message: String {
         switch self {
-        case .host: return "Enter individual hostnames or IPs, up to 100 at a time. Omit ports, subnets and VPN keys."
         case .authentication: return "Check the Tailscale client ID, secret and devices:core:read permission."
         case .unavailable: return "Couldn’t load Tailscale devices. Check your connection and refresh."
         case .storage: return "Couldn’t access this device’s secure storage."
@@ -179,7 +122,7 @@ enum TailscaleDirectory {
         var devices = URLRequest(url: URL(string: "https://api.tailscale.com/api/v2/tailnet/-/devices")!)
         devices.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let data = try await request(devices)
-        return try VPNHost.devices(data, onlineOnly: onlineOnly, excluding: TunnelAddresses.current().local)
+        return try VPNHost.devices(data, onlineOnly: onlineOnly, excluding: LocalAddresses.current())
     }
 
     private final class NoRedirect: NSObject, URLSessionTaskDelegate {

@@ -20,16 +20,6 @@ final class VPNServerCheckTests: XCTestCase {
         XCTAssertEqual(Set(checks.map(\.id)).count, 3)
     }
 
-    func testShortcutChecksOnlySharedDevicesAndKeepsMatchingSettings() throws {
-        let office = ServerProfile(name: "Work", hostname: "office.home.ts.net", port: 5910)
-        let other = ServerProfile(name: "Home", hostname: "home.local", port: 5901)
-        let hosts = try VPNHost.shortcutDevices([office.hostname, "100.64.0.8"])
-        let checks = VPNServerCheck.targets(hosts, profiles: [other, office], local: ["100.64.0.8"], includeSaved: false)
-        XCTAssertEqual(checks.map(\.hostname), [office.hostname])
-        XCTAssertEqual(checks.first?.host.savedProfile(in: [office]), office)
-        XCTAssertTrue(VPNServerCheck.targets([], profiles: [office], local: [], includeSaved: false).isEmpty)
-    }
-
     func testTargetsUseOnlineDirectoryEntriesManualAddressesAndMatchingProfiles() throws {
         let data = Data(#"""
         {"devices":[
@@ -38,12 +28,11 @@ final class VPNServerCheckTests: XCTestCase {
           {"authorized":true,"addresses":["100.64.1.4"]}]}
         """#.utf8)
         let directory = try VPNHost.devices(data)
-        let shortcut = try VPNHost.shortcutDevices(["mac.home.ts.net", "100.64.1.2"])
-        let manual = try VPNHost.parse("10.44.0.2,10.44.0.3,127.0.0.1,::1,localhost", source: .wireGuard)
-        let route = try VPNHost.parse("10.44.0.3,10.44.0.4", source: .tunnel)
+        let previous = ["10.44.0.2", "10.44.0.3", "10.44.0.3", "10.44.0.4", "127.0.0.1", "::1", "localhost"]
+            .map { VPNHost(source: .wireGuard, name: $0, address: $0) }
         var mac = ServerProfile(name: "Work", hostname: "Mac.home.ts.net", port: 5911)
         mac.options.transport = .directTLS
-        let checks = VPNServerCheck.targets(directory + shortcut + manual + route,
+        let checks = VPNServerCheck.targets(directory + previous,
                                              profiles: [mac], local: ["10.44.0.2"])
         XCTAssertEqual(checks.map(\.hostname), ["Mac.home.ts.net", "10.44.0.3", "10.44.0.4"])
         XCTAssertEqual(checks.map(\.port), [5911, 5900, 5900])
@@ -61,7 +50,7 @@ final class VPNServerCheckTests: XCTestCase {
     }
 
     @MainActor func testCancellationSuppressesLateResults() async throws {
-        let host = try XCTUnwrap(VPNHost.parse("test.example", source: .wireGuard).first)
+        let host = VPNHost(source: .saved, name: "Test", address: "test.example")
         let targets = VPNServerCheck.targets([host], profiles: [], local: [])
         let started = expectation(description: "Checking")
         let task = Task {
@@ -126,7 +115,7 @@ final class VPNServerCheckTests: XCTestCase {
         }
         listener.start(queue: queue)
         await fulfillment(of: [ready], timeout: 2)
-        let host = try XCTUnwrap(VPNHost.parse("127.0.0.1", source: .wireGuard).first)
+        let host = VPNHost(source: .saved, name: "Test", address: "127.0.0.1")
         let target = VPNServerCheck(host: host, hostname: host.address, port: try XCTUnwrap(listener.port).rawValue,
                                     directTLS: tls)
         let task = Task { await target.responds(timeout: timeout) }

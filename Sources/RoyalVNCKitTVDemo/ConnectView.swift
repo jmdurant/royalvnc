@@ -18,6 +18,17 @@ struct ConnectView: View {
                 } label: {
                     Label("New Server", systemImage: "plus.circle")
                 }
+                NavigationLink {
+                    VPNHostsView(profiles: saved, searchOnOpen: true, destination: vpnRow)
+                } label: {
+                    Label("Find VNC Servers", systemImage: "magnifyingglass")
+                }
+                .accessibilityIdentifier("vpn.search")
+                NavigationLink {
+                    VPNHostsView(profiles: saved, destination: vpnRow)
+                } label: {
+                    Label("Tailscale Directory", systemImage: "network")
+                }
                 if !saved.isEmpty {
                     Section("Saved") {
                         ForEach(saved) { profile in
@@ -40,11 +51,6 @@ struct ConnectView: View {
                     }
                 }
                 VPNNearbySection(row: vpnRow)
-                NavigationLink {
-                    VPNHostsView(profiles: saved, destination: vpnRow)
-                } label: {
-                    Label("VPN Devices", systemImage: "network")
-                }
                 Section("Nearby") {
                     ForEach(browser.servers) { server in
                         Button {
@@ -63,7 +69,6 @@ struct ConnectView: View {
                 Text("Swipe to move · Select to click · Play/Pause for controls · Hold a saved server to edit")
                     .foregroundStyle(.secondary).font(.caption)
             }
-            .refreshVPNDevices()
             .navigationTitle("DesktopOnDemand")
             .onAppear { browser.startBrowsing() }
             .onDisappear { browser.stopBrowsing() }

@@ -42,10 +42,10 @@ class NativeLibrarySmokeTest {
         }
     }
 
-    @Test fun connectsToIPv6HostRoute() {
+    @Test fun connectsToIPv6Address() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        val host = VpnHost.parse("::1/128", VpnSource.WireGuard).single()
+        val host = VpnHost(VpnSource.Saved, "::1")
         ServerSocket(0, 1, InetAddress.getByName("::1")).use { server ->
             server.soTimeout = 10_000
             lateinit var session: VncSession
