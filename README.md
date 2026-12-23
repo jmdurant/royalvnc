@@ -181,7 +181,7 @@ Credentials are persisted only after successful authentication. Apple apps use K
 Pull requests and pushes to `main` run SDK builds and Swift regressions, Android app/unit/package checks, real Keystore tests on an x86_64 Android emulator, and Apple simulator build/package/launch checks. The native Android smoke test runs locally on ARM64 devices/emulators; hosted macOS ARM runners do not support the nested virtualization required by the Android emulator. Real-server interoperability, device-specific input, and store-signed release validation should also be checked before distributing a release.
 
 ## Usage
-See [Usage](USAGE.md).
+See [Usage](USAGE.md) for VNC client examples. The OpenEMR workspace and employee sign-in tools moved to a [separate private repository](https://github.com/jmdurant/openemr-workspace).
 
 ## License
 [MIT License](LICENSE)

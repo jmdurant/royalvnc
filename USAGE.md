@@ -1,6 +1,6 @@
 # Usage
 
-For a server example, see [Run the OpenEMR Flutter Web app in a single-user Linux VM](examples/openemr-kiosk/README.md). It supports TigerVNC over a VPN and a [browser-only lab using NetBird and Selkies](examples/openemr-kiosk/launcher/README.md).
+The OpenEMR desktop broker, SSO module and VM guides moved to [OpenEMR Workspace](https://github.com/jmdurant/openemr-workspace) (private, access required). The [original server example](https://github.com/jmdurant/royalvnc/tree/7267339e5dbe5499d1d0a0bc2f3a9fd458afbd2f/examples/openemr-kiosk) remains available for historical reference. You can build and run the VNC clients independently.
 
 ## Building a headless client
 - Create an instance of `VNCConnection.Settings` by providing the configuration parameters for your target host.

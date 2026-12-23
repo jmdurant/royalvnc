@@ -1,9 +1,0 @@
-private/
-.env
-*.json
-*.key
-*.pem
-*.crt
-/Caddyfile
-/.env.next
-/compose.platform.yaml

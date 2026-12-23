@@ -1,5 +1,0 @@
-#!/usr/bin/env bash
-# Offline check of the retained, synthetic Mac installation. Never starts a web listener.
-set -euo pipefail
-[[ $# == 0 ]]
-exec python3 -B "$(dirname "$0")/clinic.py" offline
