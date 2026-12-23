@@ -117,6 +117,71 @@ class PreviewTests(unittest.TestCase):
             self.assertIn("Caddyfile", request["files"])
             self.assertNotIn(self.site.host("workspace"), remote.call_args.args[1])
 
+    def test_credentialing_after_application_requires_distinct_tls_and_private_api_routes(
+        self,
+    ):
+        from pilot import clinic_routes
+
+        before = self.after
+        credentialing = deployment.Credentialing(
+            "review",
+            194,
+            "10.26.0.5",
+            "review-client",
+            "Reviewers",
+            deployment.CREDENTIALING,
+        )
+        candidate = replace(
+            before, additional_desktops=(*before.additional_desktops, credentialing)
+        )
+        self.assertTrue(proxy_certificate.supported(before, candidate))
+        self.assertTrue(preview.supported(before, candidate))
+        self.assertFalse(preview.supported(self.site, candidate))
+        self.assertFalse(preview.supported(before, replace(candidate, clinic="other")))
+        self.assertEqual(clinic_routes.clinical_routes(before), "")
+        listeners = clinic_routes.clinical_routes(candidate)
+        for member in candidate.clinicians():
+            block = listeners.split(
+                "bind unix//run/ingress/" + member.clinic_route() + ".sock"
+            )[1].split("respond 403")[0]
+            self.assertEqual(
+                "fhir/ProviderOnboarding" in block, bool(member.clinic_access)
+            )
+            self.assertEqual("fhir/Patient" in block, not member.clinic_access)
+        self.assertEqual(listeners.count("bind unix"), 2)
+        self.assertEqual(len(preview.names(candidate)), 4)
+        self.assertEqual(preview.names(candidate)[:-1], preview.names(before))
+
+    def test_credentialing_cannot_load_without_proxy_verification(self):
+        cmd = runpy.run_path(
+            str(Path(deployment.__file__).with_name("activate-roster"))
+        )
+        candidate = replace(
+            self.site,
+            additional_desktops=(
+                deployment.Credentialing(
+                    "review",
+                    194,
+                    "10.26.0.5",
+                    "review-client",
+                    "Reviewers",
+                    deployment.CREDENTIALING,
+                ),
+            ),
+        )
+        app = Mock(cfg=self.site)
+        with (
+            patch.object(proxy_certificate.mac_roster, "review", return_value=[]),
+            patch.object(
+                proxy_certificate, "inspect", return_value={"ready": False}
+            ) as check,
+        ):
+            with self.assertRaises(cmd["PreflightFailure"]):
+                cmd["gateway_review"](app, candidate, loading=True)
+            check.assert_called_once_with(app, candidate)
+            check.return_value = {"ready": True}
+            cmd["gateway_review"](app, candidate, loading=True)
+
     def test_idempotent_review_and_explicit_stage(self):
         initial = self.prepare()
         self.assertFalse(initial["ready"])

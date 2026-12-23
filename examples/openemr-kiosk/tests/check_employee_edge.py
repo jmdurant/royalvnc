@@ -63,6 +63,27 @@ for host in $BROWSER_NAMES; do
         "$DOD_CLINIC_HOST")
             [ "$(request "$i" "$host" 127.0.0.3 POST /oauth2/default/token)" = 403 ]
             [ "$(request "$i" "$host" 127.0.0.3 GET /apis/default/fhir/Patient)" = 403 ]
+            [ "$(request "$i" "$host" 127.0.0.3 GET /apis/default/fhir/ProviderOnboarding)" = 403 ]
+            [ "$(request "$i" "$host" 127.0.0.1 GET /apis/default/fhir/ProviderOnboarding)" = 403 ]
+            api() {
+                curl -q --noproxy '*' --max-time 2 -sS -o /dev/null -w '%{http_code}' \
+                    --cacert "${SYSTEM_CA:-/run/site/$i.crt}" --unix-socket "$socket" \
+                    -H 'X-DOD-Clinic: token' -X "$1" "https://$host:$PORT$2"
+            }
+            for listener in $CLINIC_LISTENERS; do
+                socket="/run/ingress/${listener%:*}.sock"
+                [ -S "$socket" ]
+                case "${listener#*:}" in
+                    credentialing) patient=403; queue=502 ;;
+                    search) patient=502; queue=403 ;;
+                    *) exit 1 ;;
+                esac
+                [ "$(api GET /apis/default/fhir/Patient)" = "$patient" ]
+                [ "$(api GET /apis/default/fhir/ProviderOnboarding)" = "$queue" ]
+                [ "$(api GET /apis/default/fhir/LicenseVerification/access)" = 502 ]
+                [ "$(api POST /apis/default/fhir/ProviderOnboarding)" = 403 ]
+                [ "$(api POST /oauth2/default/token)" = 403 ]
+            done
             [ "$(request "$i" "$host" 127.0.0.1 POST /oauth2/default/token)" = 502 ]
             ;;
         "$DOD_LOGIN_HOST")
@@ -426,12 +447,20 @@ def arguments(image, folder, clinical, cert, sites, network):
 
 def verify_local(root, site, args):
     local = root / "Caddyfile.local"
+    members = site.clinicians()
+    listeners = " ".join(
+        m.clinic_route() + ":" + (m.clinic_access or "search")
+        for m in members
+        if len(members) > 1
+    )
     validate(
         [
             "-v",
             str(local) + ":/etc/caddy/Caddyfile:ro",
             "-v",
             str(root / "site") + ":/run/site:ro",
+            "-e",
+            "CLINIC_LISTENERS=" + listeners,
             "-e",
             "DOD_CONTROLLER_IP=127.0.0.2",
             "-e",

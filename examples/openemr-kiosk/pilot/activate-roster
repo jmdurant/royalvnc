@@ -69,11 +69,11 @@ def gateway_review(app, candidate, *, loading=False):
         if (
             not missing
             and len(additions) == 1
-            and additions[0].application
+            and (additions[0].application or additions[0].clinic_access)
             and not proxy_certificate.inspect(app, candidate)["ready"]
         ):
             message = (
-                "Stage the private proxy certificate before loading the application. "
+                "Stage the private proxy certificate before loading the desktop. "
                 "Run python3 -B -m pilot.proxy_certificate --candidate with the reviewed profile."
             )
             if loading:

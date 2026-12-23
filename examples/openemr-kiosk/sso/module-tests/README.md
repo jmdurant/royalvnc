@@ -57,7 +57,19 @@ run_clinic_pair --credentialing-edge
 
 The first exercise overlaps a clinician search and the administrator capability check, reads three empty queue views and removes the administrator role. Require both token record types revoked, old bearer denied and another successful clinician search. The second exercises disabled registration, activation, rollback, service restarts and removal after staff deactivation. Set `DOD_PAIR_ADMIN_CHROME=1` with Chrome and Puppeteer configured to exercise the actual operator page. The last command adds the [isolated Caddy controller](#test-the-private-proxy-with-two-clinicians).
 
-For both Dart targets use the [paired Flutter instructions](#exercise-both-flutter-desktops-against-the-empty-clinic). Keep the original clinician builds. Select the identical Flutter SDK on PATH and set `DOD_CREDENTIALING_RELEASES` to a **new** absolute path. Run the builder once. The extracted source and scope manifest are separate from the application's checkout. Use the same `DOD_PAIR_NSS`, `DOD_PAIR_RELEASES`, `A` and `B` as for the clinician pair.
+For both Dart targets use the [paired Flutter instructions](#exercise-both-flutter-desktops-against-the-empty-clinic). Keep the original clinician builds. The first app revision with the native read-only landing page is `c91d97beed8c8c21a83004eaae60b048e6bba4c9` in app-flutter-openemr. Check that the reviewed commit is available locally. For a new revision start from the previous verified clinician profile, select the Flutter SDK and choose a new absolute location for both the search candidate and the paired archives. Never overwrite the installed build.
+
+```sh
+umask 077
+uv run --offline --no-project --python 3.13 python -B pilot/build-provider \
+    "$APP_REPO" "$NEXT_SEARCH" --profile "$DOD_SEARCH_CANDIDATE/deployment.json" \
+    --search-only --revision "$APP_REVISION"
+cmp "$NEXT_SEARCH/oauth-client-profiles.json" "$DOD_SEARCH_CANDIDATE/oauth-client-profiles.json"
+cmp "$NEXT_SEARCH/desktop_on_demand_provider_web.json" "$DOD_SEARCH_CANDIDATE/desktop_on_demand_provider_web.json"
+export DOD_SEARCH_CANDIDATE="$NEXT_SEARCH"
+```
+
+Build the matching clinician pair before caching the administrator archive. Select the identical Flutter SDK on PATH and set `DOD_CREDENTIALING_RELEASES` to a **new** absolute path. Run the builder once. The extracted source and scope manifest are separate from the application's checkout. Use the same `DOD_PAIR_NSS`, `DOD_PAIR_RELEASES`, `A` and `B` as for the clinician pair.
 
 ```sh
 export DOD_CREDENTIALING_RELEASES
@@ -77,7 +89,7 @@ uv run --offline --no-project --python 3.13 python -B tests/clinic_provider.py \
 )
 ```
 
-Use only the isolated clinic clones and the test issuer. Expect both orders to show the correct staff identities, both attention queues logged under the administrator, a clinician search after administrator logout and separate profile cleanup. Flutter compares its compiled permissions with the grant on every handoff. A cached patient search release cannot double as a credentialing release even where the same client name and home screen appear in both exercises. See the [role policy](../../pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop).
+Use only the isolated clinic clones and the test issuer. Expect both orders to show the correct staff identities. The administrator should land directly in the native read-only queue. The test observes one administrator capability check and three initial reads before the first click. It selects and refreshes each tab, checks its empty state and requires a matching audit record for each read. It rejects any patient, spreadsheet or FHIR write receipt for that client. Require a clinician search after administrator logout and separate profile cleanup. Flutter compares its compiled permissions with the grant on every handoff. A cached patient search release cannot double as a credentialing release even where the test client name is reused. See the [role policy](../../pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop).
 
 ### Rehearse the retained clinic with two registrations
 

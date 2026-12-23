@@ -1,4 +1,4 @@
-"""Check or stage private proxy TLS for one additional application. No activation."""
+"""Check or stage private proxy TLS for one additional application or credentialing desktop. No activation."""
 
 import argparse
 import fcntl
@@ -16,15 +16,20 @@ from pilot import deployment, desktop_certificate, mac_roster, workspace
 from pilot.controller_move import require
 
 
+def supported(site, after):
+    desktop_certificate.next_name(site, after)
+    member = after.profiles()[-1]
+    return len(site.clinicians()) == 1 and bool(
+        member.application or member.clinic_access == deployment.CREDENTIALING
+    )
+
+
 def inspect(app, after, approval=None, *, gateway=False):
     """Call after mac_roster.review has verified the local binding and browser names."""
     site = app.cfg
     require(app.local is not None and site.controller_transport == "tailscale")
-    desktop_certificate.next_name(site, after)
-    require(
-        after.profiles()[-1].application
-        and (approval is None or re.fullmatch("[a-f0-9]{64}", approval))
-    )
+    require(supported(site, after))
+    require(approval is None or re.fullmatch("[a-f0-9]{64}", approval))
     app.certificates()
     directory = Path(__file__).resolve().parent
     src = (directory / "proxy_preview.py").read_bytes()
@@ -39,7 +44,7 @@ def inspect(app, after, approval=None, *, gateway=False):
         },
     }
     if gateway:
-        require(approval is None and not site.additional_desktops)
+        require(approval is None)
         request["gateway"] = {
             "image": move.gateway_image(),
             "probe": (move.ROOT / "tests/check_employee_edge.py").read_text(),
@@ -93,8 +98,7 @@ controller(json.load(sys.stdin.buffer))
 
 
 def run(app, after, approval, *, gateway=False):
-    desktop_certificate.next_name(app.cfg, after)
-    require(after.profiles()[-1].application and not mac_roster.review(app, after))
+    require(supported(app.cfg, after) and not mac_roster.review(app, after))
     report = inspect(app, after, approval, gateway=gateway)
     if gateway:
         print(

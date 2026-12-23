@@ -59,12 +59,12 @@ class ProviderCandidateTests(unittest.TestCase):
             "OAUTH_CLIENT_ID": self.site.provider_client,
         }
 
-    def web(self, *, compiled="fixture", **settings):
+    def web(self, *, compiled="fixture", wasm=None, **settings):
         files = {
             "assets/assets/config.json": json.dumps(self.config | settings),
             "index.html": '<base href="/custom/clinical/"><meta http-equiv="Content-Security-Policy">',
             ".dod-handoff": "provider-v1\n",
-            "main.dart.wasm": compiled,
+            "main.dart.wasm": compiled if wasm is None else wasm,
             "main.dart.js": compiled,
             "canvaskit/skwasm.wasm": "fixture",
         }
@@ -138,7 +138,12 @@ class ProviderCandidateTests(unittest.TestCase):
             self.web(compiled=code)
             with self.assertRaises(ValueError):
                 verify(self.root, admin)
-        self.web(compiled=expected)
+        landing = expected + " Provider credentialing No providers ready for review"
+        for js, wasm in ((expected, landing), (landing, expected)):
+            self.web(compiled=js, wasm=wasm)
+            with self.assertRaisesRegex(ValueError, "landing page"):
+                verify(self.root, admin)
+        self.web(compiled=landing)
         with patch("builtins.print"):
             verify(self.root, admin)
 

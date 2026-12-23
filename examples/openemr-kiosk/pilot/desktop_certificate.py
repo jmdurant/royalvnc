@@ -52,9 +52,14 @@ def run(app, after, approval):
     require(issuer != dest)
     source = Path(__file__).with_name("issue_desktop.py").read_bytes()
 
+    # The stopped issuer keeps the original single-desktop configuration.
+    # Only the Mac receives roster additions. Verify both exact profiles
+    # independently, even after adding a second or third hostname.
+    issuer_profile = site.profiles()[0].fingerprint()
+
     def command(action):
         return "cd ~/dod-private-edge && " + shlex.join(
-            ["python3", "-B", "-", site.fingerprint(), name, action]
+            ["python3", "-B", "-", issuer_profile, name, action]
         )
 
     state = move.remote(issuer, command("check"), data=source, timeout=75).strip()

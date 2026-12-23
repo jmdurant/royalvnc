@@ -248,6 +248,53 @@ class DesktopStaging(unittest.TestCase):
             self.assertEqual(second.kwargs, {"reconnect": True})
             self.assertEqual(second.args[-1], "reconnect")
 
+    def test_third_desktop_uses_original_issuer_and_current_mac_profile(self):
+        after = replace(
+            self.candidate,
+            additional_desktops=(
+                self.row,
+                deployment.Credentialing(
+                    "review",
+                    194,
+                    "10.26.0.5",
+                    "review-client",
+                    "Review staff",
+                    deployment.CREDENTIALING,
+                ),
+            ),
+        )
+        name = desktop_certificate.next_name(self.candidate, after)
+        app = Mock(cfg=self.candidate)
+        app.controller_ssh.side_effect = ["original", "current", "current"]
+        pin = desktop_certificate.record(self.candidate, after, name)
+        with (
+            patch.object(
+                desktop_certificate.mac_roster,
+                "review",
+                side_effect=[[name], [name], []],
+            ),
+            patch.object(
+                desktop_certificate.move,
+                "remote",
+                side_effect=[
+                    b"ready",
+                    b'{"crt":"test","key":"test","json":"test"}',
+                    b"verified\n",
+                ],
+            ) as remote,
+            redirect_stdout(io.StringIO()),
+        ):
+            desktop_certificate.run(app, after, pin)
+        check, issue, install = remote.call_args_list
+        for call in (check, issue):
+            self.assertEqual(call.args[0], "original")
+            self.assertIn(self.site.fingerprint(), call.args[1])
+            self.assertNotIn(self.candidate.fingerprint(), call.args[1])
+            self.assertIn(name, call.args[1])
+        self.assertEqual(install.args[0], "current")
+        self.assertIn(self.candidate.fingerprint(), install.args[1])
+        self.assertIn(name, install.args[1])
+
     def test_only_one_new_hostname_and_review_is_bound(self):
         self.assertEqual(
             desktop_certificate.next_name(self.site, self.candidate), self.name

@@ -49,6 +49,17 @@ def verify(kit, cfg):
                     s.encode() for s in CREDENTIAL_SCOPES if s.startswith("user/")
                 }:
                     raise ValueError("Unexpected compiled credentialing permissions")
+                # The old two-read client landed on the general provider home.
+                # Both compiled targets must include the dedicated queue. This
+                # is a stale-build check. The paired browser test checks routing.
+                if not all(
+                    marker in compiled
+                    for marker in (
+                        b"Provider credentialing",
+                        b"No providers ready for review",
+                    )
+                ):
+                    raise ValueError("Missing credentialing landing page")
         config = json.loads(read("assets/assets/config.json"))
         page = read("index.html")
         handoff = read(".dod-handoff")

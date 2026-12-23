@@ -345,119 +345,107 @@ X
 )
 
 
-# Disposable 1280x720 pair only. Follow Admin Tools > Unified Verification >
-# Approval Queue. Locate the drawer buttons by their icons at the bottom of
-# the list. No patient data, credentials, pixels or desktop text leave Xvfb.
+# Only the two isolated 1280x720 clones. Find the three tab icons in the
+# toolbar, wait for the empty-list checkmark and use Flutter's refresh button.
+# No pixels, user text or credentials leave the guest.
 ADMIN_QUEUE = (
     X11.removesuffix("X\n").replace("1280,200,", "1280,720,")
     + r"""
-def admin_card():
-    return dashboard() and all(min(rgb)<205 for rgb in sample([(814,275),(993,288)]))
-wait_for(admin_card)
-click(900,282)
-def tools():
-    # Flutter rechecks the administrator after opening the tile. A click on
-    # the spinner is silently discarded. Wait for the four colored tool icons.
-    def contains(x,y,color):
-        return any(max(abs(a-b) for a,b in zip(pixel,color))<32 for pixel in
-                   sample([(px,py) for px in range(x-15,x+15,2) for py in range(y-14,y+14,2)]))
-    return (contains(166,196,(33,150,243)) and contains(482,196,(76,175,80))
-        and contains(797,196,(244,67,54)) and contains(1113,196,(255,152,0)))
-wait_for(tools)
-click(157,197)
-time.sleep(1.8)
-click(27,30)
-time.sleep(.7)
-assert t.XTestFakeMotionEvent(d,-1,125,571,0)
-for _ in range(22):
-    for down in (1,0):
-        assert t.XTestFakeButtonEvent(d,5,down,0)
-    x.XSync(d,0)
-    time.sleep(.06)
-time.sleep(.7)
-# Two blue icons mark Approval Queue and Applications and Invitations.
-# The orange icon above them marks Check Manual Queue.
-points=[(px,py) for py in range(130,631,2) for px in range(13,110,2)]
-pixels=sample(points)
-def bands(condition):
-    rows=sorted({py for (px,py),rgb in zip(points,pixels) if condition(*rgb)})
-    result=[]
-    for y in rows:
-        if result and y-result[-1][-1]<=5:
-            result[-1].append(y)
+def tabs():
+    if dashboard():
+        return []
+    points=[(px,py) for py in range(61,91,2) for px in range(6,700,2)]
+    columns=sorted({px for (px,py),(r,g,b) in zip(points,sample(points))
+                    if r>159 and g>183 and b>190})
+    icons=[]
+    for px in columns:
+        if icons and px-icons[-1][-1]<12:
+            icons[-1].append(px)
         else:
-            result.append([y])
-    return [int(sum(b)/len(b)) for b in result if len(b)>=4]
-blue=bands(lambda r,g,b: r<100 and 100<g<202 and b>210)
-orange=bands(lambda r,g,b: r>220 and 100<g<200 and b<90)
-# The two export controls above Manual Queue may also be blue.
-if len(orange)==1:
-    blue=[y for y in blue if y>orange[0]]
-if len(orange)!=1 or len(blue)!=2 or not (62<blue[0]-orange[0]<112 and 24<blue[1]-blue[0]<54):
-    print("unexpected drawer",blue,orange)
-    sys.exit(0)
-click(116,blue[0])
-print("opened")
+            icons.append([px])
+    return [(group[0]+group[-1])//2 for group in icons if 10<=group[-1]-group[0]<=32]
+def queue():
+    icons=tabs()
+    if len(icons)!=3 or not all(95<y-x<220 for x,y in zip(icons,icons[1:])):
+        return False
+    # Empty rows use green check / verified icons. Error and loading states do not.
+    icon=sample([(px,py) for py in range(295,406,3) for px in range(605,675,3)])
+    return sum(g>124 and g-r>47 and g-b>41 for r,g,b in icon)>23
+wait_for(queue)
+index=int(sys.argv[1])
+if index:
+    click(tabs()[index],78)
+    time.sleep(.48)
+    wait_for(queue)
+click(1256,28)
+print("refreshed")
 X
 """
 )
 
 
-def credentialing(e):
+def record_queues(employee, responses):
+    """Install before grant delivery. The new page reads on entry."""
     from unittest.mock import patch
-
-    import check as lab
 
     from pilot import clinic
 
-    assert e.adapter.cfg.clinic_access == "credentialing"
-
-    completed = []
-    original = e.adapter.read
+    original = employee.adapter.read
 
     def record(path, query, bearer):
         response = original(path, query, bearer)
         if path == clinic.QUEUE and response[0] == 200:
-            completed.append(query.get("scope"))
+            responses.append(clinic.QUEUE_REQUESTS.index(query))
         return response
 
-    with patch.object(e.adapter, "read", new=record):
-        return check_queue(e, lab, completed)
+    return patch.object(employee.adapter, "read", new=record)
 
 
-def check_queue(e, lab, completed):
-    ready = invoke(e, ADMIN_QUEUE, args=["admin"], timeout=40)
-    if ready != "opened":
-        if not re.fullmatch(r"missing-[a-z_]+|unexpected drawer [0-9 ,\[\]]+", ready):
-            ready = "unknown state"
-        raise RuntimeError(
-            f"Check administrator navigation on VM {e.desk.vmid}: {ready[:100]}"
-        )
-    until = time.monotonic() + 12
-    while time.monotonic() < until:
-        rows = lab.db(
-            f"SELECT user_id,request_url LIKE '%scope=active%',request_url LIKE '%scope=pre_review%' FROM api_log WHERE client_id='{e.client}' AND method='GET' AND request_url LIKE '%/fhir/ProviderOnboarding?%'"
-        ).splitlines()
-        if len(rows) >= 2 and len(completed) >= 2:
-            break
-        time.sleep(0.25)
+def credentialing(e, completed):
+    import check as lab
+
+    assert e.adapter.cfg.clinic_access == "credentialing"
     uid = str(e.record["staff_id"])
-    assert sorted(completed) == ["active", "pre_review"], (
-        "completed queue responses",
-        len(completed),
-        "audit rows",
-        len(rows),
-    )
-    assert sorted(rows) == [uid + "\t0\t1", uid + "\t1\t0"], (
-        "queue receipts",
-        len(rows),
-    )
-    assert lab.db(
-        f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND user_id={uid} AND method='GET' AND request_url LIKE '%/fhir/LicenseVerification/access%'"
-    ) in ("2", "3")
+
+    def verify_receipts(expected):
+        until = time.monotonic() + 12
+        while time.monotonic() < until and len(completed) < len(expected):
+            time.sleep(0.1)
+        assert sorted(completed[:3]) == [0, 1, 2] and completed[3:] == expected[3:], (
+            "unexpected onboarding views",
+            completed,
+            expected,
+        )
+        rows = lab.db(
+            f"SELECT user_id,request_url LIKE '%state=ready_for_review%',request_url LIKE '%scope=pre_review%',request_url LIKE '%scope=active%' FROM api_log WHERE client_id='{e.client}' AND method='GET' AND request_url LIKE '%/fhir/ProviderOnboarding?%'"
+        ).splitlines()
+        receipts = ["1\t0\t0", "0\t1\t0", "0\t0\t1"]
+        assert sorted(rows) == sorted(uid + "\t" + receipts[i] for i in expected), (
+            "queue receipts",
+            len(rows),
+        )
+
+    # Check the automatic reads before the first user gesture. Each click
+    # must finish exactly one matching GET under the administrator's ID.
+    expected = [0, 1, 2]
+    verify_receipts(expected)
+    for index in range(3):
+        ready = invoke(e, ADMIN_QUEUE, args=[str(index)], timeout=32)
+        if ready != "refreshed":
+            raise RuntimeError(
+                f"Check credentialing tab {index + 1} on VM {e.desk.vmid}"
+            )
+        expected.append(index)
+        verify_receipts(expected)
     assert (
         lab.db(
-            f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND request_url LIKE '%/fhir/Patient?%'"
+            f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND user_id={uid} AND method='GET' AND request_url LIKE '%/fhir/LicenseVerification/access%'"
+        )
+        == "1"
+    )
+    assert (
+        lab.db(
+            f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND (request_url LIKE '%/fhir/Patient?%' OR request_url LIKE '%/fhir/WorkspaceSync%' OR (request_url LIKE '%/fhir/%' AND method <> 'GET'))"
         )
         == "0"
     )
@@ -503,6 +491,7 @@ def cleanup(e):
 
 
 def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
+    from contextlib import nullcontext
     from functools import partial
     from unittest.mock import patch
 
@@ -523,7 +512,14 @@ def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
         for e in participants
     }
     print("Verified Customizer provider for both private desktop sessions", flush=True)
-    with patch.object(manager, "verify_lease", partial(verify_lease, participants)):
+    responses = []
+    recorder = (
+        record_queues(b, responses) if b.adapter.cfg.clinic_access else nullcontext()
+    )
+    with (
+        recorder,
+        patch.object(manager, "verify_lease", partial(verify_lease, participants)),
+    ):
         try:
             together(a, b, lambda e: prepare(e, transport.edge.cert, *builds[e.client]))
             print(
@@ -558,10 +554,10 @@ def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
             together(a, b, status)
             if b.adapter.cfg.clinic_access:
                 left, _, ms = together(
-                    a, b, lambda e: search(e) if e is a else credentialing(e)
+                    a, b, lambda e: search(e) if e is a else credentialing(e, responses)
                 )
                 print(
-                    "PASS Flutter clinician search and two administrator queue views with separate audit identities, ms",
+                    "PASS Flutter clinician search and three administrator queues and refreshes with separate audit identities, ms",
                     ms,
                     flush=True,
                 )

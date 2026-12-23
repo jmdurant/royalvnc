@@ -131,12 +131,22 @@ def handshake(folder, name, trust):
     raise ValueError("Incomplete proxy handshake")
 
 
+def supported(before, after):
+    # The live single-clinic gateway has no per-guest clinic configuration.
+    # Appending a credentialing guest needs two independent private listeners.
+    guest = after.profiles()[-1]
+    return (
+        after.profiles()[:-1] == before.profiles()
+        and len(before.clinicians()) == 1
+        and bool(guest.application or guest.clinic_access == "credentialing")
+    )
+
+
 def review(root, routes, before, after, render, port):
     require(
         before.assignment == "https"
         and not before.application
-        and after.profiles()[:-1] == before.profiles()
-        and after.profiles()[-1].application
+        and supported(before, after)
         and type(port) is int
         and 1024 <= port <= 65535
     )
@@ -251,10 +261,7 @@ def check_gateway(edge, before, after, settings):
     require(
         os.getuid() == 1000
         and re.fullmatch("sha256:[0-9a-f]{64}", image)
-        and not before.additional_desktops
-        and after.profiles()[:-1] == before.profiles()
-        and after.profiles()[-1].application
-        and after.clinicians() == before.clinicians()
+        and supported(before, after)
         and digest(private_file(pilot.ROOT / "mac_gateway.py"))
         == settings["mac_gateway"]
         and len(Path("/proc/swaps").read_text().splitlines()) == 1
@@ -334,6 +341,9 @@ def check_gateway(edge, before, after, settings):
             folder.mkdir(mode=0o700)
             clinical = folder / "clinical"
             clinical.mkdir(mode=0o700)
+            listeners = runtime["clinical_routes"](site)
+            if listeners:
+                (clinical / "clinic.caddy").write_text(listeners)
             for name in ("employees.caddy", "proxy.crt"):
                 (folder / name).write_bytes(private_file(routes / name))
             (folder / "verify-local").write_text(runtime["PROBE"])

@@ -59,15 +59,18 @@ cd controller
 python3 -B proxy_source.py source >"$stage/report"
 if [[ $2 == stage ]]; then cat "$stage/report"; exit 0; fi
 phase=reader-check
-python3 -B - "$source_dir" "$2" "${@:3}" <<'PY'
+python3 -B - "$source_dir" "$edge" "$2" "${@:3}" <<'PY'
 import json,os,shutil,stat,subprocess,sys,tempfile
 from pathlib import Path
-root,mode=Path(sys.argv[1]),sys.argv[2]
-removed=sys.argv[3:]
+root,edge,mode=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
+removed=sys.argv[4:]
 if removed and mode!="current":
     sys.exit("Removal requires installed reader")
-if mode not in ("current","install") or root.resolve()!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode&0o077:
-    sys.exit("Unexpected controller")
+if mode not in ("current","install") or edge!=root.parent/"dod-private-edge":
+    sys.exit("Unexpected reader mode or location")
+for path in (root, root/"private", edge):
+    if path.resolve()!=path or not path.is_dir() or path.stat().st_uid!=os.getuid() or path.stat().st_mode&0o077:
+        sys.exit("Unexpected controller or edge directory")
 files=("deployment.py","pilot.py","proxy_check.py","retained_proxy.py","demo.py",
        "connector_redirect.py","proxy_source.py")
 def read(path):
@@ -76,24 +79,33 @@ def read(path):
             or info.st_mode&0o022 or info.st_nlink!=1):
         sys.exit("Unexpected controller file")
     return path.read_bytes()
-changed=[name for name in files if read(root/name)!=read(Path(name))]
+# The gateway has its own deployment reader and clinic route renderer.
+# Keep the two copies in sync without touching the mounted Caddy files.
+inputs=[(Path(name), root/name, name) for name in files]
+inputs.extend((Path("..")/name, edge/name, "edge-"+name)
+              for name in ("deployment.py","clinic_routes.py"))
+if read(edge/"render-routes")!=read(Path("../render-routes")):
+    sys.exit("Review the installed render-routes command separately")
+changed=[row for row in inputs if read(row[0])!=read(row[1])]
 if changed and mode!="install":
-    sys.exit("Different controller code")
+    sys.exit("Different controller or edge code")
 installed=[]
 if changed:
     candidate=json.loads(Path("../report").read_bytes())
     if not all(candidate["owners"].values()):
         sys.exit("Unassigned desktop")
     backup=Path(tempfile.mkdtemp(prefix="before-route-reader-",dir=root/"private"))
-    for name in changed:
-        compile(read(Path(name)),name,"exec")
-        shutil.copy2(root/name,backup/name)
+    for source,target,name in changed:
+        compile(read(source),name,"exec")
+        shutil.copy2(target,backup/name)
     print("Reader backup:",backup.name,file=sys.stderr)
 try:
-    for name in changed:
-        Path(name).chmod(0o600)
-        os.replace(name,root/name)
-        installed.append(name)
+    for source,target,name in changed:
+        source.chmod(0o600)
+        os.replace(source,target)
+        installed.append((target,name))
+    for target,name in installed:
+        compile(read(target),name,"exec")
     args=["after-removal", *removed] if removed else ["source"]
     result=subprocess.check_output([sys.executable,"-B","proxy_source.py",*args],cwd=root,timeout=18)
     verified=json.loads(result)
@@ -101,8 +113,8 @@ try:
         sys.exit("Missing Google membership")
     sys.stdout.buffer.write(result)
 except BaseException:
-    for name in reversed(installed):
-        os.replace(backup/name,root/name)
+    for target,name in reversed(installed):
+        os.replace(backup/name,target)
     raise
 PY
 """
