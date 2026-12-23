@@ -128,20 +128,34 @@ def application_pin(before, after, label, revision):
     future = after.site.profiles()
     check(
         future[:-1] == current
-        and future[-1].application
+        and (
+            future[-1].application
+            or future[-1].clinic_access == deployment.CREDENTIALING
+        )
         and future[-1].desktop == label,
         "Expected a single appended application",
     )
-    net = guest_network.GuestNetwork(after.site, label)
+    net = guest_network.GuestNetwork(after.site, label, staged=True)
     member = net.member
     (desk,) = (d for d in after.desks.values() if d.vmid == member.vmid)
     member.require_desk(desk)
     installation, _ = manager.application_boot(member, desk, CLONES)
     state = installation["state"]
+    key = asset(desk)
+    if member.clinic_access:
+        binding = after.clinic["bindings"][key]
+        check(
+            binding["clinic_access"] == deployment.CREDENTIALING
+            and binding["client_id"] == member.provider_client
+            and binding["google_id"] == after.access["bindings"][key]["google_id"]
+            and installation
+            == private(CLONES / str(member.vmid) / "credentialing.json"),
+            "Unexpected credentialing assignment",
+        )
+    else:
+        check(key not in after.clinic["bindings"], "Unexpected clinical binding")
     check(
-        state["revision"] == revision
-        and state["roster"] == after.fingerprint()
-        and asset(desk) not in after.clinic["bindings"],
+        state["revision"] == revision and state["roster"] == after.fingerprint(),
         "Unexpected application boot evidence",
     )
     return net, {
@@ -175,7 +189,7 @@ def verify_clone(net, pin):
         and fields["agent"] == "enabled=1",
         "Expected an unlocked secondary clone",
     )
-    if not pin["lab"] and m.application:
+    if not pin["lab"] and (m.application or m.clinic_access):
         import hashlib
 
         config = hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
@@ -248,6 +262,10 @@ def check_link(net, *, stopped=False):
 
 
 def services(net):
+    # No clinical socket, including during a reboot of an unassigned guest.
+    if net.staged:
+        port = net.member.controller_port
+        return [(port, f"127.0.0.1:{port}")]
     return guest_network.listeners(
         net.member, None if net.member.application else CLINIC
     )
@@ -282,6 +300,13 @@ def serve(net):
         notify()
         while not done.wait(2):
             check(all(p.poll() is None for p in net.proxies), "Relay exited")
+            if net.member.clinic_access and not net.staged:
+                # A rollback removes this member from the installed site.
+                # Stop the old relay. systemd re-resolves the staged pin.
+                site = deployment.load(deployment.MANAGER, owner=0)
+                check(
+                    net.member in site.profiles()[1:], "Credentialing route withdrawn"
+                )
     finally:
         net.stop_relays()
 

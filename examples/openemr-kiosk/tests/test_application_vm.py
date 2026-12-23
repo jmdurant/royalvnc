@@ -9,7 +9,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from maintenance.identity import asset
@@ -488,3 +488,78 @@ class CredentialingGuestTests(unittest.TestCase):
         ):
             with self.subTest(item.name), self.assertRaises(ValueError):
                 bundle.web_release(archive(item), "/clinical/")
+
+    def test_assigned_credentialing_relay_stops_when_roster_is_restored(self):
+        proxy = Mock()
+        proxy.poll.return_value = None
+        net = Mock(member=self.member, staged=False, proxies=[proxy])
+        with (
+            patch.object(network, "check_link"),
+            patch.object(network, "check_listeners"),
+            patch.object(network, "notify"),
+            patch.object(network.signal, "signal"),
+            patch.object(network.threading, "Event") as event,
+            patch.object(
+                network.deployment, "load", side_effect=[self.proposed, self.site]
+            ) as read,
+        ):
+            event.return_value.wait.return_value = False
+            with self.assertRaisesRegex(ValueError, "Credentialing route withdrawn"):
+                network.serve(net)
+            self.assertEqual(read.call_count, 2)
+            net.start_relays.assert_called_once_with(network.services(net))
+            net.stop_relays.assert_called_once_with()
+
+    def test_staged_credentialing_network_cannot_reach_clinic(self):
+        from pilot import guest_network
+
+        self.records.site = self.proposed
+        self.records.fingerprint = lambda: "a" * 64
+        before = SimpleNamespace(site=self.site)
+        revision = "7" * 24
+        receipt = {
+            "state": {"roster": self.records.fingerprint(), "revision": revision}
+        }
+        args = (before, self.records, self.member.desktop, revision)
+        with (
+            patch.object(manager, "application_boot", return_value=(receipt, {})),
+            patch.object(network, "private", return_value=receipt) as saved,
+        ):
+            net, pin = network.application_pin(*args)
+            self.assertEqual(pin["uuid"], self.desk.uuid)
+            self.assertEqual(pin["member"], self.member.fingerprint())
+            self.assertTrue(net.staged)
+            port = self.member.controller_port
+            self.assertEqual(network.services(net), [(port, f"127.0.0.1:{port}")])
+            assigned = guest_network.GuestNetwork(self.proposed, self.member.desktop)
+            self.assertEqual(
+                network.services(assigned)[1],
+                (
+                    self.member.clinic_port,
+                    str(network.CLINIC / f"{self.desk.vmid}.sock"),
+                ),
+            )
+            listen = f"LISTEN 0 32 {self.member.gateway}:{port} 0.0.0.0:*"
+            with patch.object(network, "output", return_value=listen) as read:
+                network.check_listeners(net)
+                with self.assertRaises(ValueError):
+                    network.check_listeners(assigned)
+                read.return_value += "\n" + listen.replace(
+                    f":{port} ", f":{self.member.clinic_port} "
+                )
+                with self.assertRaises(ValueError):
+                    network.check_listeners(net)
+                network.check_listeners(assigned)
+            for field, value in (
+                ("clinic_access", ""),
+                ("client_id", "wrong"),
+                ("google_id", "wrong"),
+            ):
+                with (
+                    patch.dict(self.binding, {field: value}),
+                    self.assertRaises(ValueError),
+                ):
+                    network.application_pin(*args)
+            saved.return_value = {}
+            with self.assertRaises(ValueError):
+                network.application_pin(*args)

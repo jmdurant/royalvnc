@@ -478,8 +478,7 @@ def main():
     release = request["release"]
     if member.clinic_access:
         check(
-            not request["managed"]
-            and isinstance(release, dict)
+            isinstance(release, dict)
             and set(release) == {"archive", "mount", "size", "tree", "service"}
             and type(release["size"]) is int
             and 0 < release["size"] <= 64 * 2**20

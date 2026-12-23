@@ -85,8 +85,6 @@ def run(args):
     release, archive = (
         credentialing(args.credentialing_release, member) if clinical else (None, b"")
     )
-    if clinical:
-        require(not args.managed_network)
     require(re.fullmatch(r"setup-[a-f0-9]{32}\.json", args.inventory))
     require(re.fullmatch("[a-f0-9]{24}", args.revision))
     require(args.begin is None or re.fullmatch("[a-f0-9]{64}", args.begin))

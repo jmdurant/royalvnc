@@ -87,6 +87,36 @@ The guest uses the saved NetBird peer and a temporary controller-only bridge. Th
 
 Verification starts the stopped guest without sending a new build. Require the original certificate fingerprint, the exact web file inventory, a local sign-in preflight for the configured mount, denial for an unrelated origin, no upstream clinic or default route and refusals from the broker for both access and sign-in. After shutdown the manager records `credentialing.json`, `application.json` and `verified-boot.json` beside the verified clone. The shared certificate check can read this evidence without waking the VM. Verify the current assignments with `python3 -B pilot/activate-roster check`. Keep the registration disabled through independent employee routing and recovery rehearsal.
 
+### Retain the inactive credentialing network
+
+After the temporary boot check, use the same checkout with the manager's networking tools updated. The review receipt and approved revision bind the inactive network to the exact release, identity, VM and desktop profile. The manager's installed roster determines whether a clinic relay is permitted. A pending assignment gets only the controller connection. Use the previous shell function and variables.
+
+```sh
+credentialing_network() {
+    python3 -B pilot/install-secondary-network "$1" "$LABEL" \
+        --candidate "$CANDIDATE" --revision "$REVISION"
+}
+credentialing_network install
+credentialing_network check
+credentialing_network restart
+credentialing_step verify --managed-network
+credentialing_step verify --managed-network --begin "$MANAGED_REVIEW"
+credentialing_network check
+python3 -B pilot/activate-roster check
+```
+
+Use the review digest from the first managed verification. Require the same source digest and certificate as the original cold boot. This second boot leaves the guest stopped with the manager bridge and relay running. Repeat `verify` with `--managed-network` while that network is installed. The temporary variant refuses existing pins. Use `credentialing_network stop` only on the stopped inactive guest to disable the network while retaining its pin. Use `install` to bring it back. Preserve the candidate, disabled registration, original profile, manager revision and clone receipts for boot and recovery.
+
+At a future coordinated release, keep the guest stopped and sign-ins held. After the manager and Mac have the candidate profile and the dedicated clinic socket is ready, rebuild this guest's network with the installed roster. Omit the candidate arguments. The ordinary `restart` command checks for the new listeners before stopping the old ones, so it cannot switch between these two configurations.
+
+```sh
+python3 -B pilot/install-secondary-network stop "$LABEL"
+python3 -B pilot/install-secondary-network install "$LABEL"
+python3 -B pilot/install-secondary-network check "$LABEL"
+```
+
+Require the controller and the guest's own clinic listener before release. For rollback under the hold, run the same `stop` command while the candidate is still installed. The relay also exits if the installed roster withdraws its assignment. Keep the new network disabled while restoring and verifying the original deployment. Release the original roster after it passes all checks. Only then, with all desktops drained, run `credentialing_network install` and `credentialing_network check` to restore controller-only access. Inactive installation refuses an active maintenance hold. The full switch and rollback still need a coordinated rehearsal.
+
 ### Check the administrator's first NetBird sign-in
 
 Use the retained Mac, the private candidate file and the review revision from the preceding steps. Run this before enrollment and again after the employee signs in. It works with the VM stopped and the registration disabled.
@@ -451,8 +481,8 @@ Use this with the [roster release procedure](#load-verify-and-release-an-applica
    launchctl bootstrap "$job" "$HOME/Library/LaunchAgents/com.desktopondemand.openemr.clinic.plist"
    ```
 
-5. **Check before release.** Verify `python3 -B pilot/check-employee-routes --installed`, signed-out redirects and clinic health. The shared sign-in path handles the browser and token endpoints. Each clinical VM has a separate API path. Candidate release checks the running primary bridge destination, socket set, owner, group, permissions and TLS response for each desktop as an unprivileged user. After release, sign in independently with both employees and verify their tiles, searches and audit identities. Suspend one and verify the other stays connected. The service can still identify a suspended registration for token cleanup on restart.
-6. **To roll back before release**, keep the hold, stop the two agents if running and restore the original manager files first. If the candidate may have been enabled, match the saved registration digests against that same rollback record and disable just the additions.
+5. **Check before release.** For a previously [staged credentialing network](#retain-the-inactive-credentialing-network), switch the listener set under the hold. Verify `python3 -B pilot/check-employee-routes --installed`, signed-out redirects and clinic health. The shared sign-in path handles the browser and token endpoints. Each clinical VM has a separate API path. Candidate release checks the running primary bridge destination, socket set, owner, group, permissions and TLS response for each desktop as an unprivileged user. After release, sign in independently with both employees and verify their tiles, searches and audit identities. Suspend one and verify the other stays connected. The service can still identify a suspended registration for token cleanup on restart.
+6. **To roll back before release**, keep the hold, stop the two agents if running and disable the added secondary network while the candidate is installed. Restore the original manager files before restoring the clients. If the candidate may have been enabled, match the saved registration digests against that same rollback record and disable just the additions.
 
    ```sh
    python3 -B pilot/activate-roster rollback "$REVISION" --original "$ORIGINAL"

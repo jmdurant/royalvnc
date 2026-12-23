@@ -238,8 +238,9 @@ def relay(namespace, address, port, upstream):
 
 
 class GuestNetwork:
-    def __init__(self, site, label):
+    def __init__(self, site, label, *, staged=False):
         self.member = secondary(site, label)
+        self.staged = staged
         vm = str(self.member.vmid)
         self.ns = "dodvm" + vm
         self.args = (

@@ -262,8 +262,9 @@ def managed_network(proposed, member, *, running):
     """Borrow only the enabled systemd network of the reviewed application."""
     vm = str(member.vmid)
     check(
-        member.application and member in proposed.profiles()[1:],
-        "Expected an application",
+        (member.application or member.clinic_access == deployment.CREDENTIALING)
+        and member in proposed.profiles()[1:],
+        "Expected an application or credentialing guest",
     )
     # Use the existing PVE daemon and node file, as in the enrollment review.
     # Spawning qm twice here temporarily consumes the manager's startup reserve.
@@ -277,6 +278,7 @@ def managed_network(proposed, member, *, running):
     check(
         active.node == socket.gethostname()
         and net.member == member
+        and net.staged
         and pin == expected
         and clone_record(member, api=employees.provider().api)
         == secondary_network.private(folder / "clone.json")

@@ -144,7 +144,7 @@ def main():
     p.add_argument(
         "--candidate",
         type=Path,
-        help="Reviewed site with one additional inactive application",
+        help="Reviewed site with one inactive application or credentialing guest",
     )
     p.add_argument("--revision", help="Matching staged employee revision")
     args = p.parse_args()
@@ -163,7 +163,10 @@ def main():
         future = proposed.profiles()
         if (
             future[:-1] != cfg.profiles()
-            or not future[-1].application
+            or not (
+                future[-1].application
+                or future[-1].clinic_access == deployment.CREDENTIALING
+            )
             or future[-1].desktop != args.label
         ):
             p.error("Expected one appended application with the selected label")
