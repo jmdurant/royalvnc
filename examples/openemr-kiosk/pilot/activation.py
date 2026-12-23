@@ -138,7 +138,10 @@ def check(site, desks, access, clinic, warm, scopes, proxy):
             binding = clinic["bindings"][asset(desks[grant])]
             require(
                 binding["client_id"] == member.provider_client
-                and set(binding) == {"client_id", "uuid", "secret", "google_id"}
+                and binding.get("clinic_access", "") == member.clinic_access
+                and set(binding)
+                == {"client_id", "uuid", "secret", "google_id"}
+                | ({"clinic_access"} if member.clinic_access else set())
             )
     selected = {}
     if warm is not None:
@@ -868,7 +871,8 @@ def dispatch(action, profile, revision, stream):
         uid = after.access["bindings"][asset(desk)]["google_id"]
         require(
             item["vmid"] == desk.vmid
-            and item["application"] == (member.application or "OpenEMR")
+            and item["application"] == member.title
+            and (member.application or item["group"] == member.staff_group)
             and item["email"] == desk.email
             and item["subject"] == hashlib.sha256(uid.encode("ascii")).hexdigest()
             and item["warm"] is (desk in after.selected)

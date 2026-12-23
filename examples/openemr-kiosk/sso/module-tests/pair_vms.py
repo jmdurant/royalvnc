@@ -67,7 +67,12 @@ if data["auth"] is None:
     assert request("GET","/_pilot/clinic")==200
     assert request("GET","/oauth2/default/scope-authorize-confirm")==403
     assert request("POST","/oauth2/default/token")==403
-    assert request("OPTIONS",search)==204
+    if data["credentialing"]:
+        assert request("OPTIONS",search)==403
+        assert request("OPTIONS","/apis/default/fhir/LicenseVerification/access")==204
+        assert request("OPTIONS","/apis/default/fhir/ProviderOnboarding?attention=true&scope=active&limit=100")==204
+    else:
+        assert request("OPTIONS",search)==204
     assert request("GET",search)==403
     print("ready")
 else:
@@ -198,6 +203,9 @@ class Guests:
         self.cert = cert
         self.desks = {e.address: e.desk for e in employees}
         self.profiles = {e.address: e.adapter.cfg.fingerprint() for e in employees}
+        self.credentialing = {
+            e.address for e in employees if e.adapter.cfg.clinic_access
+        }
         self.search_ms = {address: [] for address in self.desks}
 
     def query(self, address, auth=None):
@@ -208,6 +216,7 @@ class Guests:
             "id": str(desk.vmid),
             "uuid": desk.uuid,
             "profile": self.profiles[address],
+            "credentialing": address in self.credentialing,
             "prefix": PREFIX,
             "program": GUEST,
         }

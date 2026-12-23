@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 case "${1:-}" in
-    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers) ;;
-    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers [kit-directory]" >&2; exit 2 ;;
+    --check|--module|--current|--assigned|--prepare-clinic|--search-only|--credentialing|--credentialing-edge|--credentialing-browsers|--retained-credentialing|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers) ;;
+    *) echo "Usage: $0 --check|--module|--current|--assigned|--prepare-clinic|--search-only|--credentialing|--credentialing-edge|--credentialing-browsers|--retained-credentialing|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers [kit-directory]" >&2; exit 2 ;;
 esac
 [ "$#" -le 2 ] || exit 2
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -37,7 +37,7 @@ export COMPOSER_DISABLE_NETWORK=1
 driver="$here/run-lab"
 scopes=oauth-client-profiles.json
 case "$1" in
-    --search-only|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers)
+    --search-only|--credentialing|--credentialing-edge|--credentialing-browsers|--retained-credentialing|--retained-pair|--pair|--pair-edge|--pair-vms|--pair-browsers)
         : "${DOD_SEARCH_CANDIDATE:?Set the absolute path to the isolated search-only candidate}"
         [[ "$DOD_SEARCH_CANDIDATE" == /* ]] || exit 2
         scopes="$DOD_SEARCH_CANDIDATE/oauth-client-profiles.json"

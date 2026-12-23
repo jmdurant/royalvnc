@@ -140,7 +140,7 @@ function field(title,id,hint) {
  return [wrap,select];
 }
 function available(person,machine) {
- return person.available && (!machine.clinical || person.clinical) && !model.machines.some(m=>m.assigned && m.email===person.email &&
+ return person.available && (!machine.clinical || (machine.credentialing ? person.credentialing : person.clinical)) && !model.machines.some(m=>m.assigned && m.email===person.email &&
    ((machine.clinical && m.clinical) || m.title.toLowerCase()===machine.title.toLowerCase()));
 }
 function update(){
@@ -232,6 +232,7 @@ function render(data) {
    for (const title of p.groups) groups.append(el('span',title,'group'));
    item.append(el('strong',p.email),groups);
    if(!p.available) item.append(el('p','Additional assignments unavailable.','hint'));
+   else if(p.credentialing) item.append(el('p','Eligible for read-only credentialing review.','hint'));
    else if(!p.clinical) item.append(el('p','Eligible for nonclinical review only.','hint'));
    $('staff').append(item);
  }
@@ -295,7 +296,7 @@ $('save').onclick=async()=>{
    if(result.can_stage) {
      pending={revision:result.revision};
      $('new-clients').hidden=!preparing.length;
-     $('new-clients').textContent=preparing.length?'OpenEMR will prepare a disabled client for each listed clinical desktop ('+preparing.join(', ')+'). The manager will receive its credentials over SSH.':'';
+     $('new-clients').textContent=preparing.length?'OpenEMR will prepare a disabled client for each listed OpenEMR desktop ('+preparing.join(', ')+'). The manager will receive its credentials over SSH.':'';
      for(const row of rows) {
        const li=el('li');
        li.append(row);$('additions').append(li);

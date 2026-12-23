@@ -99,6 +99,9 @@ class Workspace:
             Path(__file__).resolve().parents[1] / "launcher/launch.html"
         ).read_bytes()
 
+    def credentialing(self, desk):
+        return self.handoff and self.handoff.bindings.get(asset(desk), {}).get("clinic_access") == "credentialing"
+
     def refusal(self, desk, *, preparing=False):
         if changing(self.holds):
             return "503 Service Unavailable"
@@ -187,7 +190,8 @@ class Workspace:
                     return reply("403 Forbidden", ACCESS_HELP)
                 if len(choices) == 1:
                     return reply("302 Found", extra=[("Location", f"https://{choices[0].host}/workspace")])
-                return reply("200 OK",chooser(choices))
+                review = {d.host for d in choices if self.credentialing(d)}
+                return reply("200 OK", chooser(choices, credentialing=review))
             desk = self.targets.get((email,env.get("HTTP_HOST")))
             expected = desk.proxy if desk else None
             if desk and self.embedded:
@@ -276,6 +280,14 @@ class Workspace:
                 page = re.sub(rb"OpenEMR (?:workspace|lab)", lambda _: name, self.page)
                 return reply("200 OK", page.replace(
                     b'<html lang="en">', b'<html lang="en" data-application="' + name + b'">'
+                ))
+            if self.credentialing(desk):
+                # This is still an authenticated OpenEMR handoff.
+                if b"dataset.clinicAccess" not in self.page:
+                    return reply("503 Service Unavailable")
+                page = re.sub(rb"OpenEMR (?:workspace|lab)", b"Credentialing", self.page)
+                return reply("200 OK", page.replace(
+                    b'<html lang="en">', b'<html lang="en" data-clinic-access="credentialing">'
                 ))
             return reply("200 OK", self.page)
         if (

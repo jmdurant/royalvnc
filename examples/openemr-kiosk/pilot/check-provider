@@ -7,7 +7,7 @@ import re
 import tarfile
 from pathlib import Path
 
-from deployment import load
+from deployment import CREDENTIAL_SCOPES, load
 
 
 def verify(kit, cfg):
@@ -33,6 +33,22 @@ def verify(kit, cfg):
             (compiled,) = [m for m in archive if m.name == prefix + entry]
             if not compiled.isfile() or compiled.size < 1:
                 raise ValueError("Missing compiled provider asset")
+        if cfg.clinic_access:
+            manifest = json.loads((kit / "oauth-client-profiles.json").read_bytes())
+            if manifest["provider"]["scopes"] != [*CREDENTIAL_SCOPES, "offline_access"]:
+                raise ValueError("Expected only the credentialing scope contract")
+            # The generated contract is compiled into both browser targets.
+            # A different manifest beside a stale web archive cannot fix it.
+            for name in ("main.dart.js", "main.dart.wasm"):
+                (item,) = [m for m in archive if m.name == prefix + name]
+                compiled = archive.extractfile(item).read()
+                resources = set(
+                    re.findall(rb"user/[A-Za-z0-9_-]+\.(?:read|write)", compiled)
+                )
+                if resources != {
+                    s.encode() for s in CREDENTIAL_SCOPES if s.startswith("user/")
+                }:
+                    raise ValueError("Unexpected compiled credentialing permissions")
         config = json.loads(read("assets/assets/config.json"))
         page = read("index.html")
         handoff = read(".dod-handoff")

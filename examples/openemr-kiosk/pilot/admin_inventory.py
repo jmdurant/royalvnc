@@ -132,6 +132,7 @@ def compare_roster(
         data["employees"],
         {"bindings": access},
         {"bindings": clinic},
+        site=current,
     )
     existing = {d.host: d for d in desks.values()}
     changes_by_label = {c["label"]: c for c in changes}
@@ -173,7 +174,8 @@ def compare_roster(
             item["state"] == "Planned"
             and item["vmid"] == m.vmid
             and item["netbird_group"] == m.tester_group
-            and item["application"] == (m.application or "OpenEMR")
+            and item["application"] == m.title
+            and (m.application or item["group"] == m.staff_group)
             and item["email"] == employee["email"]
             and item["warm"] is employee["warm"]
             and verified[item["email"]]
@@ -309,7 +311,7 @@ def stage_additions(command, cfg, desks, access, clinic, selected):
         if m.application:
             user.update(host=host, application=m.application)
         else:
-            require(item["group"] == "Clinicians")
+            require(item["group"] == m.staff_group)
             if m.desktop in supplied:
                 require(item.get("prepare_client") is True)
                 verify_registration(m, supplied[m.desktop])

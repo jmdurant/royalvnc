@@ -62,6 +62,12 @@ let session, timer, deadline, leaseDeadline, token, lastRelease, signInStarted, 
 let clinicalSession = false;
 const workspace = location.pathname.replace(/\/$/, '') === '/workspace';
 const application = document.documentElement.dataset.application;
+const credentialing = document.documentElement.dataset.clinicAccess === 'credentialing';
+const desktopName = credentialing ? 'Credentialing' : (application || 'OpenEMR');
+if (credentialing) {
+    get('#media').hidden = true;
+    get('#begin').textContent = 'Open Credentialing';
+}
 if (application) {
     get('#progress').children[2].hidden = true;
     get('#media').hidden = true;
@@ -135,7 +141,7 @@ async function prepare(signal) {
     }
     throw signal.reason;
 }
-function reset(message, title, action = application ? 'Open ' + application : 'Open desktop') {
+function reset(message, title, action = application || credentialing ? 'Open ' + desktopName : 'Open desktop') {
     opening?.abort();
     stopOpening();
     signInStarted = null;
@@ -177,11 +183,12 @@ function loginStatus(state) {
     }
 }
 function display(media) {
+    if (credentialing) media = false;
     // Recreate the document so pending permissions and live tracks are
     // discarded together. A screen-only viewer cannot request either input.
     get('iframe')?.remove();
     const view = document.createElement('iframe');
-    view.title = 'Remote ' + (application || 'OpenEMR') + ' desktop';
+    view.title = 'Remote ' + desktopName + ' desktop';
     view.dataset.media = String(media);
     view.allow = media
         ? "camera 'self'; microphone 'self'; autoplay 'self'; fullscreen 'self'"
@@ -327,7 +334,7 @@ async function openDesktop(returning) {
                 return;
             }
         }
-        stage(3, 'Opening the ' + (application || 'OpenEMR') + ' desktop…');
+        stage(3, 'Opening the ' + desktopName + ' desktop…');
         const response = await request('begin', '/open', limit(45000));
         if (!response.ok) throw Error();
         const grant = await response.json();

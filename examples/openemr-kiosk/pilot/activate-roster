@@ -27,6 +27,8 @@ def changes(review, revision, cfg):
         need(item["state"] == "Planned")
         if item["application"] == "OpenEMR":
             need(who["clinical"] and item["group"] == "Clinicians")
+        elif item["application"] == "Credentialing":
+            need(who["credentialing"] and item["group"] == "Administrators")
     return choices
 
 
@@ -309,8 +311,7 @@ def run(args):
                 need(
                     all(
                         any(
-                            m.vmid == r["vmid"]
-                            and (m.application or "OpenEMR") == r["application"]
+                            m.vmid == r["vmid"] and m.title == r["application"]
                             for m in cfg.profiles()
                         )
                         for r in rows

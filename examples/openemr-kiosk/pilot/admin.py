@@ -109,6 +109,7 @@ def person(row):
         "groups": sorted(groups),
         # Match the retained OpenEMR provider policy in Clinic.registration().
         "clinical": row["authorized"] and groups == ["Clinicians"],
+        "credentialing": not row["authorized"] and groups == ["Administrators"],
     }
 
 
@@ -153,7 +154,7 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
             if m.application:
                 need(row["staff"] is None)
             elif who and (
-                not who["clinical"]
+                not who["credentialing" if m.clinic_access else "clinical"]
                 or who["key"] != digest([identity(row["staff"]), email])
             ):
                 who = None
@@ -176,7 +177,8 @@ def snapshot(current, report, linked, candidate=None, *, manage=False):
         machines.append(
             {
                 "vmid": m.vmid,
-                "title": m.application or "OpenEMR",
+                "title": m.title,
+                "credentialing": bool(m.clinic_access),
                 "label": m.desktop,
                 "group": m.tester_group,
                 "clinical": not m.application,
@@ -247,7 +249,10 @@ def selection(model, request):
         need(pair not in titles and change["group"] in p["groups"])
         titles.add(pair)
         if m["clinical"]:
-            need(p["clinical"] and email not in clinical)
+            need(
+                p["credentialing" if m["credentialing"] else "clinical"]
+                and email not in clinical
+            )
             clinical.add(email)
         proposals.append(
             {

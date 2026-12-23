@@ -22,6 +22,8 @@ async function test(browser, name, options, title, message) {
     const context = await browser.createBrowserContext();
     const page = await context.newPage();
     const entry = options.direct ? '/open' : '/workspace';
+    const source = options.credentialing ? pageSource.toString().replace(
+        '<html lang="en">', '<html lang="en" data-clinic-access="credentialing">') : pageSource;
     const requests = [], errors = [], statusTimes = [];
     let pending;
     page.on('pageerror', error => errors.push(error.message));
@@ -37,7 +39,7 @@ async function test(browser, name, options, title, message) {
         const reply = (status, data) => req.respond({status, contentType:'application/json',
             body:data && JSON.stringify(data)});
         if (req.method() === 'GET') {
-            if (route === entry) return req.respond({status:200, contentType:'text/html', headers, body:pageSource});
+            if (route === entry) return req.respond({status:200, contentType:'text/html', headers, body:source});
             if (route === '/') return req.respond({status:200, contentType:'text/html',
                 body:options.silent ? 'idle' : viewer(options.slowPong ? 1400 : 0, options.streamLost ? 1 : null)});
             return req.abort();
@@ -147,6 +149,13 @@ async function test(browser, name, options, title, message) {
             return;
         }
         if (!options.bind) await page.waitForSelector('iframe', {visible:true});
+        if (options.credentialing) {
+            assert.equal(await page.$eval('#media',button=>button.hidden),true);
+            assert.equal(await page.$eval('iframe',frame=>frame.dataset.media),'false');
+            assert.match(await page.$eval('iframe',frame=>frame.allow),/camera 'none'; microphone 'none'/);
+            assert.equal(await page.$eval('iframe',frame=>frame.title),'Remote Credentialing desktop');
+            assert(requests.some(([route])=>route==='/workspace/bind'));
+        }
         assert.equal(page.url(), origin + entry);
         if (options.handoff) {
             await page.waitForSelector('#login', {visible:true});
@@ -261,6 +270,7 @@ async function test(browser, name, options, title, message) {
             ['bind-refused', {bind:403, end:204}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
             ['handoff-failed', {handoff:'failed', end:204, phone:true, reopen:true}, 'OpenEMR sign-in didn’t finish', /desktop is closed/],
             ['handoff-unconfirmed', {handoff:'failed', end:503}, 'Desktop disconnected', /couldn’t confirm/],
+            ['credentialing', {credentialing:true, handoff:'delivered', end:204}, 'Your desktop is closed', /Thanks/],
             ['delivered', {handoff:'delivered', end:204}, 'Your desktop is closed', /Thanks/],
             ['goodbye', {end:204, reopen:true}, 'Your desktop is closed', /Thanks/],
             ['unconfirmed', {end:503}, 'Desktop disconnected', /couldn’t confirm/],

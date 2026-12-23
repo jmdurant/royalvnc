@@ -43,6 +43,16 @@ def gateway_address(value, platform=""):
     return address
 
 
+CREDENTIALING = "credentialing"
+CREDENTIAL_SCOPES = (
+    "openid",
+    "api:oemr",
+    "api:port",
+    "api:fhir",
+    "user/LicenseVerification.read",
+    "user/ProviderOnboarding.read",
+)
+QUEUE = "/apis/default/fhir/ProviderOnboarding"
 CLINIC_READ_PATHS = (
     "/apis/default/fhir/Patient",
     "/apis/default/fhir/LicenseVerification/access",
@@ -56,6 +66,13 @@ class Desktop:
     guest_ip: str
     provider_client: str
     tester_group: str
+
+
+@dataclass(frozen=True)
+class Credentialing(Desktop):
+    """A dedicated read-only administrator client with its own callback."""
+
+    clinic_access: str
 
 
 @dataclass(frozen=True)
@@ -108,6 +125,7 @@ class Deployment:
     application: str = ""
     controller_transport: str = "tailscale"
     platform_ip: str = ""
+    clinic_access: str = ""
 
     def __post_init__(self):
         for name, value in vars(self).items():
@@ -143,6 +161,13 @@ class Deployment:
             and (self.controller == self.manager or len(self.controller) > 58)
         ):
             raise ValueError("Select a separate controller and a supported transport")
+        if self.clinic_access and (
+            self.clinic_access != CREDENTIALING
+            or self.assignment != "https"
+            or self.application
+            or self.additional_desktops
+        ):
+            raise ValueError("Expected a dedicated HTTPS credentialing desktop")
         if self.application:
             if (
                 self.assignment != "https"
@@ -152,7 +177,7 @@ class Deployment:
                     r"[A-Za-z0-9][A-Za-z0-9 &._-]{0,47}", self.application
                 )
                 or self.application.strip() != self.application
-                or self.application.casefold() == "openemr"
+                or self.application.casefold() in ("openemr", CREDENTIALING)
             ):
                 raise ValueError(
                     "Expected a named application without clinical credentials"
@@ -224,10 +249,12 @@ class Deployment:
                 self.assignment != "https"
                 or len(self.additional_desktops) >= MAX_DESKTOPS
                 or not all(
-                    type(d) in (Desktop, Application) for d in self.additional_desktops
+                    type(d) in (Desktop, Application, Credentialing)
+                    for d in self.additional_desktops
                 )
                 or any(
-                    type(d) is Application and not d.application
+                    (type(d) is Application and not d.application)
+                    or (type(d) is Credentialing and d.clinic_access != CREDENTIALING)
                     for d in self.additional_desktops
                 )
             ):
@@ -291,6 +318,18 @@ class Deployment:
         if self.application:
             raise ValueError("Expected the manager profile for the clinic")
         return tuple(m for m in self.profiles() if not m.application)
+
+    @property
+    def title(self):
+        return self.application or (
+            "Credentialing" if self.clinic_access else "OpenEMR"
+        )
+
+    @property
+    def staff_group(self):
+        if self.application:
+            raise ValueError("This application has no OpenEMR client")
+        return "Administrators" if self.clinic_access else "Clinicians"
 
     def clinic_route(self):
         self.clinic_socket("api")
@@ -387,6 +426,8 @@ class Deployment:
             del data["additional_desktops"]
         if not self.application:
             del data["application"]
+        if not self.clinic_access:
+            del data["clinic_access"]
         # Preserve installed assignment and route fingerprints on remote sites.
         if self.controller_transport == "tailscale":
             del data["controller_transport"]
@@ -405,6 +446,7 @@ class Deployment:
             "clinic": self.local_clinic if loopback else self.origin("clinic"),
             "client": self.provider_client,
             "google_return": self.plan()["google"]["clinic"],
+            **({"clinic_access": self.clinic_access} if self.clinic_access else {}),
         }
 
     def plan(self):
@@ -465,7 +507,7 @@ class Deployment:
             plan["desktops"] = [
                 {
                     "authority": m.assigned("desktop"),
-                    "application": m.application or "OpenEMR",
+                    "application": m.title,
                     "callback": None if m.application else m.callback(),
                     "provider_client": m.provider_client or None,
                     "vmid": m.vmid,
@@ -501,6 +543,7 @@ def parse(data):
     data = data.copy()
     additional = data.pop("additional_desktops", [])
     data.setdefault("application", "")
+    data.setdefault("clinic_access", "")
     data.setdefault("controller_transport", "tailscale")
     data.setdefault("platform_ip", "")
     if data.keys() != Deployment.__annotations__.keys() - {"additional_desktops"}:
@@ -512,7 +555,9 @@ def parse(data):
     rows = []
     for row in additional:
         cls = Application if "application" in row else Desktop
-        if row.keys() != cls.__annotations__.keys():
+        if "clinic_access" in row:
+            cls = Credentialing
+        if row.keys() != cls.__dataclass_fields__.keys():
             raise ValueError("Expected desktop settings only")
         rows.append(cls(**row))
     return Deployment(**data, additional_desktops=tuple(rows))

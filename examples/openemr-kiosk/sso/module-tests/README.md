@@ -44,6 +44,41 @@ run_clinic_pair() {
 run_clinic_pair --pair
 ```
 
+### Test a clinician and a credentialing administrator
+
+Use the function above. Set `DOD_PROVIDER_REPO` to an absolute path to the app repository containing the provider module installation sources at the saved revision. The checks use an installation made from the pinned archive in a fresh private directory each time. The workspace SSO module reads actual OpenEMR staff records. Google and Directory replies are synthetic. No employee Google account is involved.
+
+```sh
+export DOD_PROVIDER_REPO="$APP_REPO"
+run_clinic_pair --credentialing
+run_clinic_pair --retained-credentialing
+run_clinic_pair --credentialing-edge
+```
+
+The first exercise overlaps a clinician search and the administrator capability check, reads three empty queue views and removes the administrator role. Require both token record types revoked, old bearer denied and another successful clinician search. The second exercises disabled registration, activation, rollback, service restarts and removal after staff deactivation. Set `DOD_PAIR_ADMIN_CHROME=1` with Chrome and Puppeteer configured to exercise the actual operator page. The last command adds the [isolated Caddy controller](#test-the-private-proxy-with-two-clinicians).
+
+For both Dart targets use the [paired Flutter instructions](#exercise-both-flutter-desktops-against-the-empty-clinic). Keep the original clinician builds. Select the identical Flutter SDK on PATH and set `DOD_CREDENTIALING_RELEASES` to a **new** absolute path. Run the builder once. The extracted source and scope manifest are separate from the application's checkout. Use the same `DOD_PAIR_NSS`, `DOD_PAIR_RELEASES`, `A` and `B` as for the clinician pair.
+
+```sh
+export DOD_CREDENTIALING_RELEASES
+uv run --offline --no-project --python 3.13 python -B tests/clinic_provider.py \
+    --credentialing "$APP_REPO" "$DOD_CREDENTIALING_RELEASES"
+(
+    set -eu
+    clinic_guests start "$A" "$B"
+    trap 'clinic_guests stop "$A" "$B"' EXIT
+    clinic_guests check "$A" "$B"
+    export DOD_PAIR_VMS="$A,$B"
+    uv run --offline --no-project --python 3.13 --with cryptography --with boto3 \
+        --with google-auth --with requests python -B sso/module-tests/pair_flutter.py --cache-credentialing
+    run_clinic_pair --credentialing-browsers
+    export DOD_PAIR_VMS="$B,$A"
+    run_clinic_pair --credentialing-browsers
+)
+```
+
+Use only the isolated clinic clones and the test issuer. Expect both orders to show the correct staff identities, both attention queues logged under the administrator, a clinician search after administrator logout and separate profile cleanup. Flutter compares its compiled permissions with the grant on every handoff. A cached patient search release cannot double as a credentialing release even where the same client name and home screen appear in both exercises. See the [role policy](../../pilot/EMPLOYEES.md#assign-a-read-only-credentialing-desktop).
+
 ### Rehearse the retained clinic with two registrations
 
 Use the same private kit, search candidate and function above. Run this independently of the guest and edge drills.

@@ -119,6 +119,89 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admin.selection(model, req)
 
+    def test_credentialing_requires_an_exclusive_nonprovider_assignment(self):
+        reviewer = deployment.Credentialing(
+            **vars(self.clinic), clinic_access=deployment.CREDENTIALING
+        )
+        self.cfg = replace(self.site, additional_desktops=(reviewer, self.app))
+        model = self.model()
+        self.assertTrue(model["machines"][1]["credentialing"])
+        request = self.request(model, 2, 1, "Administrators")
+        self.assertEqual(
+            admin.selection(model, request)[0]["application"], "Credentialing"
+        )
+        for index, group in [
+            (1, "Clinicians"),
+            (3, "Administrators"),
+            (4, "Clinicians"),
+        ]:
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                admin.selection(model, self.request(model, index, 1, group))
+        for edit in (
+            {"authorized": True},
+            {"groups": ["Administrators", "Clinicians"]},
+        ):
+            with patch.dict(self.people[2], edit), self.assertRaises(ValueError):
+                changed = self.model()
+                admin.selection(changed, self.request(changed, 2, 1, "Administrators"))
+        report = dict(
+            self.report,
+            site=json.loads(json.dumps(self.cfg.settings())),
+            rows=[
+                self.existing,
+                dict(
+                    self.existing,
+                    vmid=reviewer.vmid,
+                    email=self.people[2]["email"],
+                    staff=self.people[2]["uuid"],
+                    uuid=str(uuid4()),
+                ),
+                dict(
+                    self.existing,
+                    vmid=self.app.vmid,
+                    email=self.people[0]["email"],
+                    staff=None,
+                    uuid=str(uuid4()),
+                ),
+            ],
+        )
+
+        def state():
+            return admin.snapshot(self.cfg, report, self.people)["machines"][1]["state"]
+
+        self.assertEqual(state(), "Assigned")
+        with patch.dict(self.people[2], authorized=True):
+            self.assertEqual(state(), "Check staff link")
+
+    def test_credentialing_is_an_explicit_profile_and_cannot_be_named_into_existence(
+        self,
+    ):
+        profile = json.loads(json.dumps(self.cfg.settings()))
+        for value in ("", "Clinical", "admin", True):
+            with self.assertRaises(ValueError):
+                deployment.parse(
+                    {
+                        **profile,
+                        "additional_desktops": [
+                            dict(vars(self.clinic), clinic_access=value)
+                        ],
+                    }
+                )
+        with self.assertRaises(ValueError):
+            replace(
+                self.site,
+                additional_desktops=(replace(self.app, application="CrEdEnTiAlInG"),),
+            )
+        profile["additional_desktops"][0]["clinic_access"] = "credentialing"
+        site = deployment.parse(profile)
+        self.assertEqual(site.profiles()[0], self.site)
+        self.assertNotEqual(site.fingerprint(), self.cfg.fingerprint())
+        self.assertNotIn("clinic_access", self.site.clinic_settings())
+        self.assertEqual(
+            site.clinicians()[1].clinic_settings()["clinic_access"], "credentialing"
+        )
+        self.assertEqual(site.clinicians()[1].staff_group, "Administrators")
+
     def test_disallow_duplicate_links_and_mismatched_uuid(self):
         with self.assertRaises(ValueError):
             admin.snapshot(

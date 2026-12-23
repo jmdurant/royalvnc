@@ -15,6 +15,13 @@ live=0
 retained=0
 pair=0
 retained_pair=0
+credentialing=0
+if [ "${1:-}" = --retained-credentialing ]; then
+    : "${DOD_PROVIDER_REPO:?Set the reviewed app-flutter-openemr checkout}"
+    credentialing=1
+    shift
+    set -- --retained-pair "$@"
+fi
 if [ "${1:-}" = --retained-pair ]; then
     shift
     [[ "$#" -ge 3 && "$1" != --* ]] || exit 2
@@ -24,6 +31,21 @@ if [ "${1:-}" = --retained-pair ]; then
     export DOD_LAB_EMAIL=one@example.invalid
 fi
 unset DOD_PAIR_EDGE DOD_PAIR_FLUTTER
+if [ "${1:-}" = --credentialing ] || [ "${1:-}" = --credentialing-edge ]; then
+    if [ "$1" = --credentialing-edge ]; then export DOD_PAIR_EDGE=1; fi
+    : "${DOD_PROVIDER_REPO:?Set the reviewed app-flutter-openemr checkout}"
+    credentialing=1
+    unset DOD_PAIR_VMS
+    shift
+    set -- --pair "$@"
+fi
+if [ "${1:-}" = --credentialing-browsers ]; then
+    : "${DOD_CREDENTIALING_RELEASES:?Set the administrator release directory}"
+    : "${DOD_PROVIDER_REPO:?Set the reviewed app-flutter-openemr checkout}"
+    credentialing=1
+    shift
+    set -- --pair-browsers "$@"
+fi
 if [ "${1:-}" = --pair-browsers ]; then
     : "${DOD_PAIR_RELEASES:?Set the paired Customizer releases directory}"
     : "${DOD_PAIR_NSS:?Set DOD_PAIR_NSS to the libnss3-tools Debian archive on the manager}"
@@ -147,6 +169,7 @@ fi
 cp "$here/seed.php" .
 if [ "$retained_pair" = 1 ]; then
     touch retained-clinic retained-drill
+    if [ "$credentialing" = 1 ]; then touch credentialing-lab; fi
     python3 -B "$here/retained-pair.py" prepare
 elif [ "$retained" = 0 ]; then
     cp "$here/transport.php" .
@@ -273,6 +296,7 @@ phase=seed
 if [ "$pair" = 1 ]; then
     [[ "$live" = 0 && "$retained" = 0 && -f mounted ]]
     touch pair-lab
+    if [ "$credentialing" = 1 ]; then touch credentialing-lab; fi
     lab_php seed.php >seed.log 2>&1
     phase=pair
     lab_php "$here/seed-pair.php"

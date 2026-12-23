@@ -47,6 +47,26 @@ CONSENT = OAUTH + "scope-authorize-confirm"
 SUBMIT = OAUTH + "device/code"
 TOKEN = OAUTH + "token"
 SEARCH, PRIVILEGED = deployment.CLINIC_READ_PATHS
+QUEUE = deployment.QUEUE
+QUEUE_REQUESTS = (
+    {"state": "ready_for_review", "limit": "100"},
+    {"attention": "true", "scope": "pre_review", "limit": "100"},
+    {"attention": "true", "scope": "active", "limit": "100"},
+)
+
+
+def credentialing(cfg):
+    return getattr(cfg, "clinic_access", "") == deployment.CREDENTIALING
+
+
+def allowed_read(cfg, path, query):
+    if path == PRIVILEGED:
+        return not query
+    if credentialing(cfg):
+        return path == QUEUE and query in QUEUE_REQUESTS
+    return path == SEARCH and query == {"name": "labtest", "_count": "50"}
+
+
 # This origin is fixed by the guest's loopback-only application server.
 GUEST = "http://127.0.0.1:8765"
 FORM = "application/x-www-form-urlencoded"
@@ -367,7 +387,11 @@ class Clinic:
         self.web = web
         self.fixture = fixture
         self.db_socket = LAB / "mysql.sock"
-        self.scope = (LAB / "scopes").read_text().strip()
+        self.scope = (
+            " ".join(deployment.CREDENTIAL_SCOPES)
+            if credentialing(cfg)
+            else (LAB / "scopes").read_text().strip()
+        )
         self.uid = uid
         email = fixture["staffEmail"]
         require(fixture["callback"] == cfg.callback() and email.count("@") == 1)
@@ -431,10 +455,14 @@ class Clinic:
         def digest(value):
             return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
+        role = "Administrators" if credentialing(self.cfg) else "Clinicians"
+        provider = int(not credentialing(self.cfg))
         sql = f"""
         START TRANSACTION READ ONLY;
         SELECT COUNT(*) = 1
-          AND MIN(g.name = 'Clinicians') = 1
+          AND MIN(g.name = '{role}') = 1
+          AND ({provider}=1 OR (SELECT COUNT(*) FROM modules
+              WHERE mod_directory='oe-module-provider-sync' AND mod_active=1 AND sql_run=1)=1)
           AND (SELECT COUNT(*) FROM users WHERE google_signin_email =
                (SELECT google_signin_email FROM users WHERE id={staff})) = 1
           AND (SELECT COUNT(*) FROM modules WHERE mod_directory='oe-module-workspace-sso'
@@ -446,7 +474,7 @@ class Clinic:
         JOIN gacl_groups_aro_map m ON m.aro_id=a.id
         JOIN gacl_aro_groups g ON g.id=m.group_id
         JOIN oauth_clients c ON SHA2(c.client_id,256)='{digest(self.cfg.provider_client)}'
-        WHERE u.id={staff} AND u.active=1 AND u.authorized=1
+        WHERE u.id={staff} AND u.active=1 AND u.authorized={provider}
           AND SHA2(LOWER(HEX(u.uuid)),256)='{digest(self.fixture["uuid"].replace("-", ""))}'
           AND SHA2(u.google_signin_email,256)='{digest(self.fixture["staffEmail"])}'
           AND c.is_enabled=1 AND c.is_confidential=1 AND c.client_role='user'
@@ -744,6 +772,39 @@ class Clinic:
     def read(self, path, query, bearer):
         require(self.bearer and secrets.compare_digest(self.bearer[0], bearer))
         self.check_grant()
+        if credentialing(self.cfg):
+            require(allowed_read(self.cfg, path, query))
+            status, url, data = self.cgi(path, query=query, bearer=bearer)
+            self.check_grant()
+            require(not url and status == 200)
+            body = json.loads(data, object_pairs_hook=deployment.unique)
+            require(isinstance(body, dict) and body.get("resourceType") == "Parameters")
+            if path == PRIVILEGED:
+                require(
+                    body["parameter"]
+                    == [
+                        {"name": "administrator", "valueBoolean": True},
+                        {"name": "openemr_id", "valueString": self.fixture["uuid"]},
+                    ]
+                    and body["parameter"][0]["valueBoolean"] is True
+                )
+            else:
+                # Only the dedicated, empty pilot queue is commissioned.
+                scope = query.get("scope", "pre_review")
+                expected_filter = query.get("state", "attention:" + scope)
+                require(
+                    body["parameter"]
+                    == [
+                        {"name": "filter", "valueString": expected_filter},
+                        {"name": "scope", "valueString": scope},
+                        {"name": "total", "valueInteger": 0},
+                        {"name": "entries", "valueString": "[]"},
+                    ]
+                    and type(body["parameter"][2]["valueInteger"]) is int
+                )
+            require(set(body) == {"resourceType", "parameter"})
+            return 200, data
+        require(path in (SEARCH, PRIVILEGED))
         # A search-only session has no reason to call the admin endpoint.
         # Keep the capability denial separate from an expired login (401).
         if (
@@ -806,6 +867,8 @@ class SignIns:
         self.authority = apps[0].cfg.authority("clinic")
         self.origin = apps[0].cfg.origin("clinic")
         self.clients = {}
+        ordinary = {app.scope for app in apps if not credentialing(app.cfg)}
+        require(len(ordinary) == 1)
         self.locks = {}
         seen = set()
         for app in apps:
@@ -813,7 +876,10 @@ class SignIns:
             require(
                 cfg.authority("clinic") == self.authority
                 and cfg.origin("clinic") == self.origin
-                and app.scope == apps[0].scope
+                and (
+                    not credentialing(cfg)
+                    or app.scope == " ".join(deployment.CREDENTIAL_SCOPES)
+                )
             )
             for key, value in (
                 ("client", cfg.provider_client),
@@ -990,14 +1056,11 @@ class Handler(BaseHTTPRequestHandler):
         if role == "api":
             # The socket, never a request field or bearer, identifies the VM.
             app = self.server.desktop
+            query = params(raw, 3)
             require(
                 not post
                 and self.one("Origin") == GUEST
-                and path in (SEARCH, PRIVILEGED)
-            )
-            query = params(raw, 2)
-            require(
-                query == ({"name": "labtest", "_count": "50"} if path == SEARCH else {})
+                and allowed_read(app.cfg, path, query)
             )
             if self.command == "OPTIONS":
                 require(self.one("Access-Control-Request-Method") == "GET")

@@ -90,6 +90,7 @@ DESKS = CURRENT / "assignments"
 SHARED = lab.lab / "signin.sock"
 HOST = "clinic.invalid"
 SEARCH = clinic.SEARCH + "?name=labtest&_count=50"
+CREDENTIALING = (lab.lab / "credentialing-lab").is_file()
 
 
 class MountedClinic(deployment.Deployment):
@@ -144,6 +145,13 @@ def paired_site(records, machines):
             ),
         ),
     )
+    if CREDENTIALING:
+        (member,) = settings["additional_desktops"]
+        settings["additional_desktops"] = (
+            deployment.Credentialing(
+                **asdict(member), clinic_access=deployment.CREDENTIALING
+            ),
+        )
     return MountedClinic(**settings)
 
 
@@ -590,18 +598,17 @@ def review_providers(a, b, site, machines, employees):
         deployment.parse(json.loads(json.dumps(site.settings()))),
     )
     people = {p["email"]: p for p in model["people"]}
-    officer = people["operator@example.invalid"]
     second = people[b.desk.email]
+    assert people[a.desk.email]["clinical"]
     assert (
-        not officer["clinical"]
-        and second["clinical"]
-        and people[a.desk.email]["clinical"]
+        second["credentialing"] is CREDENTIALING
+        and second["clinical"] is not CREDENTIALING
     )
     machine = model["machines"][1]
     choice = {
         "machine": machine["key"],
         "person": second["key"],
-        "group": "Clinicians",
+        "group": site.profiles()[1].staff_group,
         "warm": True,
     }
 
@@ -610,9 +617,12 @@ def review_providers(a, b, site, machines, employees):
             model, {"version": model["version"], "changes": [{**choice, **edit}]}
         )
 
-    refused(lambda: choose(person=officer["key"], group="Administrators"))
+    if not CREDENTIALING:
+        officer = people["operator@example.invalid"]
+        assert not officer["clinical"]
+        refused(lambda: choose(person=officer["key"], group="Administrators"))
     refused(lambda: choose(person=people[a.desk.email]["key"]))
-    refused(lambda: choose(group="Administrators"))
+    refused(lambda: choose(group="Clinicians" if CREDENTIALING else "Administrators"))
     changes = choose()
     lookup = directory_lookup((a, b))
     access = {a.key: {"google_id": a.subject, "policy": "google"}}
@@ -661,7 +671,7 @@ def review_providers(a, b, site, machines, employees):
     with patch.dict(employees[1]["registration"], uuid=str(uuid4())):
         refused(compare)
     print(
-        "PASS operator plan matched both clinicians, administrators and missing Google two-step refused",
+        "PASS operator plan matched both roles, mismatched groups and missing Google two-step refused",
         flush=True,
     )
 
@@ -789,7 +799,7 @@ def stage_provider(a, b, site, current):
                                 for p in model["people"]
                                 if p["email"] == b.desk.email
                             ),
-                            "group": "Clinicians",
+                            "group": site.profiles()[1].staff_group,
                             "warm": True,
                         }
                     ],
@@ -1173,6 +1183,82 @@ def run():
         exercise(a, b, broker, site)
 
 
+def exercise_credentialing(a, b):
+    assert a.b.args["scope"] == " ".join(roster.SCOPES)
+    assert b.b.args["scope"] == " ".join(deployment.CREDENTIAL_SCOPES)
+
+    def read(e, path, bearer=None):
+        return request(
+            path,
+            role="api",
+            address=e.address,
+            headers={"Origin": clinic.GUEST, "Authorization": bearer or e.auth},
+        )
+
+    def capability(e):
+        status, _, data = read(e, clinic.PRIVILEGED)
+        assert status == 200, ("capability", status)
+        result = json.loads(data)
+        assert result["parameter"][1]["valueString"] == e.record["uuid"]
+        return True
+
+    assert a.tokens() == b.tokens() == (1, 1)
+    assert read(a, clinic.PRIVILEGED)[0] == 403
+    assert b.api()[0] == 403 and b.native_status() in (401, 403)
+    assert read(b, clinic.PRIVILEGED, a.auth)[0] == 403
+    assert read(a, clinic.PRIVILEGED, b.auth)[0] == 403
+    assert lab.Browser().send(
+        "fhir/ProviderOnboarding", extra={"HTTP_AUTHORIZATION": a.auth}
+    )[0] in (401, 403)
+    _, _, elapsed = together(a, b, lambda e: e.search() if e is a else capability(e))
+    print(
+        "PASS simultaneous patient search and administrator access, ms",
+        elapsed,
+        flush=True,
+    )
+    for query in clinic.QUEUE_REQUESTS:
+        route = clinic.QUEUE + "?" + urlencode(query)
+        assert read(a, route)[0] == 403 and read(b, route, a.auth)[0] == 403
+        status, _, data = read(b, route)
+        assert status == 200, ("queue status", status)
+        assert json.loads(data)["parameter"][2]["valueInteger"] == 0
+    assert read(b, clinic.QUEUE + "?state=active&limit=100")[0] == 403
+    assert read(b, clinic.QUEUE + "?state=ready_for_review&limit=101")[0] == 403
+    assert read(b, clinic.QUEUE + "/transition")[0] == 403
+    assert (
+        lab.db(
+            f"SELECT COUNT(*) FROM api_log WHERE user_id={b.record['staff_id']} AND client_id='workspace-secondary' AND method='GET' AND request_url LIKE '%/fhir/ProviderOnboarding?%'"
+        )
+        == "3"
+    )
+    print(
+        "PASS three administrative queue views, dedicated audit identity and crossed-token denials",
+        flush=True,
+    )
+    # Keep the user and lease active. Losing only the direct ACL must end access.
+    lab.db(
+        "UPDATE gacl_groups_aro_map m JOIN gacl_aro a ON a.id=m.aro_id JOIN gacl_aro_groups g ON g.name='Clinicians' SET m.group_id=g.id WHERE a.value='labsecond' AND a.section_value='users'"
+    )
+    assert read(b, clinic.PRIVILEGED)[0] == 403
+    wait_for_cleanup(b)
+    assert b.tokens() == (0, 0)
+    assert lab.Browser().send(
+        "fhir/LicenseVerification/access", extra={"HTTP_AUTHORIZATION": b.auth}
+    )[0] in (401, 403)
+    a.search()
+    a.active = False
+    a.adapter.next_check = 0
+    wait_for_cleanup(a)
+    assert a.tokens() == (0, 0)
+    assert (
+        lab.db("SELECT COUNT(*) FROM oauth_trusted_user WHERE persist_login=1") == "0"
+    )
+    print(
+        "PASS admin role withdrawal revoked access and refresh records while clinician retained search",
+        flush=True,
+    )
+
+
 def exercise(a, b, broker, site):
     def publish(*employees):
         keys = refresh.decisions(
@@ -1268,7 +1354,7 @@ def exercise(a, b, broker, site):
         ):
             assert e.handle({**e.claim, header: wrong})[0] == "403 Forbidden"
     print(
-        "PASS overlapping clinician consent, distinct sessions, wrong account, cookie, state, client and lease refused",
+        "PASS overlapping staff consent, distinct sessions, wrong account, cookie, state, client and lease refused",
         flush=True,
     )
 
@@ -1308,6 +1394,8 @@ def exercise(a, b, broker, site):
         flush=True,
     )
     publish(a, b)
+    if CREDENTIALING:
+        return exercise_credentialing(a, b)
     samples = measure_searches(a, b)
     print(
         "PASS separate completed search receipts after both successful HTTP responses",

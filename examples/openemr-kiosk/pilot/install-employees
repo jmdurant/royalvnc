@@ -22,6 +22,7 @@ FILES = (
     "proxmox/desktop.py",
     "broker/assignment.py",
     "broker/catalog.py",
+    "broker/handoff.py",
     "access/refresh.py",
     "access/suspension.py",
     "broker/workspace.py",
@@ -69,7 +70,7 @@ for item in files:
         subprocess.run(["bash","-n",stage/item],check=True)
         if not target(item).is_file() or target(item).stat().st_uid or target(item).stat().st_mode & 0o022:
             sys.exit("Expected the installed primary bridge script")
-    elif item!=Path("launcher/launch.html") or b"dataset.application" not in (stage/item).read_bytes():
+    elif item!=Path("launcher/launch.html") or any(mark not in (stage/item).read_bytes() for mark in (b"dataset.application", b"dataset.clinicAccess")):
         sys.exit("Unexpected launcher")
     if mode=="install" and target(item).exists():
         shutil.copy2(target(item),stage/("previous-"+item.name))

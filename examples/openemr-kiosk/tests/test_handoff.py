@@ -19,7 +19,7 @@ from access import policy, refresh
 from broker.handoff import Handoff, challenge
 from broker.workspace import Workspace
 from maintenance.identity import asset
-from pilot import manager
+from pilot import deployment, manager
 
 KEY = asset(LOCAL)
 SESSION = "f" * 32
@@ -316,6 +316,35 @@ class HandoffTests(unittest.TestCase):
 
         self.response.read.side_effect = revoke
         self.assertEqual(self.guest(), (403, b""))
+
+    def test_administrator_still_uses_handoff_and_refuses_a_patient_token(self):
+        binding = self.config["bindings"][KEY]
+        with (
+            patch.dict(binding, clinic_access="invalid"),
+            self.assertRaises(ValueError),
+        ):
+            Handoff(
+                self.config,
+                {"provider": {"role": "user", "scopes": SCOPES}},
+                self.clock,
+            )
+        with patch.dict(binding, clinic_access=deployment.CREDENTIALING):
+            status, _, page = request(self.app, LOCAL, "/", REQUEST_METHOD="GET")
+            self.assertEqual(status, 200)
+            self.assertIn(b"Credentialing", page)
+            self.assertIn(b'data-clinic-access="credentialing"', page)
+            self.assertNotIn(b"data-application=", page)
+            status, headers, url = request(self.app, LOCAL, "/signin")
+            self.assertEqual(status, 200)
+            self.params = parse_qs(urlsplit(url.decode()).query)
+            self.assertEqual(
+                self.params["scope"], [" ".join(deployment.CREDENTIAL_SCOPES)]
+            )
+            self.cookie = headers["Set-Cookie"].split(";")[0]
+            self.assertEqual(self.callback()[0], 204)
+            self.assertEqual(self.bind(), 204)
+            self.issue()
+            self.assertEqual(self.guest(), (403, b""))
 
     def test_bad_claims_or_redirect_spend_the_authorization(self):
         for claims in [

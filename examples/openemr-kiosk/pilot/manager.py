@@ -111,6 +111,8 @@ def match_records(cfg, desks, report, access, clinic, *, audit):
                 and (
                     clinic["bindings"][key]["google_id"] != uid
                     or clinic["bindings"][key]["client_id"] != member.provider_client
+                    or clinic["bindings"][key].get("clinic_access", "")
+                    != member.clinic_access
                 )
             )
         ):
@@ -348,6 +350,7 @@ def clinician(cfg, request):
             or binding["server"] != cfg.origin("clinic")
             or row["google_id"] != subject
             or row["client_id"] != cfg.provider_client
+            or row.get("clinic_access", "") != cfg.clinic_access
             or row["uuid"] != request["uuid"]
             or request["action"] not in ("check", "claim", "active", "registration")
         ):
@@ -543,7 +546,11 @@ def inspect_applications(site, primary, desk, apps, provider):
         uid = bindings[key]["google_id"]
         if not member.application:
             row = handoffs["bindings"][key]
-            if row["google_id"] != uid or row["client_id"] != member.provider_client:
+            if (
+                row["google_id"] != uid
+                or row["client_id"] != member.provider_client
+                or row.get("clinic_access", "") != member.clinic_access
+            ):
                 raise ValueError("Unexpected clinical identity")
         if (member.application and not app.matches(uid)) or bindings[key] != {
             "google_id": uid,
@@ -687,6 +694,7 @@ def inspect(provider, desk, cfg):
             and binding
             and auth == binding.get("google_id")
             and binding.get("client_id") == cfg.provider_client
+            and binding.get("clinic_access", "") == cfg.clinic_access
             and grant["server"] == cfg.plan()["provider_url"]
         ),
     }

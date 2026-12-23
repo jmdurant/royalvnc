@@ -21,6 +21,7 @@ class Route:
     listener: str
     upstream: str
     role: str
+    credentialing: bool = False
 
 
 def routes(assignments, *, mixed=False):
@@ -56,7 +57,7 @@ def routes(assignments, *, mixed=False):
             if not value or (key, value) in seen:
                 raise ValueError("Duplicate desktop route")
             seen.add((key, value))
-        plan.append(Route(name, name, "api"))
+        plan.append(Route(name, name, "api", bool(cfg.clinic_access)))
     return tuple(plan)
 
 
@@ -150,7 +151,10 @@ def clinical_routes(site):
         return ""
     return render_api(
         site.authority("clinic"),
-        [Route(m.clinic_route(), m.clinic_route(), "api") for m in members],
+        [
+            Route(m.clinic_route(), m.clinic_route(), "api", bool(m.clinic_access))
+            for m in members
+        ],
     )
 
 
@@ -183,7 +187,8 @@ def render_api(authority, plan, *, clinic=None):
         or len({item.listener for item in plan}) != len(plan)
         or any(
             not re.fullmatch("vm-[0-9a-f]{32}", item.listener)
-            or item != Route(item.listener, item.listener, "api")
+            or type(item.credentialing) is not bool
+            or item != Route(item.listener, item.listener, "api", item.credentialing)
             for item in plan[start:]
         )
     ):
@@ -208,6 +213,8 @@ def render_api(authority, plan, *, clinic=None):
     for route in plan:
         rules = []
         for index, (methods, paths) in enumerate(matches[route.role]):
+            if route.credentialing and paths == deployment.CLINIC_READ_PATHS:
+                paths = (deployment.CLINIC_READ_PATHS[1], deployment.QUEUE)
             role = "check" if paths == ("/_pilot/clinic",) else route.role
             rules.append(f"""        @allowed{index} {{
             method {methods}

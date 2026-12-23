@@ -111,7 +111,11 @@ def counts(cfg, *, site=None):
     staff = uuid.UUID(record["uuid"]).hex
     registered = clinic.LAB / "scopes"
     clinic.owned(registered)
-    scopes = registered.read_bytes().strip()
+    scopes = (
+        " ".join(deployment.CREDENTIAL_SCOPES).encode()
+        if clinic.credentialing(cfg)
+        else registered.read_bytes().strip()
+    )
     clinic.require(scopes and b"offline_access" not in scopes.split())
     sock = clinic.LAB / "mysql.sock"
     info = sock.lstat()

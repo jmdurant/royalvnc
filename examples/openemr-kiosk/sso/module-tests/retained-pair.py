@@ -47,6 +47,17 @@ site = replace(
         ),
     ),
 )
+if (ROOT / "credentialing-lab").exists():
+    other, secondary = site.additional_desktops
+    site = replace(
+        site,
+        additional_desktops=(
+            other,
+            deployment.Credentialing(
+                **vars(secondary), clinic_access=deployment.CREDENTIALING
+            ),
+        ),
+    )
 primary, second = site.clinicians()
 shared = ROOT / "clinic.sock"
 folder = ROOT / "registrations" / str(second.vmid)
@@ -126,7 +137,7 @@ def browser(users):
                 [
                     "node",
                     Path(admin.__file__).resolve().parents[1] / "tests/admin-view.cjs",
-                    "register",
+                    "credentialing" if second.clinic_access else "register",
                 ],
                 input=f"http://{server.authority}/#{server.key}".encode(),
                 timeout=90,
@@ -147,6 +158,7 @@ def switch(initial):
     command = runpy.run_path(str(Path(admin.__file__).with_name("activate-roster")))
     args = SimpleNamespace(
         action="clients",
+        route_review=None,
         revision="b" * 24,
         original=ROOT / "original.json",
         candidate=ROOT / "candidate.json",
@@ -205,7 +217,7 @@ def remove_second(initial):
     remaining = site.without([second.vmid])
     revision, account = "9" * 24, "b" * 64
     expected = {second.desktop: registration.pin(initial[second.desktop])}
-    args = SimpleNamespace(revision=revision, action="plan-removal")
+    args = SimpleNamespace(revision=revision, action="plan-removal", route_review=None)
     paths = admin.removal_files(folder, revision)
     receipt = {
         "original": site.fingerprint(),
@@ -303,6 +315,7 @@ def failed_batch(who):
         "uuid": who["uuid"],
         "staffEmail": who["email"],
         "secret": "a" * 86,
+        **({"clinic_access": second.clinic_access} if second.clinic_access else {}),
     }
     invalid = {
         **valid,
@@ -358,8 +371,8 @@ def verify():
                 "prepare_client": True,
                 "vmid": second.vmid,
                 "label": second.desktop,
-                "group": "Clinicians",
-                "application": "OpenEMR",
+                "group": second.staff_group,
+                "application": second.title,
                 "email": who["email"],
                 "person": key,
             }
@@ -368,6 +381,9 @@ def verify():
         def stage():
             return registration.prepare(primary, site, changes, {key: who})
 
+        assert who["groups"] == [second.staff_group] and who["authorized"] is (
+            not second.clinic_access
+        )
         failed_batch(who)
         initial = (
             browser(users)

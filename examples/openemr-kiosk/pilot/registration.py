@@ -54,12 +54,12 @@ def prepare(before, after, changes, linked):
         member = clinicians[row["vmid"]]
         person = linked[row["person"]]
         require(
-            person["groups"] == ["Clinicians"]
-            and person["authorized"] is True
+            person["groups"] == [member.staff_group]
+            and person["authorized"] is (not member.clinic_access)
             and person["email"] == row["email"]
-            and row["group"] == "Clinicians"
+            and row["group"] == member.staff_group
             and row["label"] == member.desktop
-            and row["application"] == "OpenEMR"
+            and row["application"] == member.title
             and pin([person["uuid"], person["email"]]) == row["person"]
         )
         records[member] = {
@@ -156,7 +156,13 @@ def clients(before, after, action, creating=None, *, expected=None):
             "action": action,
             "primary": before.clinicians()[0].clinic_settings(),
             "current": [m.provider_client for m in before.clinicians()],
-            "rows": list(rows.values()),
+            "rows": [
+                dict(rows[m.desktop], clinic_access=m.clinic_access)
+                if m.clinic_access
+                else rows[m.desktop]
+                for m in members
+                if m.desktop in rows
+            ],
         }
         apply_clients(payload)
         return rows

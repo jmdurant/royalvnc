@@ -944,6 +944,46 @@ class ClinicTest(unittest.TestCase):
         app.bearer = ("Bearer test", time.monotonic() + 60, "a" * 64)
         return app
 
+    def test_admin_queue_requires_exact_empty_result_and_unchanged_grant(self):
+        self.cfg = replace(self.cfg, clinic_access=deployment.CREDENTIALING)
+        app = self.grant()
+        self.assertEqual(app.scope.split(), list(deployment.CREDENTIAL_SCOPES))
+        self.assertNotIn("user/Patient.read", app.scope)
+        query = {"state": "ready_for_review", "limit": "100"}
+        body = {
+            "resourceType": "Parameters",
+            "parameter": [
+                {"name": "filter", "valueString": "ready_for_review"},
+                {"name": "scope", "valueString": "pre_review"},
+                {"name": "total", "valueInteger": 0},
+                {"name": "entries", "valueString": "[]"},
+            ],
+        }
+        with patch.object(app, "check_grant") as check, patch.object(app, "cgi") as cgi:
+            for path, params in [
+                (clinic.SEARCH, {"name": "labtest", "_count": "50"}),
+                (clinic.QUEUE, dict(query, extra="1")),
+            ]:
+                with self.assertRaises(ValueError):
+                    app.read(path, params, "Bearer test")
+            cgi.assert_not_called()
+            for index, bad in (
+                (3, {"valueString": "[{}]"}),
+                (2, {"valueInteger": False}),
+                (2, {"valueInteger": 1}),
+                (0, {"valueString": "active"}),
+            ):
+                with (
+                    patch.dict(body["parameter"][index], bad),
+                    self.assertRaises(ValueError),
+                ):
+                    cgi.return_value = (200, "", json.dumps(body).encode())
+                    app.read(clinic.QUEUE, query, "Bearer test")
+            cgi.return_value = (200, "", json.dumps(body).encode())
+            check.side_effect = [None, ValueError()]
+            with self.assertRaises(ValueError):
+                app.read(clinic.QUEUE, query, "Bearer test")
+
     def test_search_only_capability_denied_without_forwarding_bearer(self):
         app = self.grant()
         app.scope = "openid api:fhir user/Patient.read"

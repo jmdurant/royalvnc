@@ -59,13 +59,13 @@ class ProviderCandidateTests(unittest.TestCase):
             "OAUTH_CLIENT_ID": self.site.provider_client,
         }
 
-    def web(self, **settings):
+    def web(self, *, compiled="fixture", **settings):
         files = {
             "assets/assets/config.json": json.dumps(self.config | settings),
             "index.html": '<base href="/custom/clinical/"><meta http-equiv="Content-Security-Policy">',
             ".dod-handoff": "provider-v1\n",
-            "main.dart.wasm": "fixture",
-            "main.dart.js": "fixture",
+            "main.dart.wasm": compiled,
+            "main.dart.js": compiled,
             "canvaskit/skwasm.wasm": "fixture",
         }
         with tarfile.open(self.root / "web.tgz", "w:gz") as archive:
@@ -90,6 +90,57 @@ class ProviderCandidateTests(unittest.TestCase):
                 ],
             },
         }
+
+    def test_credentialing_build_keeps_generator_protocol_but_no_patient_or_write_scope(
+        self,
+    ):
+        manifest = self.search_profile()
+        scopes = manifest["provider"]["scopes"]
+        scopes.extend(
+            [
+                "user/LicenseVerification.read",
+                "user/ProviderOnboarding.read",
+                "user/ProviderOnboarding.write",
+            ]
+        )
+        actual = build["credentialing_only"](manifest)["provider"]["scopes"]
+        self.assertEqual(actual, [*deployment.CREDENTIAL_SCOPES, "offline_access"])
+        self.assertIn("api:port", actual)
+        self.assertNotIn("user/Patient.read", actual)
+        self.assertFalse(any(s.endswith(".write") for s in actual))
+        self.assertIn("user/Patient.read", scopes)
+        for invalid in (scopes[:-2], scopes + ["user/LicenseVerification.read"]):
+            manifest["provider"]["scopes"] = invalid
+            with self.assertRaises(ValueError):
+                build["credentialing_only"](manifest)
+        with self.assertRaises(ValueError):
+            build["build"](
+                self.root,
+                self.root / "discard",
+                replace(self.site, clinic_access=deployment.CREDENTIALING),
+                search=True,
+            )
+
+    def test_reject_credentialing_manifest_beside_stale_or_overprivileged_code(self):
+        admin = replace(self.site, clinic_access=deployment.CREDENTIALING)
+        expected = " ".join(deployment.CREDENTIAL_SCOPES)
+        manifest = self.search_profile()
+        manifest["provider"]["scopes"] = [
+            *deployment.CREDENTIAL_SCOPES,
+            "offline_access",
+        ]
+        (self.root / build["SCOPES"].name).write_text(json.dumps(manifest))
+        for code in (
+            "user/Patient.read",
+            expected + " user/ProviderOnboarding.write",
+            expected + " user/Patient.read",
+        ):
+            self.web(compiled=code)
+            with self.assertRaises(ValueError):
+                verify(self.root, admin)
+        self.web(compiled=expected)
+        with patch("builtins.print"):
+            verify(self.root, admin)
 
     def test_search_only_preserves_source_and_rejects_missing_or_duplicate_scopes(self):
         full = self.search_profile()

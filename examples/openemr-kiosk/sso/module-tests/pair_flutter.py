@@ -149,16 +149,23 @@ def verify_lease(participants, cfg, desk, key, digest):
 CLIENTS = ("workspace-test", "workspace-secondary")
 
 
-def provider(client):
-    if client not in CLIENTS:
+def provider(client, *, credentialing=False):
+    if client not in CLIENTS or (credentialing and client != CLIENTS[1]):
         raise ValueError("Unrecognized test registration")
-    release = Path(os.environ["DOD_PAIR_RELEASES"]) / client
+    release = (
+        Path(
+            os.environ[
+                "DOD_CREDENTIALING_RELEASES" if credentialing else "DOD_PAIR_RELEASES"
+            ]
+        )
+        / client
+    )
     data = subprocess.check_output(
         [
             sys.executable,
             "-B",
             KIOSK / "tests/package_pair.py",
-            "--clinic",
+            "--credentialing" if credentialing else "--clinic",
             client,
             release,
         ],
@@ -255,7 +262,7 @@ echo clean
 
 # Send a real click and keystrokes to the kiosk's X server, without an
 # automation port, browser privileges or a test API in the Flutter app.
-INPUT = r"""
+X11 = r"""
 export DISPLAY=:90 XAUTHORITY=/run/dod-kiosk/.Xauthority
 runuser -u dod-kiosk --preserve-environment -- python3 -IB - "$3" <<'X'
 import ctypes as c,sys,time
@@ -314,6 +321,12 @@ def wait_for(fn):
         time.sleep(.1)
     print("missing-"+fn.__name__)
     sys.exit(0)
+X
+"""
+
+INPUT = (
+    X11.removesuffix("X\n")
+    + r"""
 home=0
 if sys.argv[1]=="first":
     home=wait_for(dashboard)
@@ -329,6 +342,126 @@ for ch in "labtest":
 print(home, ready)
 X
 """
+)
+
+
+# Disposable 1280x720 pair only. Follow Admin Tools > Unified Verification >
+# Approval Queue. Locate the drawer buttons by their icons at the bottom of
+# the list. No patient data, credentials, pixels or desktop text leave Xvfb.
+ADMIN_QUEUE = (
+    X11.removesuffix("X\n").replace("1280,200,", "1280,720,")
+    + r"""
+def admin_card():
+    return dashboard() and all(min(rgb)<205 for rgb in sample([(814,275),(993,288)]))
+wait_for(admin_card)
+click(900,282)
+def tools():
+    # Flutter rechecks the administrator after opening the tile. A click on
+    # the spinner is silently discarded. Wait for the four colored tool icons.
+    def contains(x,y,color):
+        return any(max(abs(a-b) for a,b in zip(pixel,color))<32 for pixel in
+                   sample([(px,py) for px in range(x-15,x+15,2) for py in range(y-14,y+14,2)]))
+    return (contains(166,196,(33,150,243)) and contains(482,196,(76,175,80))
+        and contains(797,196,(244,67,54)) and contains(1113,196,(255,152,0)))
+wait_for(tools)
+click(157,197)
+time.sleep(1.8)
+click(27,30)
+time.sleep(.7)
+assert t.XTestFakeMotionEvent(d,-1,125,571,0)
+for _ in range(22):
+    for down in (1,0):
+        assert t.XTestFakeButtonEvent(d,5,down,0)
+    x.XSync(d,0)
+    time.sleep(.06)
+time.sleep(.7)
+# Two blue icons mark Approval Queue and Applications and Invitations.
+# The orange icon above them marks Check Manual Queue.
+points=[(px,py) for py in range(130,631,2) for px in range(13,110,2)]
+pixels=sample(points)
+def bands(condition):
+    rows=sorted({py for (px,py),rgb in zip(points,pixels) if condition(*rgb)})
+    result=[]
+    for y in rows:
+        if result and y-result[-1][-1]<=5:
+            result[-1].append(y)
+        else:
+            result.append([y])
+    return [int(sum(b)/len(b)) for b in result if len(b)>=4]
+blue=bands(lambda r,g,b: r<100 and 100<g<202 and b>210)
+orange=bands(lambda r,g,b: r>220 and 100<g<200 and b<90)
+# The two export controls above Manual Queue may also be blue.
+if len(orange)==1:
+    blue=[y for y in blue if y>orange[0]]
+if len(orange)!=1 or len(blue)!=2 or not (62<blue[0]-orange[0]<112 and 24<blue[1]-blue[0]<54):
+    print("unexpected drawer",blue,orange)
+    sys.exit(0)
+click(116,blue[0])
+print("opened")
+X
+"""
+)
+
+
+def credentialing(e):
+    from unittest.mock import patch
+
+    import check as lab
+
+    from pilot import clinic
+
+    assert e.adapter.cfg.clinic_access == "credentialing"
+
+    completed = []
+    original = e.adapter.read
+
+    def record(path, query, bearer):
+        response = original(path, query, bearer)
+        if path == clinic.QUEUE and response[0] == 200:
+            completed.append(query.get("scope"))
+        return response
+
+    with patch.object(e.adapter, "read", new=record):
+        return check_queue(e, lab, completed)
+
+
+def check_queue(e, lab, completed):
+    ready = invoke(e, ADMIN_QUEUE, args=["admin"], timeout=40)
+    if ready != "opened":
+        if not re.fullmatch(r"missing-[a-z_]+|unexpected drawer [0-9 ,\[\]]+", ready):
+            ready = "unknown state"
+        raise RuntimeError(
+            f"Check administrator navigation on VM {e.desk.vmid}: {ready[:100]}"
+        )
+    until = time.monotonic() + 12
+    while time.monotonic() < until:
+        rows = lab.db(
+            f"SELECT user_id,request_url LIKE '%scope=active%',request_url LIKE '%scope=pre_review%' FROM api_log WHERE client_id='{e.client}' AND method='GET' AND request_url LIKE '%/fhir/ProviderOnboarding?%'"
+        ).splitlines()
+        if len(rows) >= 2 and len(completed) >= 2:
+            break
+        time.sleep(0.25)
+    uid = str(e.record["staff_id"])
+    assert sorted(completed) == ["active", "pre_review"], (
+        "completed queue responses",
+        len(completed),
+        "audit rows",
+        len(rows),
+    )
+    assert sorted(rows) == [uid + "\t0\t1", uid + "\t1\t0"], (
+        "queue receipts",
+        len(rows),
+    )
+    assert lab.db(
+        f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND user_id={uid} AND method='GET' AND request_url LIKE '%/fhir/LicenseVerification/access%'"
+    ) in ("2", "3")
+    assert (
+        lab.db(
+            f"SELECT COUNT(*) FROM api_log WHERE client_id='{e.client}' AND request_url LIKE '%/fhir/Patient?%'"
+        )
+        == "0"
+    )
+    return uid
 
 
 def search(e, *, repeat=False):
@@ -383,7 +516,12 @@ def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
         lab.lab / "retained-clinic"
     ).exists()
     assert {str(e.desk.vmid) for e in participants} == set(selected())
-    builds = {e.client: provider(e.client)[:2] for e in participants}
+    builds = {
+        e.client: provider(e.client, credentialing=bool(e.adapter.cfg.clinic_access))[
+            :2
+        ]
+        for e in participants
+    }
     print("Verified Customizer provider for both private desktop sessions", flush=True)
     with patch.object(manager, "verify_lease", partial(verify_lease, participants)):
         try:
@@ -418,6 +556,28 @@ def exercise_browsers(a, b, transport, publish, together, wait_for_cleanup):
             )
             publish(a, b)
             together(a, b, status)
+            if b.adapter.cfg.clinic_access:
+                left, _, ms = together(
+                    a, b, lambda e: search(e) if e is a else credentialing(e)
+                )
+                print(
+                    "PASS Flutter clinician search and two administrator queue views with separate audit identities, ms",
+                    ms,
+                    flush=True,
+                )
+                end(b)
+                wait_for_cleanup(b)
+                assert b.tokens() == (0, 0)
+                assert status(a) == "delivered" and a.tokens() == (1, 1)
+                assert search(a, repeat=True) == left
+                end(a)
+                wait_for_cleanup(a)
+                assert a.tokens() == (0, 0) and a.native_status() in (401, 403)
+                print(
+                    "PASS administrator logout, clinician repeat search and both grants revoked",
+                    flush=True,
+                )
+                return
             left, right, ms = together(a, b, search)
             assert left != right
             print(
@@ -499,8 +659,10 @@ with concurrent.futures.ThreadPoolExecutor(2) as pool:
 """
 
 
-def cache():
-    builds = [provider(c) for c in CLIENTS]
+def cache(*, credentialing=False):
+    builds = [
+        provider(c, credentialing=credentialing and c == CLIENTS[1]) for c in CLIENTS
+    ]
     items = [(digest, len(web)) for mount, digest, web in builds]
     if any(not size or size > 80 * 2**20 for _, size in items):
         raise ValueError("Unexpected provider size")
@@ -514,6 +676,8 @@ def cache():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--cache"] or not __debug__:
-        sys.exit("Usage: python3 -B sso/module-tests/pair_flutter.py --cache")
-    cache()
+    if sys.argv[1:] not in (["--cache"], ["--cache-credentialing"]) or not __debug__:
+        sys.exit(
+            "Usage: python3 -B sso/module-tests/pair_flutter.py --cache|--cache-credentialing"
+        )
+    cache(credentialing=sys.argv[1] == "--cache-credentialing")

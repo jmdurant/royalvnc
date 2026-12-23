@@ -149,6 +149,8 @@ def audit(fingerprint):
         and all(
             clinic["bindings"][asset(desk)]["client_id"]
             == members[grant].provider_client
+            and clinic["bindings"][asset(desk)].get("clinic_access", "")
+            == members[grant].clinic_access
             for grant, desk in desks.items()
             if not members[grant].application
         )
@@ -176,7 +178,7 @@ def reader():
     return refresh.directory_reader(renewable.renew(web)["token"])
 
 
-def preserve(current, machines, employees, access, clinic):
+def preserve(current, machines, employees, access, clinic, *, site=None):
     """Adding staff cannot drop an existing assignment or repurpose a VM."""
     for desk in current.values():
         key = asset(desk)
@@ -202,6 +204,7 @@ def preserve(current, machines, employees, access, clinic):
         )
         record = person["registration"]
         binding = clinic["bindings"][key]
+        policy_name = site.for_desk(desk).clinic_access if site else ""
         require(
             access["bindings"][key]
             == {"policy": "google", "google_id": person["google_id"]}
@@ -211,6 +214,7 @@ def preserve(current, machines, employees, access, clinic):
                 "client_id": record["client"],
                 "uuid": record["uuid"],
                 "secret": record["secret"],
+                **({"clinic_access": policy_name} if policy_name else {}),
             }
             and record["callback"] == "https://" + desk.host + "/workspace/callback"
         )
@@ -242,6 +246,7 @@ def rehearse(fingerprint):
             proxy=proxy,
             profile=profile,
             lookup=reader(),
+            candidate=cfg,
             **data,
         )
         require(directory(version / "assignments", entry) == desks)
@@ -320,6 +325,9 @@ def stage(source, retiring):
         )
     data = roster.private(Path(source))
     require(data.keys() == {"machines", "employees", "server"})
+    cfg = None
+    if deployment.MANAGER.exists() or deployment.MANAGER.is_symlink():
+        cfg = deployment.load(deployment.MANAGER, owner=0)
     existing = CONFIG / "assignments"
     if any(existing.glob("*.json")):
         clinic = read_loaded("clinic.json", "handoff.json")
@@ -330,10 +338,9 @@ def stage(source, retiring):
             data["employees"],
             roster.private(renewable.CONFIG / "access.json"),
             clinic,
+            site=cfg,
         )
-    cfg = None
-    if deployment.MANAGER.exists() or deployment.MANAGER.is_symlink():
-        cfg = deployment.load(deployment.MANAGER, owner=0)
+    if cfg:
         require(
             cfg.node == os.uname().nodename
             and cfg.assignment == "https"
@@ -379,6 +386,7 @@ def stage(source, retiring):
         proxy=proxy,
         profile=profile,
         lookup=reader(),
+        candidate=cfg,
         **data,
     )
 

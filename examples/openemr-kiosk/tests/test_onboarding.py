@@ -239,7 +239,7 @@ class OnboardingTests(unittest.TestCase):
                 "person": model["people"][1]["key"],
                 "machine": row["key"],
                 "warm": True,
-                "group": "Clinicians",
+                "group": self.people[1]["groups"][0],
             }
             for row in model["machines"][1:]
         ]
@@ -1048,6 +1048,20 @@ class OnboardingTests(unittest.TestCase):
         )
         self.verify_activation(proposal["revision"], 0)
 
+    def test_nonprovider_administrator_activation_and_policy_pin(self):
+        clinic_desktop, app = self.candidate.additional_desktops
+        admin_desktop = deployment.Credentialing(
+            **vars(clinic_desktop), clinic_access=deployment.CREDENTIALING
+        )
+        self.candidate = replace(
+            self.candidate, additional_desktops=(admin_desktop, app)
+        )
+        self.proposed.write_text(json.dumps(self.candidate.settings()))
+        self.people[1].update(authorized=False, groups=["Administrators"])
+        self.enrolled["profile"] = self.candidate.fingerprint()
+        self.enrollment.write_text(json.dumps(self.enrolled))
+        self.verify_activation(self.save()["revision"], 1)
+
     def test_clinical_and_named_application_operator_plan_load_and_release(self):
         self.verify_activation(self.save()["revision"], 1)
 
@@ -1076,7 +1090,7 @@ class OnboardingTests(unittest.TestCase):
         services = self.enterContext(patch.object(activation, "Services")).return_value
         rows = command["changes"](self.review, revision, self.site)
         with (
-            patch.dict(self.people[index], {"groups": ["Administrators"]}),
+            patch.dict(self.people[index], {"groups": ["Physicians"]}),
             self.assertRaises(ValueError),
         ):
             command["changes"](self.review, revision, self.candidate)
@@ -1100,7 +1114,26 @@ class OnboardingTests(unittest.TestCase):
             ):
                 request("load", self.site, **plan)
             self.assertFalse(layout.hold.exists())
-        self.assertEqual(request("plan", self.site, **plan).site, self.candidate)
+        planned = request("plan", self.site, **plan)
+        self.assertEqual(planned.site, self.candidate)
+        if index and self.candidate.clinicians()[1].clinic_access:
+            (target,) = [
+                d
+                for d in planned.desks.values()
+                if d.vmid == self.candidate.clinicians()[1].vmid
+            ]
+            binding = planned.clinic["bindings"][asset(target)]
+            self.assertEqual(binding.pop("clinic_access"), "credentialing")
+            with self.assertRaises(ValueError):
+                activation.check(
+                    self.candidate,
+                    planned.desks,
+                    planned.access,
+                    planned.clinic,
+                    b"",
+                    self.scopes,
+                    self.proxy,
+                )
         services.stop.assert_not_called()
         with (
             patch.dict(rows[0], {"warm": not rows[0]["warm"]}),

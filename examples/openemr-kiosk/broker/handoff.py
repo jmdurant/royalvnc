@@ -95,6 +95,19 @@ class Handoff:
         ):
             raise ValueError("Expected the provider scope manifest")
         self.scopes = scopes
+        for row in self.bindings.values():
+            self.scopes_for(row)
+
+    def scopes_for(self, row):
+        # Only the installed per-VM binding can select a different manifest.
+        # Never take scopes from a browser request or a guest header.
+        if "clinic_access" not in row:
+            return self.scopes
+        from pilot.deployment import CREDENTIALING, CREDENTIAL_SCOPES
+
+        if row["clinic_access"] != CREDENTIALING:
+            raise ValueError("Unrecognized clinic access policy")
+        return CREDENTIAL_SCOPES
 
     @classmethod
     def configured(cls, credentials):
@@ -153,7 +166,7 @@ class Handoff:
                         "response_mode": "fragment",
                         "client_id": row["client_id"],
                         "redirect_uri": self.callback(desk),
-                        "scope": " ".join(self.scopes),
+                        "scope": " ".join(self.scopes_for(row)),
                         "code_challenge": challenge(verifier),
                         "code_challenge_method": "S256",
                         "state": state,
@@ -263,16 +276,17 @@ class Handoff:
         claims = json.loads(
             base64.b64decode(payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True)
         )
+        scopes = self.scopes_for(row)
         envelope = set(data["scope"].split())
         if (
             envelope
-            not in (set(self.scopes), {s for s in self.scopes if not s.startswith("api:")})
+            not in (set(scopes), {s for s in scopes if not s.startswith("api:")})
             or not header
             or not signature
             or claims["sub"] != row["uuid"]
             or claims["aud"] not in (row["client_id"], [row["client_id"]])
             or not isinstance(claims["scopes"], list)
-            or set(claims["scopes"]) != set(self.scopes)
+            or set(claims["scopes"]) != set(scopes)
             or data["token_type"] != "Bearer"
             or type(data["expires_in"]) is not int
             or not 0 < data["expires_in"] <= 3600
@@ -283,7 +297,7 @@ class Handoff:
                 "access_token": token,
                 "token_type": "Bearer",
                 "expires_in": data["expires_in"],
-                "scope": " ".join(self.scopes),
+                "scope": " ".join(scopes),
                 "server": self.server,
                 "client_id": row["client_id"],
             }

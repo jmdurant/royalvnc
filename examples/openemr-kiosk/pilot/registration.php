@@ -42,8 +42,8 @@ function changeClients(array $request): void
     $rows = $request['rows'];
     $current = $request['current'];
     $primary = $request['primary'];
-    $scope = trim(file_get_contents('scopes'));
-    expectRegistration($scope === 'openid api:oemr api:port api:fhir user/Patient.read'
+    $clinicalScope = trim(file_get_contents('scopes'));
+    expectRegistration($clinicalScope === 'openid api:oemr api:port api:fhir user/Patient.read'
         && in_array($action, ['prepare', 'check', 'enable', 'disable', 'check-removal', 'retire', 'retired'], true)
         && is_array($rows) && array_is_list($rows) && $rows
         && is_array($current) && array_is_list($current) && $current
@@ -60,13 +60,22 @@ function changeClients(array $request): void
     $identities = $staffRequired ? StaffDirectory::linked() : [];
     $repo = new ClientRepository();
     foreach ($rows as $row) {
+        expectRegistration(!array_key_exists('clinic_access', $row) || $row['clinic_access'] === 'credentialing');
+        $credentialing = isset($row['clinic_access']);
+        $scope = $credentialing
+            ? 'openid api:oemr api:port api:fhir user/LicenseVerification.read user/ProviderOnboarding.read'
+            : $clinicalScope;
         $id = $row['client'];
         expectRegistration(preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/D', $id) === 1
             && $id !== 'ordinary-test' && $row['callback'] !== $primary['callback']
             && preg_match('~^https://[a-z0-9.-]+(:[0-9]+)?/workspace/callback$~D', $row['callback']) === 1);
         if ($staffRequired) {
+            expectRegistration(!$credentialing || (int) sqlQueryNoLog(
+                "SELECT COUNT(*) AS n FROM modules WHERE mod_directory='oe-module-provider-sync'
+                AND mod_active=1 AND sql_run=1"
+            )['n'] === 1);
             $matches = array_filter($identities, static fn ($who) =>
-                $who['authorized'] === true && $who['groups'] === ['Clinicians']
+                $who['authorized'] === !$credentialing && $who['groups'] === [$credentialing ? 'Administrators' : 'Clinicians']
                 && $who['email'] === $row['staffEmail'] && $who['uuid'] === $row['uuid']);
             expectRegistration(count($matches) === 1);
         }

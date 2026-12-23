@@ -12,7 +12,7 @@ import tarfile
 from dataclasses import replace
 from pathlib import Path
 
-from deployment import load
+from deployment import CREDENTIAL_SCOPES, load
 
 HERE = Path(__file__).resolve().parent
 PROFILE = Path("ci/profiles/desktop_on_demand_provider_web.json")
@@ -25,15 +25,27 @@ def search_only(manifest):
     The app's generator requires its five protocol entries. The desktop
     broker removes offline_access before registration and authorization.
     """
+    return restricted_profile(
+        manifest,
+        [
+            "openid",
+            "api:oemr",
+            "api:port",
+            "api:fhir",
+            "offline_access",
+            "user/Patient.read",
+        ],
+    )
+
+
+def credentialing_only(manifest):
+    # Keep the generator's protocol markers. As with search, the broker
+    # removes offline_access and the private edge denies all portal paths.
+    return restricted_profile(manifest, [*CREDENTIAL_SCOPES, "offline_access"])
+
+
+def restricted_profile(manifest, required):
     profile = manifest["provider"]
-    required = [
-        "openid",
-        "api:oemr",
-        "api:port",
-        "api:fhir",
-        "offline_access",
-        "user/Patient.read",
-    ]
     if (
         manifest["version"] != 1
         or profile["role"] != "user"
@@ -99,6 +111,8 @@ def record(candidate):
 def build(repo, candidate, source, *, search=False, revision=None):
     os.umask(0o077)
     cfg = replace(source, assignment="https")
+    if search and cfg.clinic_access:
+        raise ValueError("Search and credentialing require separate builds")
     if revision is not None and not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("Expected a full provider commit")
     rev = subprocess.check_output(
@@ -156,8 +170,9 @@ def build(repo, candidate, source, *, search=False, revision=None):
         DART_SUPPRESS_ANALYTICS="true",
     )
     with (candidate / "build.log").open("x") as log:
-        if search:
-            manifest = search_only(json.loads((app / SCOPES).read_bytes()))
+        if search or cfg.clinic_access:
+            restrict = credentialing_only if cfg.clinic_access else search_only
+            manifest = restrict(json.loads((app / SCOPES).read_bytes()))
             (app / SCOPES).write_text(json.dumps(manifest, indent=2) + "\n")
             subprocess.run(
                 ["dart", "tool/generate_oauth_scopes.dart"],
@@ -226,6 +241,7 @@ if __name__ == "__main__":
     parser.add_argument("repo", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--profile", type=Path, help="Validated candidate site profile")
+    parser.add_argument("--revision", help="Full previously tested Flutter app commit")
     parser.add_argument(
         "--search-only",
         action="store_true",
@@ -237,4 +253,5 @@ if __name__ == "__main__":
         args.candidate.resolve(),
         load(args.profile) if args.profile else load(),
         search=args.search_only,
+        revision=args.revision,
     )

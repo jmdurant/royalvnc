@@ -33,4 +33,7 @@ if (sqlQueryNoLog("SELECT DATABASE() AS db")['db'] !== 'workslab'
 }
 require __DIR__ . '/pair-fixtures.php';
 // Only seed the employee. Registration runs through the operator path.
-clinician('labsecond', 'two@example.invalid');
+$account = clinician('labsecond', 'two@example.invalid');
+if (is_file('credentialing-lab')) {
+    assignAdministrator($account);
+}

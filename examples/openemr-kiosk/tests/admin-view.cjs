@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const puppeteer = require('puppeteer-core');
 
 async function check() {
-    const preparing=process.argv[2]==='register';
+    const credentialing=process.argv[2]==='credentialing';
+    const preparing=credentialing || process.argv[2]==='register';
     const onboarding=preparing || process.argv[2]==='onboard';
     const timeout=onboarding?10000:70000;
     const url = fs.readFileSync(0, 'utf8').trim();
@@ -41,6 +42,14 @@ async function check() {
             const value=await page.$eval(selector,s=>s.options[1].value);
             await page.select(selector,value);
         };
+        if(credentialing) {
+            assert.deepEqual(await page.$eval(role,n=>Array.from(n.options).slice(1).map(o=>o.value)),['Administrators']);
+            assert.match(await page.$eval('#cards',n=>n.textContent),/Credentialing/);
+            await choose(role);
+            assert.deepEqual(await page.$eval(user,n=>Array.from(n.options).slice(1).map(o=>o.textContent)),['two@example.invalid']);
+            await page.select(role,'');
+            console.log('PASS Chrome offers Credentialing only to the non-provider administrator');
+        }
         if(onboarding) {
             for(const hint of ['turn on Google two-step','administrator to enforce two-step']){
                 await choose(role);

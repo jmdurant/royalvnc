@@ -200,8 +200,9 @@ def stage(
         require(host in by_host)
         desk = clinical(email=record["email"], **by_host.pop(host))
         require(Handoff.callback(desk) == callback)
-        if candidate is not None:
-            require(candidate.for_desk(desk).provider_client == registration["client"])
+        member = candidate.for_desk(desk) if candidate is not None else None
+        if member:
+            require(member.provider_client == registration["client"])
         key = asset(desk)
         uid = record["google_id"]
         access["bindings"][key] = {"google_id": uid, "policy": "google"}
@@ -211,6 +212,8 @@ def stage(
             "uuid": registration["uuid"],
             "secret": registration["secret"],
         }
+        if member and member.clinic_access:
+            clinic["bindings"][key]["clinic_access"] = member.clinic_access
         if record["warm"]:
             selected.append(desk)
         desks.append(desk)

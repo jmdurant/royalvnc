@@ -32,6 +32,19 @@ function clinician(string $username, string $staffEmail): array
     return compact('staff_id', 'username', 'staffEmail', 'uuid');
 }
 
+function assignAdministrator(array $account): void
+{
+    if (!is_file('credentialing-lab') || $account['staff_id'] <= 1 || $account['username'] !== 'labsecond') {
+        exit(1);
+    }
+    sqlStatementNoLog('UPDATE users SET authorized=0,calendar=0 WHERE id=?', [$account['staff_id']]);
+    AclExtended::setUserAro(['Administrators'], $account['username'], 'Synthetic', '', 'Administrator');
+    if (AclExtended::aclGetGroupTitles($account['username']) !== ['Administrators']
+        || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM provider_onboarding_status")['n'] !== 0) {
+        throw new RuntimeException('Expected a dedicated administrator and an empty queue');
+    }
+}
+
 function secondClient(string $client, string $callback, string $scopes): string
 {
     $repo = new ClientRepository();

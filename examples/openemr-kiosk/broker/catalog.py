@@ -5,13 +5,13 @@ from html import escape
 from proxmox.desktop import ApplicationDesktop
 
 
-def chooser(desks):
+def chooser(desks, *, credentialing=()):
     cards = []
     for desk in sorted(
         desks, key=lambda d: (isinstance(d, ApplicationDesktop), d.host)
     ):
         clinical = not isinstance(desk, ApplicationDesktop)
-        title = "OpenEMR" if clinical else desk.application
+        title = ("Credentialing" if desk.host in credentialing else "OpenEMR") if clinical else desk.application
         icon = (
             "M12 6v12M6 12h12"
             if clinical

@@ -15,12 +15,15 @@ import cutover
 import deployment
 
 
-def package(folder, client=None):
+def package(folder, client=None, *, credentialing=False):
     manifest = folder / "oauth-client-profiles.json"
     if not manifest.is_file():
         raise ValueError("Missing provider scope manifest")
     cutover.verify_inventory(
-        folder, "openid api:oemr api:port api:fhir user/Patient.read"
+        folder,
+        " ".join(deployment.CREDENTIAL_SCOPES)
+        if credentialing
+        else "openid api:oemr api:port api:fhir user/Patient.read",
     )
     checker = runpy.run_path(str(BASE / "pilot/check-provider"))
     cfg = deployment.load(folder / "deployment.json")
@@ -33,13 +36,13 @@ def package(folder, client=None):
         cutover.verify_inventory(
             candidate, "openid api:oemr api:port api:fhir user/Patient.read"
         )
-        mounted = test_profile(client)
+        mounted = test_profile(client, credentialing=credentialing)
         if mounted.settings() != cfg.settings() or any(
             (candidate / name).read_bytes() != (folder / name).read_bytes()
             for name in (
                 "revision",
                 "desktop_on_demand_provider_web.json",
-                "oauth-client-profiles.json",
+                *([] if credentialing else ["oauth-client-profiles.json"]),
             )
         ):
             raise ValueError(
@@ -83,8 +86,16 @@ def package(folder, client=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--clinic" and not sys.stdout.isatty():
-        package(Path(sys.argv[3]), sys.argv[2])
+    if (
+        len(sys.argv) == 4
+        and sys.argv[1] in ("--clinic", "--credentialing")
+        and not sys.stdout.isatty()
+    ):
+        package(
+            Path(sys.argv[3]),
+            sys.argv[2],
+            credentialing=sys.argv[1] == "--credentialing",
+        )
         sys.exit(0)
     if len(sys.argv) != 2 or sys.stdout.isatty():
         sys.exit("Usage: package_pair.py RELEASE | ...")

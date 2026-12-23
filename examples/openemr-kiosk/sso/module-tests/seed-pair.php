@@ -82,7 +82,21 @@ echo "PASS administrator, clinician, multiple groups and inactive exclusion\n";
 $primary['callback'] = $first['callback'];
 $primary['client'] = $first['client'];
 $primary['secret'] = $first['secret'];
+if (is_file('credentialing-lab')) {
+    // Only this disposable client's identity changes. Keep the installer separate.
+    assignAdministrator($secondary);
+    $linked = array_column(StaffDirectory::linked(), null, 'email');
+    if ($linked[$secondary['staffEmail']]['groups'] !== ['Administrators']
+        || $linked[$secondary['staffEmail']]['authorized']
+        || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM provider_onboarding_status")['n'] !== 0) {
+        throw new RuntimeException('Expected a dedicated administrator and an empty queue');
+    }
+    // Snapshot only the two actual assignments after the directory exclusions above.
+    file_put_contents("$base/staff-review.json", json_encode(array_values($linked), JSON_THROW_ON_ERROR));
+    $scopes = 'openid api:oemr api:port api:fhir user/LicenseVerification.read user/ProviderOnboarding.read';
+}
 $secret = secondClient($client, $callback, $scopes);
 $second = $secondary + compact('client','callback','secret');
 file_put_contents("$base/pair.json", json_encode([$first['client']=>$primary,$client=>$second], JSON_THROW_ON_ERROR));
+if (is_file('credentialing-lab')) { echo "PASS clinician and non-provider administrator with separate clients\n"; exit; }
 echo "PASS two synthetic clinicians and two dedicated registrations on one empty clinic\n";

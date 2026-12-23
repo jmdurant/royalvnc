@@ -48,14 +48,26 @@ $clients = [];
 foreach ($folders as $folder) {
     $fixture = json_decode(file_get_contents("$folder/fixture.json"), true, 8, JSON_THROW_ON_ERROR);
     $assignment = json_decode(file_get_contents("$folder/assigned-desktop"), true, 8, JSON_THROW_ON_ERROR);
+    $credentialing = array_key_exists('clinic_access', $assignment);
+    if ($credentialing && ($folder === $base || $assignment['clinic_access'] !== 'credentialing')) {
+        exit(1);
+    }
+    $role = $credentialing ? 'Administrators' : 'Clinicians';
     $client = $repo->getRawClientRow($assignment['client']);
     $user = sqlQueryNoLog("SELECT id,uuid,google_signin_email,username FROM users
-        WHERE LOWER(HEX(uuid))=? AND active=1 AND authorized=1", [str_replace('-', '', $fixture['uuid'])]);
+        WHERE LOWER(HEX(uuid))=? AND active=1 AND authorized=?", [str_replace('-', '', $fixture['uuid']), (int)!$credentialing]);
+    $groups = sqlQueryNoLog("SELECT COUNT(*) AS n, MIN(g.name) AS role_name
+        FROM gacl_aro a JOIN gacl_groups_aro_map m ON m.aro_id=a.id
+        JOIN gacl_aro_groups g ON g.id=m.group_id
+        WHERE a.section_value='users' AND a.value=?", [$user['username'] ?? '']);
     $checks = [
         'empty clinic' => (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM patient_data")['n'] === 0,
         'SSO module enabled' => (int) sqlQueryNoLog("SELECT mod_active FROM modules WHERE mod_directory='oe-module-workspace-sso'")['mod_active'] === 1,
         'clinic origin' => sqlQueryNoLog("SELECT gl_value FROM globals WHERE gl_name='site_addr_oath'")['gl_value'] === $settings['clinic'],
-        'staff mapping' => $user && ($folder !== $base || $user['username'] === 'labclinician')
+        'staff mapping' => $user && (int)$groups['n'] === 1 && $groups['role_name'] === $role
+            && (!$credentialing || (int) sqlQueryNoLog("SELECT COUNT(*) AS n FROM modules
+                WHERE mod_directory='oe-module-provider-sync' AND mod_active=1 AND sql_run=1")['n'] === 1)
+            && ($folder !== $base || $user['username'] === 'labclinician')
             && $assignment['clinic'] === $settings['clinic'] && $assignment['google_return'] === $settings['google_return']
             && ($fixture['client'] ?? ($folder === $base ? $assignment['client'] : null)) === $assignment['client']
             && $fixture['staffEmail'] === $user['google_signin_email']
@@ -67,7 +79,9 @@ foreach ($folders as $folder) {
         'registered callback' => $client && $client['redirect_uri'] === $assignment['callback'] && $fixture['callback'] === $assignment['callback'],
         'client secret' => $client && $repo->validateClient($assignment['client'], $fixture['secret'], 'authorization_code'),
     ];
-    $expected = explode(' ', trim(file_get_contents("$base/scopes")));
+    $expected = explode(' ', $credentialing
+        ? 'openid api:oemr api:port api:fhir user/LicenseVerification.read user/ProviderOnboarding.read'
+        : trim(file_get_contents("$base/scopes")));
     $actual = explode(' ', $client['scope'] ?? '');
     sort($expected);
     sort($actual);
